@@ -1,0 +1,243 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// Infraestructura transversal del ERP: outbox/inbox, idempotencia, auditoría,
+// archivos, importaciones, tareas del personal y datos de referencia.
+// Los campos *ByUserId guardan el id del usuario SIN FK (como la auditoría):
+// solo iam/approvals tienen relaciones reales con users.
+// ─────────────────────────────────────────────────────────────────────────────
+
+model OutboxEvent {
+  id            String    @id @db.Uuid
+  aggregateType String    @map("aggregate_type") @db.VarChar(80)
+  aggregateId   String    @map("aggregate_id") @db.VarChar(80)
+  eventType     String    @map("event_type") @db.VarChar(120)
+  eventVersion  Int       @default(1) @map("event_version")
+  payload       Json
+  correlationId String?   @map("correlation_id") @db.VarChar(80)
+  occurredAt    DateTime  @map("occurred_at") @db.Timestamptz(6)
+  publishedAt   DateTime? @map("published_at") @db.Timestamptz(6)
+  attempts      Int       @default(0)
+  lastError     String?   @map("last_error")
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@index([occurredAt], where: raw("published_at IS NULL"), map: "outbox_events_pending_idx")
+  @@index([aggregateType, aggregateId])
+  @@map("outbox_events")
+}
+
+model ProcessedEvent {
+  eventId     String   @map("event_id") @db.Uuid
+  consumer    String   @db.VarChar(120)
+  eventType   String   @map("event_type") @db.VarChar(120)
+  processedAt DateTime @default(now()) @map("processed_at") @db.Timestamptz(6)
+
+  @@id([eventId, consumer])
+  @@map("processed_events")
+}
+
+enum IdempotencyStatus {
+  in_progress
+  completed
+  failed
+
+  @@map("idempotency_status")
+}
+
+/// Idempotencia de la API (p. ej. POST /reservations llamado por el e-commerce).
+model IdempotencyKey {
+  scope          String            @db.VarChar(80)
+  key            String            @db.VarChar(120)
+  requestHash    String            @map("request_hash") @db.Char(64)
+  status         IdempotencyStatus @default(in_progress)
+  responseStatus Int?              @map("response_status")
+  responseBody   Json?             @map("response_body")
+  lockedUntil    DateTime?         @map("locked_until") @db.Timestamptz(6)
+  expiresAt      DateTime          @map("expires_at") @db.Timestamptz(6)
+  createdAt      DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@id([scope, key])
+  @@index([expiresAt])
+  @@map("idempotency_keys")
+}
+
+enum ActorType {
+  user
+  system
+  integration
+
+  @@map("actor_type")
+}
+
+/// Solo inserción (trigger en la migración).
+model AuditLog {
+  id         String    @id @default(uuid(7)) @db.Uuid
+  actorType  ActorType @map("actor_type")
+  actorId    String?   @map("actor_id") @db.VarChar(80)
+  action     String    @db.VarChar(120)
+  entityType String    @map("entity_type") @db.VarChar(80)
+  entityId   String    @map("entity_id") @db.VarChar(80)
+  before     Json?
+  after      Json?
+  ip         String?   @db.VarChar(64)
+  userAgent  String?   @map("user_agent")
+  occurredAt DateTime  @default(now()) @map("occurred_at") @db.Timestamptz(6)
+
+  @@index([entityType, entityId])
+  @@index([actorType, actorId, occurredAt])
+  @@map("audit_logs")
+}
+
+enum FileClassification {
+  public
+  private
+  fiscal
+
+  @@map("file_classification")
+}
+
+/// Archivos en Vercel Blob. Los `fiscal` no se purgan antes de `retentionUntil`.
+model FileObject {
+  id             String             @id @default(uuid(7)) @db.Uuid
+  storageKey     String             @unique @map("storage_key")
+  url            String?
+  originalName   String             @map("original_name")
+  contentType    String             @map("content_type") @db.VarChar(120)
+  sizeBytes      BigInt             @map("size_bytes")
+  sha256         String             @db.Char(64)
+  classification FileClassification @default(private)
+  ownerType      String?            @map("owner_type") @db.VarChar(80)
+  ownerId        String?            @map("owner_id") @db.VarChar(80)
+  uploadedById   String?            @map("uploaded_by_id") @db.Uuid
+  retentionUntil DateTime?          @map("retention_until") @db.Date
+  deletedAt      DateTime?          @map("deleted_at") @db.Timestamptz(6)
+  createdAt      DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  importJobs ImportJob[]
+
+  @@index([ownerType, ownerId])
+  @@map("files")
+}
+
+enum ImportMode {
+  dry_run
+  execute
+
+  @@map("import_mode")
+}
+
+enum ImportStatus {
+  uploaded
+  validating
+  validated
+  running
+  completed
+  failed
+  cancelled
+
+  @@map("import_status")
+}
+
+/// Carga inicial y masiva (productos, stock inicial, proveedores, saldos…). Doc 17 §3.9.
+model ImportJob {
+  id              String       @id @default(uuid(7)) @db.Uuid
+  entity          String       @db.VarChar(60)
+  mode            ImportMode   @default(dry_run)
+  status          ImportStatus @default(uploaded)
+  fileId          String?      @map("file_id") @db.Uuid
+  options         Json?
+  totalRows       Int          @default(0) @map("total_rows")
+  okRows          Int          @default(0) @map("ok_rows")
+  errorRows       Int          @default(0) @map("error_rows")
+  startedAt       DateTime?    @map("started_at") @db.Timestamptz(6)
+  finishedAt      DateTime?    @map("finished_at") @db.Timestamptz(6)
+  createdByUserId String       @map("created_by_user_id") @db.Uuid
+  createdAt       DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  file FileObject?    @relation(fields: [fileId], references: [id])
+  rows ImportJobRow[]
+
+  @@index([entity, createdAt])
+  @@map("import_jobs")
+}
+
+model ImportJobRow {
+  id                String  @id @default(uuid(7)) @db.Uuid
+  jobId             String  @map("job_id") @db.Uuid
+  rowNumber         Int     @map("row_number")
+  /// ok | error | skipped
+  status            String  @db.VarChar(10)
+  data              Json
+  errors            Json?
+  createdEntityType String? @map("created_entity_type") @db.VarChar(60)
+  createdEntityId   String? @map("created_entity_id") @db.Uuid
+
+  job ImportJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  @@unique([jobId, rowNumber])
+  @@map("import_job_rows")
+}
+
+/// Bandeja de tareas del personal (aprobaciones, reclamos por vencer, excepciones…).
+model StaffTask {
+  id          String    @id @default(uuid(7)) @db.Uuid
+  userId      String?   @map("user_id") @db.Uuid
+  roleCode    String?   @map("role_code") @db.VarChar(40)
+  type        String    @db.VarChar(60)
+  title       String    @db.VarChar(200)
+  entityType  String?   @map("entity_type") @db.VarChar(60)
+  entityId    String?   @map("entity_id") @db.VarChar(80)
+  priority    Int       @default(0) @db.SmallInt
+  dueAt       DateTime? @map("due_at") @db.Timestamptz(6)
+  /// open | done | dismissed
+  status      String    @default("open") @db.VarChar(12)
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  completedAt DateTime? @map("completed_at") @db.Timestamptz(6)
+
+  @@index([status, userId, dueAt])
+  @@index([status, roleCode, dueAt])
+  @@map("staff_tasks")
+}
+
+model Ubigeo {
+  code           String  @id @db.Char(6)
+  departmentCode String  @map("department_code") @db.Char(2)
+  provinceCode   String  @map("province_code") @db.Char(4)
+  department     String  @db.VarChar(80)
+  province       String  @db.VarChar(80)
+  district       String  @db.VarChar(120)
+  isActive       Boolean @default(true) @map("is_active")
+
+  @@index([provinceCode])
+  @@map("ubigeos")
+}
+
+model Holiday {
+  date       DateTime @id @db.Date
+  name       String   @db.VarChar(120)
+  isNational Boolean  @default(true) @map("is_national")
+
+  @@map("holidays")
+}
+
+/// Tipo de cambio diario (SBS para contabilidad; SUNAT para registros tributarios).
+model ExchangeRate {
+  date     DateTime @db.Date
+  currency String   @db.Char(3)
+  /// sbs | sunat
+  source   String   @db.VarChar(10)
+  buy      Decimal  @db.Decimal(12, 6)
+  sell     Decimal  @db.Decimal(12, 6)
+
+  @@id([date, currency, source])
+  @@map("exchange_rates")
+}
+
+/// Contadores correlativos SIN HUECOS (se bloquea la fila con SELECT ... FOR UPDATE).
+/// Ej.: "purchase_order", "goods_receipt", "journal:2026-12:VEN".
+model SequenceCounter {
+  key       String   @id @db.VarChar(80)
+  prefix    String?  @db.VarChar(12)
+  lastValue BigInt   @default(0) @map("last_value")
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("sequence_counters")
+}

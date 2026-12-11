@@ -1,0 +1,354 @@
+# 15 — Ventas y cobranzas en el ERP
+
+Ciclo de **pedido a cobro** (*Order-to-Cash*, O2C) visto desde el **ERP**: cómo se registran las ventas de todos los canales, cómo se facturan, cómo se convierte cada venta en dinero en el banco y cómo se controla lo que falta cobrar.
+
+Complementa: doc 04 (pagos en la tienda), doc 05 (pedidos y envíos), doc 06 (postventa), doc 10 (comprobantes), doc 13 (inventario), doc 14 (tesorería compartida).
+
+> ⚠️ Lo tributario (§5, §9, §11) resume la investigación de noviembre de 2026; **validar con el contador**. Tasas, montos y plazos se guardan como **configuración con vigencia**.
+
+---
+
+## 1. Canales de venta y cómo llegan al ERP
+
+| Canal | Origen del pedido | Cobro | Comprobante | Fase |
+|-------|-------------------|-------|-------------|------|
+| **E-commerce (B2C)** | Evento `OrderPaid` desde back-ecommerce | Ya pagado con Culqi → el dinero lo tiene **Culqi** hasta liquidar | Boleta (o factura si el cliente dio RUC) | MVP |
+| **Venta directa / B2B** | Pedido creado en el ERP por un vendedor (WhatsApp, teléfono, correo, empresas) | Contado (transferencia) o **crédito** con cuotas | Factura (casi siempre) | Fase 5 |
+| Marketplaces (Mercado Libre, Falabella, Ripley…) | Integración futura | El marketplace liquida neto de comisión | Según el marketplace | Futuro |
+| Tienda física (POS) | Futuro | Efectivo / POS / Yape | Boleta / factura | Futuro |
+
+Principio: **todos los canales terminan en el mismo modelo** de pedido de venta, comprobante y cuenta por cobrar. Lo que cambia es **quién nos debe** el dinero: el cliente, Culqi o el marketplace.
+
+---
+
+## 2. Clientes en el ERP
+
+- **B2C (e-commerce)**: el dueño de la cuenta del cliente es el e-commerce (doc 08). El ERP guarda solo lo necesario para facturar y reportar: un registro por **documento de identidad** (DNI/CE/RUC) creado o vinculado automáticamente desde los datos del pedido.
+- **B2B (comerciales)**: maestro propio del ERP:
+  - RUC (validado activo/habido), razón social, dirección fiscal, contactos (compras, pagos).
+  - **Lista de precios** y descuentos acordados (doc 01 §5.2).
+  - **Condiciones de pago** (contado, crédito 15/30/60) y **límite de crédito** (§7).
+  - Si es **agente de retención** del IGV (§9.1) o buen contribuyente.
+  - Vendedor asignado, canal, zona.
+  - Estado: `active`, `credit_hold` (bloqueado por deuda), `blocked`.
+
+---
+
+## 3. Cotización (proforma) — B2B
+
+- Cliente, líneas (SKU, cantidad, precio de lista, descuento, precio final), condiciones de pago y entrega, **validez** (ej. 15 días), notas.
+- **Descuentos con aprobación**: sobre un % o bajo un margen mínimo requieren aprobación (`manager`/`admin`), igual que la matriz de compras (doc 14 §4.3).
+- Estados: `draft` → `sent` → `accepted` (se convierte en pedido) · `rejected` · `expired`.
+- Métrica: tasa de conversión de cotizaciones.
+
+---
+
+## 4. Pedido de venta
+
+### 4.1 Contenido
+Canal y referencia externa (id del pedido e-commerce), cliente, dirección de entrega, datos del comprobante, líneas con **precio efectivo y descuentos ya prorrateados** (doc 03 §7), regalos, condiciones de pago, vendedor, almacén asignado.
+
+### 4.2 Controles antes de aprobar (B2B)
+1. **Crédito** (§7): exposición del cliente + este pedido ≤ límite y sin deuda vencida → si no, `credit_hold`.
+2. **Stock**: reserva (doc 13 §6).
+3. **Precio y margen**: precio ≥ precio mínimo y margen ≥ mínimo, si no requiere aprobación.
+
+### 4.3 Estados
+```
+draft ──► pending_approval ──► approved ──► in_fulfillment ──► partially_shipped ──► shipped ──► invoiced ──► closed
+                │                                                                                 (B2B crédito: cuando
+                └──► credit_hold / rejected / cancelled                                            se cobra completo)
+```
+Los pedidos e-commerce llegan ya **pagados y aprobados** (saltan los controles de crédito).
+
+---
+
+## 5. Facturación
+
+### 5.1 Cuándo se emite el comprobante
+En la venta de bienes muebles el comprobante debe emitirse **cuando se entrega el bien o cuando se recibe el pago, lo que ocurra primero** (Reglamento de Comprobantes de Pago, art. 5). Además, los pagos recibidos antes de la entrega hacen nacer la obligación del IGV por el monto cobrado.
+
+| Caso | Momento de emisión |
+|------|--------------------|
+| **E-commerce** (paga antes de recibir) | Al confirmarse el pago (`OrderPaid`) → boleta/factura inmediata |
+| **B2B contado** (paga antes del despacho) | Al recibir el pago |
+| **B2B crédito** | Al despachar (entrega) |
+| **Anticipo** (paga una parte antes) | Comprobante por el anticipo al recibirlo; luego el comprobante final descuenta el anticipo |
+
+### 5.2 Factura al crédito
+Si se cobra total o parcialmente después de la emisión, la factura electrónica debe indicar **forma de pago "crédito"**, el **monto neto pendiente de pago** y la **fecha de vencimiento y monto de cada cuota**. La omisión afecta la validez del comprobante. Las cuotas del comprobante **son** las cuotas de la cuenta por cobrar (§6): una sola fuente.
+
+### 5.3 Facturación parcial y series
+- Despachos parciales B2B → un comprobante por despacho (o al final, según acuerdo).
+- **Series por canal** (ej. `B001`/`F001` e-commerce, `F002` ventas directas) facilita conciliar y reportar.
+
+### 5.4 Notas de crédito
+| Motivo | Ejemplo |
+|--------|---------|
+| Anulación de la operación | Pedido cancelado después de emitir |
+| Devolución total / parcial | RMA (doc 06) |
+| Descuento posterior | Bonificación por volumen trimestral (*rebate*) |
+| Corrección | Error en el monto o en los datos |
+
+Se usan los códigos de motivo del catálogo SUNAT. Una nota de crédito **reduce la cuenta por cobrar** si no está pagada o genera un **reembolso / saldo a favor** si ya lo estaba. Nunca puede superar el comprobante original.
+
+### 5.5 Factura negociable (como vendedor)
+Nuestras facturas al crédito B2B pueden **negociarse** (venderlas a un banco o factoring para cobrar antes). El cliente tiene **8 días hábiles** para dar disconformidad; si no, se presume conformidad y la factura gana mérito ejecutivo. SUNAT tiene una plataforma para registrar la conformidad. Registrar: fecha de entrega al cliente, conformidad (expresa/presunta), si fue cedida y a quién (el cliente pagará al factoring).
+
+---
+
+## 6. Cuentas por cobrar
+
+### 6.1 Quién nos debe según el canal
+| Canal | Deudor | Monto |
+|-------|--------|-------|
+| E-commerce con tarjeta / Yape vía Culqi | **Culqi** | Cobrado − comisión (− reembolsos) hasta que liquide al banco |
+| B2B crédito | El **cliente** | Total del comprobante − retención (§9.1) − notas de crédito |
+| Marketplace (futuro) | El **marketplace** | Venta − comisión |
+
+Tratar a Culqi como un deudor más hace visible el dinero "en camino" y permite conciliar cada liquidación.
+
+### 6.2 Cuenta por cobrar
+Una por comprobante (o por cargo de Culqi), con **cuotas** (vencimiento, monto, saldo). Estados:
+```
+open ──► partially_paid ──► paid
+  │
+  ├──► overdue        (pasó el vencimiento con saldo)
+  ├──► disputed       (cliente objeta: no pagar intereses ni escalar cobranza hasta resolver)
+  ├──► written_off    (castigada, §8.5)
+  └──► cancelled      (anulada por nota de crédito total)
+```
+
+### 6.3 Anticipos de clientes
+Pago recibido antes de facturar (B2B). Se registra como **anticipo** (pasivo: le debemos mercadería) y se aplica al comprobante final. Va con su propio comprobante (§5.1).
+
+### 6.4 Saldo a favor del cliente
+Sobrepagos o notas de crédito sobre comprobantes pagados → saldo aplicable a futuras compras o reembolsable. En B2C, es el **store credit** del e-commerce (doc 08 §7).
+
+---
+
+## 7. Crédito a clientes (B2B)
+
+| Elemento | Regla |
+|----------|-------|
+| **Solicitud y evaluación** | RUC activo/habido, antigüedad, referencias comerciales, reporte de centrales de riesgo (con autorización del cliente), estados financieros si el monto lo amerita |
+| **Límite de crédito** | Monto máximo de deuda abierta. Aprobado por `admin`, con fecha de revisión |
+| **Plazo** | 15 / 30 / 60 días según evaluación |
+| **Exposición** | Saldo por cobrar + pedidos aprobados aún no facturados |
+| **Bloqueo automático** | Exposición > límite **o** deuda vencida > N días → nuevos pedidos en `credit_hold` |
+| **Liberación** | Pago o aprobación excepcional registrada |
+| **Revisión periódica** | Según comportamiento de pago (§10) |
+| **Garantías** (opcional) | Carta fianza, letras, pagos adelantados |
+
+Empezar conservador: clientes nuevos al **contado** y crédito solo tras historial.
+
+---
+
+## 8. Cobranza
+
+### 8.1 Medios de cobro
+| Medio | Notas |
+|-------|-------|
+| **Transferencia / depósito** | El más común en B2B. Debe identificarse el pago (§8.2) |
+| **Recaudación bancaria** | Servicio del banco: el cliente paga con un código (su RUC o número de comprobante) en ventanilla, app o agente → el banco envía un archivo con la identificación. Muy útil cuando crece el volumen |
+| Culqi (link de pago) | Para B2B pequeño o cobros puntuales |
+| Cheque | Registrar fecha de depósito y de **disponibilidad** |
+| Efectivo | Solo montos bajo el umbral de bancarización (§9.3) |
+
+### 8.2 Aplicación de pagos
+El dinero que entra al banco hay que **asignarlo** a comprobantes:
+1. Importar el extracto bancario (o archivo de recaudación) — tesorería compartida (doc 14 §8.5).
+2. **Identificar** al cliente (RUC en la glosa, código de recaudación, monto exacto, referencia).
+3. **Aplicar** a cuotas: según lo que indique el cliente; si no, a la **más antigua primero**.
+4. Diferencias:
+   - Pago menor → saldo pendiente (o diferencia por **retención** con su comprobante de retención, §9.1).
+   - Pago mayor → saldo a favor.
+   - Pago no identificado → bandeja de **partidas por identificar** (nunca se pierde).
+5. Diferencia de cambio si se factura y cobra en USD con tipos de cambio distintos.
+
+### 8.3 Liquidaciones de Culqi (e-commerce)
+```
+Cargos del día (Culqi) ─► liquidación (neto de comisiones y reembolsos) ─► depósito en nuestra cuenta
+        │                              │                                         │
+   cuentas por cobrar a Culqi    reporte de liquidación importado          línea del extracto
+        └──────────────── conciliación de 3 vías: cargos ↔ liquidación ↔ banco ─────┘
+```
+- Cada cargo aprobado crea una cuenta por cobrar a Culqi (desde el evento del e-commerce).
+- El reporte de liquidación se importa y se aplica: cargos incluidos, **comisiones** (gasto, con su comprobante de Culqi como proveedor), reembolsos y contracargos descontados.
+- El depósito en el extracto cierra la liquidación.
+- Diferencias (cargo sin liquidar después del plazo esperado, comisión distinta a la pactada) → alerta.
+
+### 8.4 Gestión de cobranza (dunning) — B2B
+Secuencia configurable por cliente o segmento:
+
+| Momento | Acción | Canal |
+|---------|--------|-------|
+| −3 días | Recordatorio amable de vencimiento con el comprobante adjunto | Email |
+| Día del vencimiento | Aviso | Email / WhatsApp |
+| +7 días | Primer aviso de deuda vencida | Email + llamada (registrar) |
+| +15 días | Segundo aviso, **bloqueo de crédito** | Email + llamada |
+| +30 días | Carta formal; propuesta de **acuerdo de pago** | Carta / email |
+| +60 / +90 días | Cobranza externa o judicial (la factura negociable conformada tiene mérito ejecutivo) | Legal |
+
+- Registrar cada **gestión** (fecha, canal, contacto, resultado, **promesa de pago** con fecha). Las gestiones documentadas también son **requisito tributario** para deducir la cobranza dudosa (§8.5).
+- **Intereses moratorios** solo si están pactados → se cobran con nota de débito.
+- **Acuerdos de pago**: refinanciar en nuevas cuotas con registro del acuerdo.
+- Reportar a centrales de riesgo solo con base legal y autorización correspondiente (validar con el abogado).
+
+### 8.5 Cobranza dudosa y castigo
+- **Estimación** (contable): por antigüedad (ej. 50 % de lo vencido > 180 días, 100 % > 360 días) o análisis por cliente.
+- **Tributario** (resumen — validar): para deducir la provisión de cobranza dudosa SUNAT y la Corte Suprema exigen acreditar la **morosidad** (en la práctica, más de **12 meses** vencida), haber realizado **gestiones de cobro documentadas** después del vencimiento, y que la deuda esté registrada contablemente, entre otros requisitos. Un certificado de incobrabilidad de Indecopi no basta por sí solo.
+- **Castigo** (*write-off*): baja definitiva de la cuenta por cobrar, aprobada por `admin`, con motivo y soporte.
+
+---
+
+## 9. Obligaciones tributarias en las cobranzas (Perú)
+
+### 9.1 Retenciones de IGV que nos practican
+Si el cliente es **agente de retención** designado por SUNAT, al pagarnos retiene el **3 %** del importe total (IGV incluido) de operaciones mayores a **S/ 700** (no se puede evadir fraccionando comprobantes), y nos entrega un **comprobante de retención electrónico**. No aplica si somos **buenos contribuyentes** ni en operaciones exoneradas/inafectas.
+- Cobramos el **97 %**; el 3 % es un **crédito** contra nuestro IGV a pagar.
+- Registrar el comprobante de retención y aplicarlo a la cuenta por cobrar (cierra la diferencia).
+- Marcar en el cliente si es agente de retención para **anticipar** el monto a cobrar.
+
+### 9.2 Detracciones que nos depositan
+La venta de mercadería minorista normalmente **no** está sujeta a detracciones, pero si vendemos algún bien/servicio sujeto, el cliente deposita un % en **nuestra** cuenta de detracciones del Banco de la Nación. Esos fondos solo sirven para pagar tributos (o se solicita su liberación). Registrar el depósito recibido y aplicarlo a la cuenta por cobrar.
+
+### 9.3 Bancarización
+Las operaciones de **S/ 2 000 o US$ 500 a más** deben pagarse por medios del sistema financiero también cuando somos el vendedor. No aceptar efectivo desde ese umbral y guardar el número de operación de cada cobro.
+
+### 9.4 Registro de Ventas (SIRE)
+SUNAT arma la propuesta del **Registro de Ventas** con los comprobantes electrónicos que emitimos (vía PSE). Conciliar: todo comprobante emitido en el ERP debe estar en la propuesta y viceversa. Periodos declarados se **cierran**.
+
+---
+
+## 10. Cierre diario de ventas (control clave)
+
+Cada día, un reporte de conciliación que debe dar **cero excepciones**:
+
+| Control | Detecta |
+|---------|---------|
+| Pedido pagado (e-commerce) ↔ cargo en Culqi | Pedidos sin cobro real o cobros sin pedido |
+| Pedido pagado ↔ **comprobante emitido** | Ventas sin boleta/factura (infracción tributaria) |
+| Comprobante ↔ aceptado por SUNAT/OSE | Comprobantes rechazados u observados |
+| Reembolso / cancelación ↔ nota de crédito | Devoluciones sin nota de crédito |
+| Cargos ↔ liquidación de Culqi ↔ banco | Dinero no recibido |
+| Despachos ↔ comprobantes (B2B crédito) | Entregas sin facturar |
+
+---
+
+## 11. Monedas
+
+Ventas e-commerce en **PEN**. B2B puede facturarse en USD: tipo de cambio del día de emisión según la norma (confirmar con el contador), cuenta por cobrar en USD y **diferencia de cambio** al cobrar. Tabla `exchange_rates` compartida (doc 14 §10).
+
+---
+
+## 12. Comisiones de vendedores (opcional, B2B)
+
+Regla por vendedor/categoría (% sobre venta o sobre margen), calculada sobre lo **cobrado** (no lo facturado) para no pagar comisiones de ventas incobrables; ajustes por devoluciones y notas de crédito.
+
+---
+
+## 13. Indicadores
+
+| Indicador | Fórmula / uso |
+|-----------|---------------|
+| **DSO** (días promedio de cobro) | Cuentas por cobrar / ventas a crédito × días del periodo |
+| **Antigüedad de saldos** | Por vencer, 1–30, 31–60, 61–90, > 90 días vencido, por cliente y vendedor |
+| **CEI** (efectividad de cobranza) | Cobrado en el periodo / (saldo inicial + ventas a crédito − saldo final no vencido) |
+| % cartera vencida | Vencido / total por cobrar |
+| Incobrables | Castigos / ventas a crédito |
+| Tiempo de liquidación de Culqi | Días entre cargo y depósito |
+| Comisión efectiva de la pasarela | Comisiones / monto cobrado |
+| Conversión de cotizaciones | Aceptadas / emitidas |
+| Ventas y margen | Por canal, vendedor, cliente, categoría, producto (con `unitCostAtSale`, doc 11) |
+| Excepciones del cierre diario | Debe ser 0 |
+
+---
+
+## 14. Eventos de integración
+
+| Evento | Emisor → receptor | Uso en el ERP |
+|--------|-------------------|---------------|
+| `OrderPaid` (incluye id del cargo, medio, monto, cuotas, comisión estimada) | e-commerce → ERP | Crea pedido de venta, emite comprobante, crea cuenta por cobrar a Culqi |
+| `RefundCompleted` (incluye id del reembolso) | e-commerce → ERP | Nota de crédito + ajuste de la cuenta por cobrar a Culqi |
+| `ChargeDisputed` / `DisputeResolved` | e-commerce → ERP | Contracargo descontado en la liquidación |
+| `InvoiceIssued` | ERP → e-commerce | Envío del comprobante al cliente |
+
+El e-commerce sigue siendo dueño de la **operación** con Culqi (cobrar, reembolsar); el ERP es dueño de la **conciliación financiera** (liquidaciones y banco).
+
+---
+
+## 15. Modelo de datos (erp_db)
+
+**`sales`**
+| Tabla | Contenido clave |
+|-------|-----------------|
+| `customers` | Documento (único por tipo+número), tipo B2C/B2B, razón social, dirección fiscal, flags tributarios (agente de retención, buen contribuyente), vendedor, estado |
+| `customer_contacts` | |
+| `customer_credit_profiles` | Límite, plazo, aprobado por, revisión, estado (`active`/`credit_hold`) |
+| `quotes`, `quote_lines` | Validez, estado, versión |
+| `sales_orders`, `sales_order_lines` | Canal, referencia externa (**única** por canal), precios efectivos, ajustes prorrateados, `unitCostAtSale`, estado |
+| `sales_order_approvals` | Crédito, descuento, margen |
+| `sales_commissions` | Opcional |
+
+**`billing`** (amplía doc 12)
+| Tabla | Contenido clave |
+|-------|-----------------|
+| `invoices` | + forma de pago (contado/crédito), monto neto pendiente, serie por canal, anticipos aplicados, negociable (conformidad, cedida a) |
+| `invoice_installments` | Cuotas declaradas en el comprobante (vencimiento, monto) |
+| `credit_note_reasons` | Catálogo SUNAT de motivos |
+
+**`receivables`**
+| Tabla | Contenido clave |
+|-------|-----------------|
+| `receivables` | Deudor (cliente / Culqi / marketplace), comprobante o cargo, moneda, total, saldo, estado |
+| `receivable_installments` | Vencimiento, monto, saldo, estado |
+| `customer_receipts` | Cobro: fecha, medio, cuenta destino, número de operación, monto, moneda, tipo de cambio |
+| `receipt_applications` | Cobro ↔ cuota (muchos a muchos) |
+| `unidentified_receipts` | Partidas por identificar |
+| `customer_advances`, `advance_applications` | Anticipos |
+| `customer_credit_balances` | Saldos a favor (B2B) |
+| `withholdings_received` | Comprobantes de retención recibidos (3 %) |
+| `detraction_deposits_received` | Depósitos en nuestra cuenta del Banco de la Nación |
+| `dunning_policies`, `dunning_steps`, `collection_actions` | Gestiones de cobranza, promesas de pago |
+| `payment_agreements` | Refinanciaciones |
+| `bad_debt_provisions`, `write_offs` | Estimaciones y castigos con soporte |
+
+**`treasury`** (compartida con compras, doc 14 §16)
+| Tabla | Contenido clave |
+|-------|-----------------|
+| `psp_settlements`, `psp_settlement_items` | Liquidaciones de Culqi: cargos, comisiones, reembolsos, contracargos, neto, depósito |
+| `bank_statements`, `bank_reconciliations` | Ya definidas; ahora concilian también cobros y liquidaciones |
+| `daily_sales_closings` | Resultado del cierre diario y excepciones |
+
+---
+
+## 16. Decisiones (tomadas 2026-11-29)
+
+| # | Tema | Decisión |
+|---|------|---------------|
+| 1 | Canales del MVP | E-commerce B2C. Ventas directas B2B en **fase 5** (movida desde la 4 en la revisión del doc 17); marketplaces y POS en la fase 6 |
+| 2 | Emisión del comprobante e-commerce | Inmediata al confirmarse el pago (`OrderPaid`) |
+| 3 | Culqi como deudor | Cuenta por cobrar a Culqi por cada cargo, conciliada con liquidación y banco |
+| 4 | Crédito B2B | Clientes nuevos al contado; crédito tras historial, con límite aprobado por `admin` y bloqueo automático por vencidos |
+| 5 | Aplicación de pagos | A la cuota indicada por el cliente; si no, la más antigua primero |
+| 6 | Cobranza | Secuencia −3 / 0 / +7 / +15 (bloqueo) / +30 días, con cada gestión registrada |
+| 7 | Series | Separadas por canal |
+| 8 | Cierre diario | Reporte de conciliación obligatorio con cero excepciones como meta |
+| 9 | Recaudación bancaria | Cuando el volumen B2B lo justifique; al inicio, identificación manual asistida |
+| 10 | Comisiones de vendedores | Fuera del MVP; si se implementan, sobre lo cobrado |
+
+## Fuentes consultadas (noviembre 2026)
+
+- SUNAT — [Reglamento de Comprobantes de Pago, capítulo I](https://www.sunat.gob.pe/legislacion/comprob/regla/capituloI.pdf)
+- SUNAT — [Informe 110-2011 sobre nacimiento de la obligación del IGV](https://www.sunat.gob.pe/legislacion/oficios/2011/informe-oficios/i110-2011.pdf)
+- SUNAT — [Informe 017-2014 sobre pagos anticipados](https://www.sunat.gob.pe/legislacion/oficios/2014/informe-oficios/i017-2014-5D0000.pdf)
+- SUNAT — [RS 193-2020/SUNAT (factura al crédito: forma de pago y cuotas)](https://www.sunat.gob.pe/legislacion/superin/2020/193-2020.pdf) y [anexo](https://www.sunat.gob.pe/legislacion/superin/2020/anexo1-193-2020.pdf)
+- SUNAT — [Informe 092-2021 (datos obligatorios de la factura al crédito)](https://www.sunat.gob.pe/legislacion/oficios/2021/informe-oficios/i092-2021-7T0000.pdf)
+- SUNAT — [RS 165-2021/SUNAT (plataforma de conformidad de la factura)](https://www.sunat.gob.pe/legislacion/superin/2021/165-2021.pdf)
+- SUNAT — [¿Qué es el régimen de retenciones del IGV?](https://emprender.sunat.gob.pe/principales-impuestos/impuesto-general-las-ventas-igv/regimen-retencion-igv)
+- SUNAT — [Excepciones a la obligación de retener](https://www.sunat.gob.pe/orientacion/regimenEspIGV/agentesRetencion/excepcion.htm)
+- B&B Consultores — [Retención del 3 % del IGV y el importe de S/ 700](https://bybconsultores.pe/?p=11088)
+- SUNAT — [Informe 025-2020 sobre cobranza dudosa](https://www.sunat.gob.pe/legislacion/oficios/2020/informe-oficios/i025-2020-7T0000.pdf)
+- El Peruano — [Corte Suprema fija cómo acreditar la morosidad para deducir provisiones](https://elperuano.pe/noticia/305004-cobranza-dudosa-corte-suprema-fija-como-acreditar-la-morosidad-para-deducir-provisiones-tributarias)
+- Gestión — [Certificados de incobrabilidad de Indecopi no bastan para deducir deudas incobrables](https://gestion.pe/economia/tributario-sunat-certificados-de-incobrabilidad-de-indecopi-no-bastan-para-deducir-deudas-incobrables-noticia/)

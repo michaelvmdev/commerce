@@ -1,0 +1,227 @@
+/**
+ * Verificación de la base de datos SIN Docker: aplica todas las migraciones y las
+ * semillas (dos veces, para probar idempotencia) en PostgreSQL real compilado a WASM
+ * (PGlite) y ejecuta casos que DEBEN pasar o DEBEN fallar por una regla de integridad.
+ * Cada caso corre en una transacción que se revierte.
+ * Uso: pnpm db:verify
+ */
+import { PGlite } from '@electric-sql/pglite';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+type Db = PGlite;
+type Case = { name: string; expect: 'ok' | RegExp; run: (db: Db) => Promise<void> };
+
+const prismaDir = join(__dirname, '..');
+
+async function setup(): Promise<Db> {
+  const db = new PGlite();
+  const migrationsDir = join(prismaDir, 'migrations');
+  const migrations = readdirSync(migrationsDir, { withFileTypes: true })
+    .filter((d) => d.isDirectory())
+    .map((d) => d.name)
+    .sort();
+  for (const name of migrations) {
+    await db.exec(readFileSync(join(migrationsDir, name, 'migration.sql'), 'utf8'));
+  }
+  const seedDir = join(prismaDir, 'seed');
+  const seeds = readdirSync(seedDir).filter((f) => f.endsWith('.sql')).sort();
+  for (let round = 0; round < 2; round++) {
+    for (const file of seeds) await db.exec(readFileSync(join(seedDir, file), 'utf8'));
+  }
+  console.log(`Migraciones aplicadas: ${migrations.join(', ')}`);
+  console.log(`Semillas aplicadas dos veces: ${seeds.join(', ')}\n`);
+  return db;
+}
+
+async function one<T = Record<string, unknown>>(db: Db, sql: string): Promise<T> {
+  const result = await db.query<T>(sql);
+  return result.rows[0] as T;
+}
+
+function assertEqual(actual: unknown, expected: unknown, what: string): void {
+  if (String(actual) !== String(expected)) throw new Error(`${what}: esperado ${expected}, obtenido ${actual}`);
+}
+
+// Fixtures reutilizables (dentro de la transacción de cada caso)
+const CUSTOMER = `INSERT INTO customers (id, email, email_normalized, first_name, last_name)
+  VALUES ('00000000-0000-7000-8000-000000000001', 'ana@example.com', 'ana@example.com', 'Ana', 'Pérez');`;
+const PRODUCT = `INSERT INTO products (id, title, slug) VALUES ('00000000-0000-7000-8000-000000000010', 'Polo básico', 'polo-basico');
+  INSERT INTO variants (id, product_id, sku) VALUES ('00000000-0000-7000-8000-000000000011', '00000000-0000-7000-8000-000000000010', 'POLO-ROJ-M');`;
+const ORDER = `INSERT INTO orders (id, email, customer_name, items_subtotal_cents, total_cents)
+  VALUES ('00000000-0000-7000-8000-000000000020', 'ana@example.com', 'Ana Pérez', 10000, 10000);`;
+
+const cases: Case[] = [
+  {
+    name: 'Semillas cargadas e idempotentes',
+    expect: 'ok',
+    run: async (db) => {
+      assertEqual((await one<{ n: number }>(db, 'SELECT count(*)::int AS n FROM return_reasons')).n, 6, 'motivos de devolución');
+      assertEqual((await one<{ n: number }>(db, 'SELECT count(*)::int AS n FROM notification_templates')).n, 26, 'plantillas');
+      assertEqual((await one<{ n: number }>(db, 'SELECT count(*)::int AS n FROM holidays')).n, 32, 'feriados');
+      assertEqual((await one<{ n: number }>(db, 'SELECT count(*)::int AS n FROM survey_questions')).n, 2, 'preguntas NPS');
+    },
+  },
+  {
+    name: 'El número de pedido empieza en 10001',
+    expect: 'ok',
+    run: async (db) => {
+      await db.exec(ORDER);
+      assertEqual((await one<{ number: string }>(db, 'SELECT number::text FROM orders')).number, '10001', 'número');
+    },
+  },
+  {
+    name: 'Línea de carrito con cantidad 0 → rechazada',
+    expect: /ck_cart_lines_quantity/,
+    run: async (db) => {
+      await db.exec(PRODUCT);
+      await db.exec(`INSERT INTO carts (id) VALUES ('00000000-0000-7000-8000-000000000030');
+        INSERT INTO cart_lines (id, cart_id, variant_id, quantity, unit_price_snapshot_cents)
+        VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000030', '00000000-0000-7000-8000-000000000011', 0, 4990);`);
+    },
+  },
+  {
+    name: 'Dos carritos ACTIVOS para el mismo cliente → rechazado',
+    expect: /carts_one_active_per_customer_key/,
+    run: async (db) => {
+      await db.exec(CUSTOMER);
+      await db.exec(`INSERT INTO carts (id, customer_id) VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000001');
+        INSERT INTO carts (id, customer_id) VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000001');`);
+    },
+  },
+  {
+    name: 'Carrito activo + carrito fusionado del mismo cliente → permitido',
+    expect: 'ok',
+    run: async (db) => {
+      await db.exec(CUSTOMER);
+      await db.exec(`INSERT INTO carts (id, customer_id) VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000001');
+        INSERT INTO carts (id, customer_id, status) VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000001', 'merged');`);
+    },
+  },
+  {
+    name: 'Superar el límite de usos de una promoción → rechazado',
+    expect: /ck_promotions_usage_limit/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO promotions (id, code, name, public_name, class, trigger, starts_at, usage_limit_total)
+        VALUES ('00000000-0000-7000-8000-000000000040', 'VERANO', 'Verano', 'Verano', 'order', 'coupon', now(), 1);
+        UPDATE promotions SET used_count = 1 WHERE code = 'VERANO';
+        UPDATE promotions SET reserved_count = 1 WHERE code = 'VERANO';`);
+    },
+  },
+  {
+    name: 'Código de cupón en minúsculas → rechazado',
+    expect: /ck_coupon_codes_normalized/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO promotions (id, code, name, public_name, class, trigger, starts_at)
+        VALUES ('00000000-0000-7000-8000-000000000040', 'VERANO', 'Verano', 'Verano', 'order', 'coupon', now());
+        INSERT INTO coupons (id, promotion_id, kind) VALUES ('00000000-0000-7000-8000-000000000041', '00000000-0000-7000-8000-000000000040', 'generic');
+        INSERT INTO coupon_codes (id, coupon_id, code) VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000041', 'verano20');`);
+    },
+  },
+  {
+    name: 'Regalo sin valor referencial (SUNAT) → rechazado',
+    expect: /ck_order_lines_gift/,
+    run: async (db) => {
+      await db.exec(ORDER);
+      await db.exec(`INSERT INTO order_lines (id, order_id, sku, product_title, quantity, unit_price_cents, line_subtotal_cents, total_cents, is_gift)
+        VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000020', 'TOMATODO', 'Tomatodo', 1, 0, 0, 0, true);`);
+    },
+  },
+  {
+    name: 'Reembolsar más de lo cobrado → rechazado',
+    expect: /ck_payments_amounts/,
+    run: async (db) => {
+      await db.exec(ORDER);
+      await db.exec(`INSERT INTO payments (id, order_id, method, provider, amount_cents, refunded_cents)
+        VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000020', 'card', 'culqi', 10000, 10001);`);
+    },
+  },
+  {
+    name: 'Reseña con 6 estrellas → rechazada',
+    expect: /ck_reviews_rating/,
+    run: async (db) => {
+      await db.exec(CUSTOMER);
+      await db.exec(PRODUCT);
+      await db.exec(`INSERT INTO reviews (id, product_id, customer_id, rating, display_name)
+        VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000010', '00000000-0000-7000-8000-000000000001', 6, 'Ana P.');`);
+    },
+  },
+  {
+    name: 'Saldo a favor negativo → rechazado',
+    expect: /ck_value_accounts_balance/,
+    run: async (db) => {
+      await db.exec(CUSTOMER);
+      await db.exec(`INSERT INTO value_accounts (id, type, customer_id, unit, balance)
+        VALUES (gen_random_uuid(), 'store_credit', '00000000-0000-7000-8000-000000000001', 'PEN', -100);`);
+    },
+  },
+  {
+    name: 'Dos cuentas de saldo a favor para el mismo cliente → rechazado',
+    expect: /value_accounts_customer_type_key/,
+    run: async (db) => {
+      await db.exec(CUSTOMER);
+      await db.exec(`INSERT INTO value_accounts (id, type, customer_id, unit) VALUES (gen_random_uuid(), 'store_credit', '00000000-0000-7000-8000-000000000001', 'PEN');
+        INSERT INTO value_accounts (id, type, customer_id, unit) VALUES (gen_random_uuid(), 'store_credit', '00000000-0000-7000-8000-000000000001', 'PEN');`);
+    },
+  },
+  {
+    name: 'Editar la auditoría → rechazado (solo inserción)',
+    expect: /solo inserción/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO audit_logs (id, actor_type, action, entity_type, entity_id)
+        VALUES ('00000000-0000-7000-8000-000000000050', 'system', 'test', 'order', '1');
+        UPDATE audit_logs SET action = 'x' WHERE id = '00000000-0000-7000-8000-000000000050';`);
+    },
+  },
+  {
+    name: 'Editar un consentimiento registrado → rechazado (solo inserción)',
+    expect: /solo inserción/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO consents (id, email, purpose, action, channel)
+        VALUES ('00000000-0000-7000-8000-000000000060', 'ana@example.com', 'marketing_email', 'granted', 'checkout');
+        DELETE FROM consents WHERE id = '00000000-0000-7000-8000-000000000060';`);
+    },
+  },
+  {
+    name: 'Texto legal: editable en borrador, inmutable una vez publicado',
+    expect: /ya fue publicada/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO legal_document_versions (id, legal_document_id, version_number, body, effective_from)
+        SELECT '00000000-0000-7000-8000-000000000070', id, 1, 'borrador', now() FROM legal_documents WHERE code = 'terms';
+        UPDATE legal_document_versions SET body = 'borrador corregido' WHERE id = '00000000-0000-7000-8000-000000000070';
+        UPDATE legal_document_versions SET published_at = now() WHERE id = '00000000-0000-7000-8000-000000000070';
+        UPDATE legal_document_versions SET body = 'cambio después de publicar' WHERE id = '00000000-0000-7000-8000-000000000070';`);
+    },
+  },
+];
+
+async function main(): Promise<void> {
+  const db = await setup();
+  const tables = await one<{ n: number }>(db, "SELECT count(*)::int AS n FROM information_schema.tables WHERE table_schema = 'public' AND table_name <> '_prisma_migrations'");
+  console.log(`ecommerce_db: ${tables.n} tablas creadas\n`);
+
+  let failed = 0;
+  for (const c of cases) {
+    await db.exec('BEGIN');
+    let outcome: string;
+    try {
+      await c.run(db);
+      outcome = c.expect === 'ok' ? 'ok' : 'FALLÓ: debía rechazarse y se aceptó';
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      outcome = c.expect instanceof RegExp && c.expect.test(message) ? 'ok' : `FALLÓ: ${message}`;
+    } finally {
+      await db.exec('ROLLBACK');
+    }
+    if (outcome !== 'ok') failed++;
+    console.log(`${outcome === 'ok' ? '✔' : '✘'} ${c.name}${outcome === 'ok' ? '' : `\n    ${outcome}`}`);
+  }
+  console.log(`\n${cases.length - failed}/${cases.length} casos correctos`);
+  await db.close();
+  if (failed > 0) process.exit(1);
+}
+
+main().catch((error: unknown) => {
+  console.error(error);
+  process.exit(1);
+});

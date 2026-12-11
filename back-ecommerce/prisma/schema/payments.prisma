@@ -1,0 +1,178 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// payments — operación con Culqi (cargos, reembolsos, webhooks, contracargos) y
+// medios internos (gift card, saldo a favor, puntos). NUNCA datos de tarjeta.
+// Doc 04.
+// ─────────────────────────────────────────────────────────────────────────────
+
+enum PaymentMethod {
+  card
+  yape
+  plin
+  wallet
+  bank_transfer
+  cash_voucher
+  cash_on_delivery
+  gift_card
+  store_credit
+  loyalty_points
+  other
+
+  @@map("payment_method")
+}
+
+enum PaymentStatus {
+  pending
+  requires_action
+  paid
+  partially_refunded
+  refunded
+  failed
+  expired
+  cancelled
+  disputed
+
+  @@map("payment_status")
+}
+
+model Payment {
+  id               String        @id @default(uuid(7)) @db.Uuid
+  orderId          String        @map("order_id") @db.Uuid
+  method           PaymentMethod
+  /// "culqi" o "internal" (medios internos).
+  provider         String        @db.VarChar(30)
+  status           PaymentStatus @default(pending)
+  currency         String        @default("PEN") @db.Char(3)
+  amountCents      BigInt        @map("amount_cents")
+  refundedCents    BigInt        @default(0) @map("refunded_cents")
+  providerChargeId String?       @map("provider_charge_id") @db.VarChar(80)
+  providerOrderId  String?       @map("provider_order_id") @db.VarChar(80)
+  cardBrand        String?       @map("card_brand") @db.VarChar(20)
+  cardLast4        String?       @map("card_last4") @db.Char(4)
+  /// BIN/IIN (6–8 dígitos) para promociones bancarias.
+  cardBin          String?       @map("card_bin") @db.VarChar(8)
+  installments     Int?          @db.SmallInt
+  providerFeeCents BigInt?       @map("provider_fee_cents")
+  /// Cuenta interna (gift card / saldo / puntos) si aplica.
+  valueAccountId   String?       @map("value_account_id") @db.Uuid
+  failureCode      String?       @map("failure_code") @db.VarChar(60)
+  failureMessage   String?       @map("failure_message")
+  metadata         Json?
+  authorizedAt     DateTime?     @map("authorized_at") @db.Timestamptz(6)
+  paidAt           DateTime?     @map("paid_at") @db.Timestamptz(6)
+  failedAt         DateTime?     @map("failed_at") @db.Timestamptz(6)
+  expiresAt        DateTime?     @map("expires_at") @db.Timestamptz(6)
+  createdAt        DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime      @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  version          Int           @default(0)
+
+  order        Order            @relation(fields: [orderId], references: [id])
+  valueAccount ValueAccount?    @relation(fields: [valueAccountId], references: [id])
+  attempts     PaymentAttempt[]
+  refunds      Refund[]
+  disputes     Dispute[]
+
+  @@unique([provider, providerChargeId])
+  @@index([orderId])
+  @@index([status, createdAt])
+  @@map("payments")
+}
+
+model PaymentAttempt {
+  id              String        @id @default(uuid(7)) @db.Uuid
+  paymentId       String        @map("payment_id") @db.Uuid
+  idempotencyKey  String        @map("idempotency_key") @db.VarChar(120)
+  status          PaymentStatus
+  requestSummary  Json?         @map("request_summary")
+  responseSummary Json?         @map("response_summary")
+  errorCode       String?       @map("error_code") @db.VarChar(60)
+  fraudScore      Decimal?      @map("fraud_score") @db.Decimal(6, 2)
+  fraudDecision   String?       @map("fraud_decision") @db.VarChar(30)
+  ip              String?       @db.VarChar(64)
+  userAgent       String?       @map("user_agent")
+  createdAt       DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  payment Payment @relation(fields: [paymentId], references: [id])
+
+  @@unique([paymentId, idempotencyKey])
+  @@map("payment_attempts")
+}
+
+enum RefundStatus {
+  pending
+  processing
+  succeeded
+  failed
+
+  @@map("refund_status")
+}
+
+model Refund {
+  id               String       @id @default(uuid(7)) @db.Uuid
+  paymentId        String       @map("payment_id") @db.Uuid
+  orderId          String       @map("order_id") @db.Uuid
+  returnRequestId  String?      @map("return_request_id") @db.Uuid
+  amountCents      BigInt       @map("amount_cents")
+  reason           String       @db.VarChar(250)
+  status           RefundStatus @default(pending)
+  providerRefundId String?      @map("provider_refund_id") @db.VarChar(80)
+  requestedByType  ActorType    @map("requested_by_type")
+  requestedById    String?      @map("requested_by_id") @db.VarChar(80)
+  processedAt      DateTime?    @map("processed_at") @db.Timestamptz(6)
+  failureMessage   String?      @map("failure_message")
+  createdAt        DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime     @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  payment       Payment        @relation(fields: [paymentId], references: [id])
+  order         Order          @relation(fields: [orderId], references: [id])
+  returnRequest ReturnRequest? @relation(fields: [returnRequestId], references: [id])
+
+  @@unique([paymentId, providerRefundId])
+  @@index([orderId])
+  @@map("refunds")
+}
+
+/// Webhooks recibidos (deduplicados por id externo).
+model PaymentWebhookEvent {
+  id              String    @id @default(uuid(7)) @db.Uuid
+  provider        String    @db.VarChar(30)
+  externalEventId String    @map("external_event_id") @db.VarChar(120)
+  eventType       String    @map("event_type") @db.VarChar(80)
+  payload         Json
+  signatureValid  Boolean   @map("signature_valid")
+  attempts        Int       @default(0)
+  receivedAt      DateTime  @default(now()) @map("received_at") @db.Timestamptz(6)
+  processedAt     DateTime? @map("processed_at") @db.Timestamptz(6)
+  processingError String?   @map("processing_error")
+
+  @@unique([provider, externalEventId])
+  @@index([processedAt])
+  @@map("payment_webhook_events")
+}
+
+enum DisputeStatus {
+  open
+  evidence_submitted
+  won
+  lost
+
+  @@map("dispute_status")
+}
+
+/// Contracargos.
+model Dispute {
+  id                String        @id @default(uuid(7)) @db.Uuid
+  paymentId         String        @map("payment_id") @db.Uuid
+  providerDisputeId String?       @unique @map("provider_dispute_id") @db.VarChar(80)
+  reason            String?       @db.VarChar(250)
+  amountCents       BigInt        @map("amount_cents")
+  status            DisputeStatus @default(open)
+  evidenceDueAt     DateTime?     @map("evidence_due_at") @db.Timestamptz(6)
+  evidence          Json?
+  openedAt          DateTime      @default(now()) @map("opened_at") @db.Timestamptz(6)
+  resolvedAt        DateTime?     @map("resolved_at") @db.Timestamptz(6)
+
+  payment Payment @relation(fields: [paymentId], references: [id])
+
+  @@index([status])
+  @@map("disputes")
+}

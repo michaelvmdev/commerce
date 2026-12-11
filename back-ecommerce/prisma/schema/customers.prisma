@@ -1,0 +1,291 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// customers — perfil, direcciones, consentimientos (Ley 29733), ARCO, segmentos
+// y métricas. Doc 08.
+// ─────────────────────────────────────────────────────────────────────────────
+
+enum CustomerStatus {
+  active
+  blocked
+  anonymized
+
+  @@map("customer_status")
+}
+
+enum CustomerType {
+  person
+  company
+
+  @@map("customer_type")
+}
+
+/// Tipos de documento de identidad (se mapean al catálogo SUNAT en el adaptador).
+enum IdentityDocumentType {
+  dni
+  ce
+  ruc
+  passport
+  other
+
+  @@map("identity_document_type")
+}
+
+model Customer {
+  id              String                @id @default(uuid(7)) @db.Uuid
+  email           String                @unique @db.VarChar(254)
+  /// Email sin puntos ni +alias (gmail) para detectar cuentas duplicadas.
+  emailNormalized String                @map("email_normalized") @db.VarChar(254)
+  emailVerifiedAt DateTime?             @map("email_verified_at") @db.Timestamptz(6)
+  phone           String?               @db.VarChar(20)
+  firstName       String                @map("first_name") @db.VarChar(100)
+  lastName        String                @map("last_name") @db.VarChar(100)
+  documentType    IdentityDocumentType? @map("document_type")
+  documentNumber  String?               @map("document_number") @db.VarChar(20)
+  birthDate       DateTime?             @map("birth_date") @db.Date
+  customerType    CustomerType          @default(person) @map("customer_type")
+  status          CustomerStatus        @default(active)
+  source          String                @default("registration") @db.VarChar(40)
+  locale          String                @default("es-PE") @db.VarChar(10)
+  tags            String[]              @default([])
+  lastActivityAt  DateTime?             @map("last_activity_at") @db.Timestamptz(6)
+  anonymizedAt    DateTime?             @map("anonymized_at") @db.Timestamptz(6)
+  createdAt       DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime              @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  version         Int                   @default(0)
+
+  credential          CustomerCredential?
+  refreshTokens       CustomerRefreshToken[]
+  emailVerifications  EmailVerification[]
+  passwordResets      PasswordReset[]
+  addresses           CustomerAddress[]
+  companies           CustomerCompany[]
+  consents            Consent[]
+  dataSubjectRequests DataSubjectRequest[]
+  metrics             CustomerMetrics?
+  segmentMemberships  SegmentMembership[]
+  notes               CustomerNote[]
+  carts               Cart[]
+  wishlists           Wishlist[]
+  couponCodes         CouponCode[]
+  redemptions         Redemption[]
+  orders              Order[]
+  returnRequests      ReturnRequest[]
+  reviews             Review[]
+  reviewVotes         ReviewVote[]
+  productQuestions    ProductQuestion[]
+  surveyInvitations   SurveyInvitation[]
+  valueAccounts       ValueAccount[]
+  loyalty             CustomerLoyalty?
+  referralCode        ReferralCode?
+  referralsMade       Referral[]               @relation("ReferralReferrer")
+  referredBy          Referral?                @relation("ReferralReferred")
+  purchasedGiftCards  GiftCard[]
+  notificationPrefs   NotificationPreference[]
+  inboxNotifications  InboxNotification[]
+
+  @@index([emailNormalized])
+  @@index([documentType, documentNumber])
+  @@index([phone])
+  @@map("customers")
+}
+
+model CustomerAddress {
+  id                String    @id @default(uuid(7)) @db.Uuid
+  customerId        String    @map("customer_id") @db.Uuid
+  label             String?   @db.VarChar(60)
+  recipientName     String    @map("recipient_name") @db.VarChar(160)
+  phone             String    @db.VarChar(20)
+  ubigeoCode        String    @map("ubigeo_code") @db.Char(6)
+  addressLine1      String    @map("address_line1") @db.VarChar(200)
+  addressLine2      String?   @map("address_line2") @db.VarChar(200)
+  /// "Referencia" — muy usada en Perú para que el courier encuentre el lugar.
+  reference         String?   @db.VarChar(250)
+  latitude          Decimal?  @db.Decimal(9, 6)
+  longitude         Decimal?  @db.Decimal(9, 6)
+  isDefaultShipping Boolean   @default(false) @map("is_default_shipping")
+  isDefaultBilling  Boolean   @default(false) @map("is_default_billing")
+  archivedAt        DateTime? @map("archived_at") @db.Timestamptz(6)
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  ubigeo   Ubigeo   @relation(fields: [ubigeoCode], references: [code])
+
+  @@index([customerId])
+  @@map("customer_addresses")
+}
+
+/// Datos de empresa para emitir facturas recurrentes al cliente.
+model CustomerCompany {
+  id            String   @id @default(uuid(7)) @db.Uuid
+  customerId    String   @map("customer_id") @db.Uuid
+  ruc           String   @db.Char(11)
+  legalName     String   @map("legal_name") @db.VarChar(200)
+  fiscalAddress String   @map("fiscal_address") @db.VarChar(250)
+  ubigeoCode    String?  @map("ubigeo_code") @db.Char(6)
+  isDefault     Boolean  @default(false) @map("is_default")
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  ubigeo   Ubigeo?  @relation(fields: [ubigeoCode], references: [code])
+
+  @@unique([customerId, ruc])
+  @@map("customer_companies")
+}
+
+enum ConsentPurpose {
+  terms
+  privacy
+  marketing_email
+  marketing_whatsapp
+  marketing_sms
+  profiling
+  analytics_cookies
+  third_party_sharing
+
+  @@map("consent_purpose")
+}
+
+enum ConsentAction {
+  granted
+  revoked
+
+  @@map("consent_action")
+}
+
+/// Consentimiento como HECHO (nunca se sobrescribe). Estado actual = último evento
+/// por (cliente/email, finalidad). Solo inserción.
+model Consent {
+  id                     String         @id @default(uuid(7)) @db.Uuid
+  customerId             String?        @map("customer_id") @db.Uuid
+  email                  String?        @db.VarChar(254)
+  purpose                ConsentPurpose
+  action                 ConsentAction
+  legalDocumentVersionId String?        @map("legal_document_version_id") @db.Uuid
+  channel                String         @db.VarChar(40)
+  ip                     String?        @db.VarChar(64)
+  userAgent              String?        @map("user_agent")
+  occurredAt             DateTime       @default(now()) @map("occurred_at") @db.Timestamptz(6)
+
+  customer             Customer?             @relation(fields: [customerId], references: [id])
+  legalDocumentVersion LegalDocumentVersion? @relation(fields: [legalDocumentVersionId], references: [id])
+
+  @@index([customerId, purpose, occurredAt])
+  @@index([email, purpose, occurredAt])
+  @@map("consents")
+}
+
+enum DataSubjectRequestType {
+  access
+  rectification
+  cancellation
+  opposition
+
+  @@map("data_subject_request_type")
+}
+
+enum DataSubjectRequestStatus {
+  received
+  in_progress
+  completed
+  rejected
+
+  @@map("data_subject_request_status")
+}
+
+/// Solicitudes de derechos ARCO.
+model DataSubjectRequest {
+  id               String                   @id @default(uuid(7)) @db.Uuid
+  customerId       String?                  @map("customer_id") @db.Uuid
+  email            String                   @db.VarChar(254)
+  type             DataSubjectRequestType
+  status           DataSubjectRequestStatus @default(received)
+  details          String?
+  dueAt            DateTime                 @map("due_at") @db.Date
+  response         String?
+  handledByStaffId String?                  @map("handled_by_staff_id") @db.Uuid
+  completedAt      DateTime?                @map("completed_at") @db.Timestamptz(6)
+  createdAt        DateTime                 @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime                 @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  customer Customer? @relation(fields: [customerId], references: [id])
+
+  @@index([status, dueAt])
+  @@map("data_subject_requests")
+}
+
+/// Métricas desnormalizadas por cliente (se recalculan por eventos y job nocturno).
+model CustomerMetrics {
+  customerId             String    @id @map("customer_id") @db.Uuid
+  ordersCount            Int       @default(0) @map("orders_count")
+  totalSpentCents        BigInt    @default(0) @map("total_spent_cents")
+  averageOrderValueCents BigInt    @default(0) @map("average_order_value_cents")
+  firstOrderAt           DateTime? @map("first_order_at") @db.Timestamptz(6)
+  lastOrderAt            DateTime? @map("last_order_at") @db.Timestamptz(6)
+  returnsCount           Int       @default(0) @map("returns_count")
+  lifetimeMarginCents    BigInt?   @map("lifetime_margin_cents")
+  rfmRecency             Int?      @map("rfm_recency") @db.SmallInt
+  rfmFrequency           Int?      @map("rfm_frequency") @db.SmallInt
+  rfmMonetary            Int?      @map("rfm_monetary") @db.SmallInt
+  rfmSegment             String?   @map("rfm_segment") @db.VarChar(40)
+  npsLastScore           Int?      @map("nps_last_score") @db.SmallInt
+  computedAt             DateTime  @default(now()) @map("computed_at") @db.Timestamptz(6)
+
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@index([rfmSegment])
+  @@map("customer_metrics")
+}
+
+enum SegmentType {
+  static
+  dynamic
+
+  @@map("segment_type")
+}
+
+model Segment {
+  id             String      @id @default(uuid(7)) @db.Uuid
+  code           String      @unique @db.VarChar(60)
+  name           String      @db.VarChar(120)
+  description    String?
+  type           SegmentType
+  /// Reglas del segmento dinámico (validadas con Zod en la aplicación).
+  rules          Json?
+  isActive       Boolean     @default(true) @map("is_active")
+  membersCount   Int         @default(0) @map("members_count")
+  lastComputedAt DateTime?   @map("last_computed_at") @db.Timestamptz(6)
+  createdAt      DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime    @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  memberships SegmentMembership[]
+  banners     Banner[]
+  campaigns   MarketingCampaign[]
+
+  @@map("segments")
+}
+
+model SegmentMembership {
+  segmentId  String   @map("segment_id") @db.Uuid
+  customerId String   @map("customer_id") @db.Uuid
+  addedAt    DateTime @default(now()) @map("added_at") @db.Timestamptz(6)
+
+  segment  Segment  @relation(fields: [segmentId], references: [id], onDelete: Cascade)
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@id([segmentId, customerId])
+  @@index([customerId])
+  @@map("segment_memberships")
+}
+
+model CustomerNote {
+  id            String   @id @default(uuid(7)) @db.Uuid
+  customerId    String   @map("customer_id") @db.Uuid
+  body          String
+  authorStaffId String   @map("author_staff_id") @db.Uuid
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@index([customerId])
+  @@map("customer_notes")
+}

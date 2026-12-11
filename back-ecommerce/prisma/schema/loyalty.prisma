@@ -1,0 +1,234 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// loyalty — patrón común de CUENTAS DE VALOR con ledger inmutable para puntos,
+// gift cards y saldo a favor; programa de puntos y referidos. Doc 08.
+// ─────────────────────────────────────────────────────────────────────────────
+
+enum ValueAccountType {
+  loyalty_points
+  gift_card
+  store_credit
+
+  @@map("value_account_type")
+}
+
+enum ValueAccountStatus {
+  active
+  frozen
+  closed
+  expired
+
+  @@map("value_account_status")
+}
+
+model ValueAccount {
+  id         String             @id @default(uuid(7)) @db.Uuid
+  type       ValueAccountType
+  customerId String?            @map("customer_id") @db.Uuid
+  giftCardId String?            @unique @map("gift_card_id") @db.Uuid
+  /// "PEN" para dinero; "PTS" para puntos.
+  unit       String             @db.VarChar(3)
+  /// Saldo CACHEADO = suma de transacciones (verificable).
+  balance    BigInt             @default(0)
+  status     ValueAccountStatus @default(active)
+  createdAt  DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt  DateTime           @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  version    Int                @default(0)
+
+  customer     Customer?          @relation(fields: [customerId], references: [id])
+  giftCard     GiftCard?          @relation(fields: [giftCardId], references: [id])
+  transactions ValueTransaction[]
+  payments     Payment[]
+
+  @@unique([customerId, type], where: raw("type <> 'gift_card' AND customer_id IS NOT NULL"), map: "value_accounts_customer_type_key")
+  @@map("value_accounts")
+}
+
+enum ValueTransactionType {
+  issue
+  earn
+  bonus
+  redeem
+  refund
+  revert
+  expire
+  adjust
+
+  @@map("value_transaction_type")
+}
+
+enum ValueTransactionState {
+  pending
+  available
+
+  @@map("value_transaction_state")
+}
+
+/// Movimiento INMUTABLE (solo inserción). Los créditos son "lotes" con saldo
+/// restante para consumir por vencimiento (FIFO).
+model ValueTransaction {
+  id                  String                @id @default(uuid(7)) @db.Uuid
+  accountId           String                @map("account_id") @db.Uuid
+  type                ValueTransactionType
+  /// Positivo = crédito, negativo = débito.
+  amount              BigInt
+  balanceAfter        BigInt                @map("balance_after")
+  state               ValueTransactionState @default(available)
+  availableAt         DateTime?             @map("available_at") @db.Timestamptz(6)
+  expiresAt           DateTime?             @map("expires_at") @db.Timestamptz(6)
+  /// Lote de origen que consume este débito.
+  sourceTransactionId String?               @map("source_transaction_id") @db.Uuid
+  orderId             String?               @map("order_id") @db.Uuid
+  returnRequestId     String?               @map("return_request_id") @db.Uuid
+  reason              String?               @db.VarChar(250)
+  createdByType       ActorType             @map("created_by_type")
+  createdById         String?               @map("created_by_id") @db.VarChar(80)
+  createdAt           DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  account        ValueAccount       @relation(fields: [accountId], references: [id])
+  source         ValueTransaction?  @relation("ValueTransactionLot", fields: [sourceTransactionId], references: [id])
+  consumptions   ValueTransaction[] @relation("ValueTransactionLot")
+  order          Order?             @relation(fields: [orderId], references: [id])
+  returnRequest  ReturnRequest?     @relation(fields: [returnRequestId], references: [id])
+  referralReward Referral?
+
+  @@index([accountId, createdAt])
+  @@index([expiresAt], where: raw("amount > 0 AND expires_at IS NOT NULL"), map: "value_transactions_expiring_idx")
+  @@map("value_transactions")
+}
+
+model LoyaltyProgram {
+  id                    String   @id @default(uuid(7)) @db.Uuid
+  code                  String   @unique @db.VarChar(40)
+  name                  String   @db.VarChar(120)
+  isActive              Boolean  @default(false) @map("is_active")
+  /// Puntos por cada S/ 1 pagado en productos (sin envío).
+  pointsPerSol          Decimal  @map("points_per_sol") @db.Decimal(10, 4)
+  /// Céntimos que vale cada 100 puntos al canjear.
+  centsPerHundredPoints Int      @map("cents_per_hundred_points")
+  minRedeemPoints       Int      @default(0) @map("min_redeem_points")
+  maxRedeemPercent      Int      @default(100) @map("max_redeem_percent") @db.SmallInt
+  expirationMonths      Int?     @map("expiration_months") @db.SmallInt
+  /// Días en estado pending (plazo de devolución).
+  pendingDays           Int      @default(30) @map("pending_days") @db.SmallInt
+  /// Puntos por acciones (registro, reseña, cumpleaños…).
+  actionRewards         Json     @default("{}") @map("action_rewards")
+  createdAt             DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt             DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tiers     LoyaltyTier[]
+  customers CustomerLoyalty[]
+
+  @@map("loyalty_programs")
+}
+
+model LoyaltyTier {
+  id                  String  @id @default(uuid(7)) @db.Uuid
+  programId           String  @map("program_id") @db.Uuid
+  code                String  @db.VarChar(30)
+  name                String  @db.VarChar(80)
+  minAnnualSpendCents BigInt  @map("min_annual_spend_cents")
+  multiplier          Decimal @default(1) @db.Decimal(5, 2)
+  benefits            Json    @default("{}")
+  sortOrder           Int     @default(0) @map("sort_order")
+
+  program   LoyaltyProgram    @relation(fields: [programId], references: [id], onDelete: Cascade)
+  customers CustomerLoyalty[]
+
+  @@unique([programId, code])
+  @@map("loyalty_tiers")
+}
+
+model CustomerLoyalty {
+  customerId       String    @id @map("customer_id") @db.Uuid
+  programId        String    @map("program_id") @db.Uuid
+  tierId           String?   @map("tier_id") @db.Uuid
+  annualSpendCents BigInt    @default(0) @map("annual_spend_cents")
+  tierAssignedAt   DateTime? @map("tier_assigned_at") @db.Timestamptz(6)
+  enrolledAt       DateTime  @default(now()) @map("enrolled_at") @db.Timestamptz(6)
+
+  customer Customer       @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  program  LoyaltyProgram @relation(fields: [programId], references: [id])
+  tier     LoyaltyTier?   @relation(fields: [tierId], references: [id])
+
+  @@map("customer_loyalty")
+}
+
+enum GiftCardStatus {
+  pending_activation
+  active
+  depleted
+  expired
+  cancelled
+
+  @@map("gift_card_status")
+}
+
+model GiftCard {
+  id                  String         @id @default(uuid(7)) @db.Uuid
+  /// Hash del código (nunca el código en claro).
+  codeHash            String         @unique @map("code_hash") @db.Char(64)
+  last4               String         @db.Char(4)
+  initialAmountCents  BigInt         @map("initial_amount_cents")
+  currency            String         @default("PEN") @db.Char(3)
+  status              GiftCardStatus @default(pending_activation)
+  /// sold | compensation | promotion
+  issuedReason        String         @map("issued_reason") @db.VarChar(20)
+  purchaserCustomerId String?        @map("purchaser_customer_id") @db.Uuid
+  orderLineId         String?        @map("order_line_id") @db.Uuid
+  recipientEmail      String?        @map("recipient_email") @db.VarChar(254)
+  recipientName       String?        @map("recipient_name") @db.VarChar(160)
+  message             String?        @db.VarChar(500)
+  deliverAt           DateTime?      @map("deliver_at") @db.Timestamptz(6)
+  deliveredAt         DateTime?      @map("delivered_at") @db.Timestamptz(6)
+  expiresAt           DateTime?      @map("expires_at") @db.Timestamptz(6)
+  createdAt           DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  purchaser Customer?     @relation(fields: [purchaserCustomerId], references: [id])
+  orderLine OrderLine?    @relation(fields: [orderLineId], references: [id])
+  account   ValueAccount?
+
+  @@map("gift_cards")
+}
+
+model ReferralCode {
+  id         String   @id @default(uuid(7)) @db.Uuid
+  customerId String   @unique @map("customer_id") @db.Uuid
+  code       String   @unique @db.VarChar(30)
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  customer  Customer   @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  referrals Referral[]
+
+  @@map("referral_codes")
+}
+
+enum ReferralStatus {
+  pending
+  qualified
+  rewarded
+  rejected
+
+  @@map("referral_status")
+}
+
+model Referral {
+  id                  String         @id @default(uuid(7)) @db.Uuid
+  referralCodeId      String         @map("referral_code_id") @db.Uuid
+  referrerCustomerId  String         @map("referrer_customer_id") @db.Uuid
+  referredCustomerId  String         @unique @map("referred_customer_id") @db.Uuid
+  firstOrderId        String?        @map("first_order_id") @db.Uuid
+  status              ReferralStatus @default(pending)
+  rewardTransactionId String?        @unique @map("reward_transaction_id") @db.Uuid
+  rejectedReason      String?        @map("rejected_reason") @db.VarChar(250)
+  qualifiedAt         DateTime?      @map("qualified_at") @db.Timestamptz(6)
+  rewardedAt          DateTime?      @map("rewarded_at") @db.Timestamptz(6)
+  createdAt           DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  referralCode      ReferralCode      @relation(fields: [referralCodeId], references: [id])
+  referrer          Customer          @relation("ReferralReferrer", fields: [referrerCustomerId], references: [id])
+  referred          Customer          @relation("ReferralReferred", fields: [referredCustomerId], references: [id])
+  rewardTransaction ValueTransaction? @relation(fields: [rewardTransactionId], references: [id])
+
+  @@index([referrerCustomerId])
+  @@map("referrals")
+}

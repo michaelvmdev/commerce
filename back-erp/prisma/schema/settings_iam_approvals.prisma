@@ -1,0 +1,317 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// settings — empresa, establecimientos, parámetros tributarios y políticas con
+// VIGENCIA (nunca constantes en el código). Doc 17 §3.6.
+// iam — proveedor de identidad ÚNICO del personal (ERP + e-commerce), JWT
+// asimétrico publicado como JWKS. Doc 17 §3.2.
+// approvals — motor común de aprobaciones. Doc 17 §3.7.
+// ─────────────────────────────────────────────────────────────────────────────
+
+enum TaxRegime {
+  rmt
+  general
+  rer
+  nrus
+
+  @@map("tax_regime")
+}
+
+enum AccountingFramework {
+  niif_full
+  niif_pymes
+
+  @@map("accounting_framework")
+}
+
+/// Empresa única (un RUC). id fijo = 1 (CHECK en la migración).
+model Company {
+  id                  Int                  @id @default(1)
+  ruc                 String               @unique @db.Char(11)
+  legalName           String               @map("legal_name") @db.VarChar(200)
+  tradeName           String?              @map("trade_name") @db.VarChar(200)
+  fiscalAddress       String               @map("fiscal_address") @db.VarChar(250)
+  ubigeoCode          String?              @map("ubigeo_code") @db.Char(6)
+  taxRegime           TaxRegime?           @map("tax_regime")
+  accountingFramework AccountingFramework? @map("accounting_framework")
+  functionalCurrency  String               @default("PEN") @map("functional_currency") @db.Char(3)
+  isWithholdingAgent  Boolean              @default(false) @map("is_withholding_agent")
+  isPerceptionAgent   Boolean              @default(false) @map("is_perception_agent")
+  isGoodTaxpayer      Boolean              @default(false) @map("is_good_taxpayer")
+  email               String?              @db.VarChar(254)
+  phone               String?              @db.VarChar(20)
+  website             String?
+  logoFileId          String?              @map("logo_file_id") @db.Uuid
+  createdAt           DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime             @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("company")
+}
+
+/// Establecimientos declarados en el RUC (domicilio fiscal "0000" y anexos).
+model Establishment {
+  id              String   @id @default(uuid(7)) @db.Uuid
+  sunatCode       String   @unique @map("sunat_code") @db.VarChar(4)
+  name            String   @db.VarChar(120)
+  address         String   @db.VarChar(250)
+  ubigeoCode      String   @map("ubigeo_code") @db.Char(6)
+  isFiscalAddress Boolean  @default(false) @map("is_fiscal_address")
+  isActive        Boolean  @default(true) @map("is_active")
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  warehouses    Warehouse[]
+  invoiceSeries InvoiceSeries[]
+
+  @@map("establishments")
+}
+
+/// Parámetro tributario con vigencia: igv_rate, uit, bancarizacion_pen, … (doc 10, 14, 15).
+model TaxParameter {
+  id              String    @id @default(uuid(7)) @db.Uuid
+  key             String    @db.VarChar(60)
+  value           Decimal?  @db.Decimal(20, 6)
+  valueJson       Json?     @map("value_json")
+  validFrom       DateTime  @map("valid_from") @db.Date
+  validTo         DateTime? @map("valid_to") @db.Date
+  notes           String?
+  createdByUserId String?   @map("created_by_user_id") @db.Uuid
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@unique([key, validFrom])
+  @@map("tax_parameters")
+}
+
+/// Política de negocio con vigencia: return_window_days, reservation_minutes, match_tolerance, …
+model BusinessPolicy {
+  id              String    @id @default(uuid(7)) @db.Uuid
+  key             String    @db.VarChar(60)
+  value           Json
+  validFrom       DateTime  @map("valid_from") @db.Date
+  validTo         DateTime? @map("valid_to") @db.Date
+  notes           String?
+  createdByUserId String?   @map("created_by_user_id") @db.Uuid
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@unique([key, validFrom])
+  @@map("business_policies")
+}
+
+enum UserStatus {
+  invited
+  active
+  suspended
+  deactivated
+
+  @@map("user_status")
+}
+
+model User {
+  id                  String     @id @default(uuid(7)) @db.Uuid
+  email               String     @unique @db.VarChar(254)
+  fullName            String     @map("full_name") @db.VarChar(160)
+  passwordHash        String?    @map("password_hash")
+  status              UserStatus @default(invited)
+  /// Secreto TOTP cifrado en la aplicación (2FA).
+  totpSecretEncrypted String?    @map("totp_secret_encrypted")
+  totpEnabledAt       DateTime?  @map("totp_enabled_at") @db.Timestamptz(6)
+  mustChangePassword  Boolean    @default(true) @map("must_change_password")
+  failedAttempts      Int        @default(0) @map("failed_attempts")
+  lockedUntil         DateTime?  @map("locked_until") @db.Timestamptz(6)
+  lastLoginAt         DateTime?  @map("last_login_at") @db.Timestamptz(6)
+  createdAt           DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime   @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  version             Int        @default(0)
+
+  roles             UserRole[]
+  refreshTokens     UserRefreshToken[]
+  approvalRequests  ApprovalRequest[]
+  approvalDecisions ApprovalDecision[]
+
+  @@map("users")
+}
+
+model Role {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  code        String   @unique @db.VarChar(40)
+  name        String   @db.VarChar(120)
+  description String?
+  isSystem    Boolean  @default(false) @map("is_system")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  users       UserRole[]
+  permissions RolePermission[]
+
+  @@map("roles")
+}
+
+/// Permisos con prefijo de sistema: "erp:inventory.adjust", "ecommerce:promotions.write".
+model Permission {
+  code        String  @id @db.VarChar(80)
+  system      String  @db.VarChar(20)
+  description String?
+
+  roles RolePermission[]
+
+  @@map("permissions")
+}
+
+model RolePermission {
+  roleId         String @map("role_id") @db.Uuid
+  permissionCode String @map("permission_code") @db.VarChar(80)
+
+  role       Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionCode], references: [code], onDelete: Cascade)
+
+  @@id([roleId, permissionCode])
+  @@map("role_permissions")
+}
+
+model UserRole {
+  userId           String   @map("user_id") @db.Uuid
+  roleId           String   @map("role_id") @db.Uuid
+  assignedByUserId String?  @map("assigned_by_user_id") @db.Uuid
+  assignedAt       DateTime @default(now()) @map("assigned_at") @db.Timestamptz(6)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role Role @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  @@id([userId, roleId])
+  @@map("user_roles")
+}
+
+model UserRefreshToken {
+  id            String    @id @default(uuid(7)) @db.Uuid
+  userId        String    @map("user_id") @db.Uuid
+  tokenHash     String    @unique @map("token_hash") @db.Char(64)
+  familyId      String    @map("family_id") @db.Uuid
+  parentId      String?   @map("parent_id") @db.Uuid
+  expiresAt     DateTime  @map("expires_at") @db.Timestamptz(6)
+  revokedAt     DateTime? @map("revoked_at") @db.Timestamptz(6)
+  revokedReason String?   @map("revoked_reason") @db.VarChar(60)
+  ip            String?   @db.VarChar(64)
+  userAgent     String?   @map("user_agent")
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([familyId])
+  @@index([userId])
+  @@map("user_refresh_tokens")
+}
+
+model UserLoginAttempt {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  email       String   @db.VarChar(254)
+  userId      String?  @map("user_id") @db.Uuid
+  succeeded   Boolean
+  reason      String?  @db.VarChar(60)
+  ip          String?  @db.VarChar(64)
+  userAgent   String?  @map("user_agent")
+  attemptedAt DateTime @default(now()) @map("attempted_at") @db.Timestamptz(6)
+
+  @@index([email, attemptedAt])
+  @@map("user_login_attempts")
+}
+
+enum SigningKeyStatus {
+  active
+  retiring
+  retired
+
+  @@map("signing_key_status")
+}
+
+/// Claves asimétricas para firmar los JWT del personal; la pública se expone como JWKS.
+model SigningKey {
+  kid                 String           @id @db.VarChar(60)
+  algorithm           String           @db.VarChar(10)
+  publicKeyJwk        Json             @map("public_key_jwk")
+  privateKeyEncrypted String           @map("private_key_encrypted")
+  status              SigningKeyStatus @default(active)
+  activatedAt         DateTime         @default(now()) @map("activated_at") @db.Timestamptz(6)
+  retiredAt           DateTime?        @map("retired_at") @db.Timestamptz(6)
+  createdAt           DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@map("signing_keys")
+}
+
+/// Política de aprobación por tipo de documento (OC, pago, cuenta bancaria, descuento,
+/// crédito, asiento manual, ajuste de inventario, promoción del e-commerce…).
+model ApprovalPolicy {
+  id           String    @id @default(uuid(7)) @db.Uuid
+  documentType String    @map("document_type") @db.VarChar(60)
+  name         String    @db.VarChar(160)
+  /// Condiciones (monto mínimo, categoría…), validadas con Zod.
+  conditions   Json      @default("{}")
+  /// Niveles en orden: [{ "level": 1, "roles": ["manager"] }, …]
+  levels       Json
+  requires2fa  Boolean   @default(false)
+  priority     Int       @default(0)
+  isActive     Boolean   @default(true) @map("is_active")
+  validFrom    DateTime? @map("valid_from") @db.Date
+  validTo      DateTime? @map("valid_to") @db.Date
+  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  requests ApprovalRequest[]
+
+  @@index([documentType, isActive])
+  @@map("approval_policies")
+}
+
+enum ApprovalStatus {
+  pending
+  approved
+  rejected
+  cancelled
+  expired
+
+  @@map("approval_status")
+}
+
+model ApprovalRequest {
+  id                String         @id @default(uuid(7)) @db.Uuid
+  policyId          String?        @map("policy_id") @db.Uuid
+  /// erp | ecommerce
+  system            String         @db.VarChar(20)
+  documentType      String         @map("document_type") @db.VarChar(60)
+  documentId        String         @map("document_id") @db.VarChar(80)
+  documentVersion   Int?           @map("document_version")
+  summary           Json
+  amountCents       BigInt?        @map("amount_cents")
+  currency          String?        @db.Char(3)
+  requestedByUserId String         @map("requested_by_user_id") @db.Uuid
+  status            ApprovalStatus @default(pending)
+  currentLevel      Int            @default(1) @map("current_level") @db.SmallInt
+  requestedAt       DateTime       @default(now()) @map("requested_at") @db.Timestamptz(6)
+  decidedAt         DateTime?      @map("decided_at") @db.Timestamptz(6)
+
+  policy      ApprovalPolicy?    @relation(fields: [policyId], references: [id])
+  requestedBy User               @relation(fields: [requestedByUserId], references: [id])
+  decisions   ApprovalDecision[]
+
+  @@index([status, documentType])
+  @@index([system, documentType, documentId])
+  @@map("approval_requests")
+}
+
+enum ApprovalDecisionValue {
+  approved
+  rejected
+
+  @@map("approval_decision_value")
+}
+
+/// Trigger en la migración: nadie aprueba lo que solicitó.
+model ApprovalDecision {
+  id              String                @id @default(uuid(7)) @db.Uuid
+  requestId       String                @map("request_id") @db.Uuid
+  level           Int                   @db.SmallInt
+  decidedByUserId String                @map("decided_by_user_id") @db.Uuid
+  decision        ApprovalDecisionValue
+  comment         String?
+  decidedAt       DateTime              @default(now()) @map("decided_at") @db.Timestamptz(6)
+
+  request   ApprovalRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  decidedBy User            @relation(fields: [decidedByUserId], references: [id])
+
+  @@unique([requestId, level, decidedByUserId])
+  @@map("approval_decisions")
+}

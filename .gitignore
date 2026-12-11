@@ -1,0 +1,16 @@
+# Claude: configuración personal (no compartir)
+.claude/settings.local.json
+**/.claude/settings.local.json
+
+# Entorno
+.env
+.env.*
+!.env.example
+
+node_modules/
+coverage/
+dist/
+.next/
+
+# Cliente de Prisma generado
+**/src/generated/

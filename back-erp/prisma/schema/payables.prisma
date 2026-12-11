@@ -1,0 +1,364 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// payables — facturas de proveedor (XML validado en SUNAT, match de 3 vías,
+// factura negociable), cuentas por pagar con cuotas, anticipos, detracciones,
+// percepciones y retenciones. Doc 14.
+// ─────────────────────────────────────────────────────────────────────────────
+
+enum SupplierDocType {
+  factura
+  boleta
+  nota_credito
+  nota_debito
+  recibo_honorarios
+  dam
+  non_domiciled
+  ticket
+  other
+
+  @@map("supplier_doc_type")
+}
+
+enum PaymentForm {
+  contado
+  credito
+
+  @@map("payment_form")
+}
+
+enum MatchStatus {
+  pending
+  matched
+  exception
+  approved_exception
+  not_required
+
+  @@map("match_status")
+}
+
+enum SupplierInvoiceStatus {
+  draft
+  validated
+  on_hold
+  approved
+  posted
+  cancelled
+
+  @@map("supplier_invoice_status")
+}
+
+enum ConformityStatus {
+  pending
+  express
+  presumed
+  disconformity
+
+  @@map("conformity_status")
+}
+
+model SupplierInvoice {
+  id                    String                @id @default(uuid(7)) @db.Uuid
+  supplierId            String                @map("supplier_id") @db.Uuid
+  docType               SupplierDocType       @map("doc_type")
+  /// Código de tipo de comprobante SUNAT ("01" factura, "07" NC…).
+  sunatDocCode          String                @map("sunat_doc_code") @db.VarChar(2)
+  series                String                @db.VarChar(20)
+  number                String                @db.VarChar(20)
+  issueDate             DateTime              @map("issue_date") @db.Date
+  /// Fecha de recepción: inicia el plazo de 8 días hábiles (factura negociable).
+  receivedAt            DateTime              @default(now()) @map("received_at") @db.Timestamptz(6)
+  dueDate               DateTime?             @map("due_date") @db.Date
+  currency              String                @default("PEN") @db.Char(3)
+  exchangeRate          Decimal?              @map("exchange_rate") @db.Decimal(12, 6)
+  taxableBaseCents      BigInt                @default(0) @map("taxable_base_cents")
+  igvCents              BigInt                @default(0) @map("igv_cents")
+  nonTaxableCents       BigInt                @default(0) @map("non_taxable_cents")
+  iscCents              BigInt                @default(0) @map("isc_cents")
+  icbperCents           BigInt                @default(0) @map("icbper_cents")
+  otherTaxesCents       BigInt                @default(0) @map("other_taxes_cents")
+  totalCents            BigInt                @map("total_cents")
+  paymentForm           PaymentForm           @default(contado) @map("payment_form")
+  netPendingCents       BigInt?               @map("net_pending_cents")
+  /// Periodo tributario de registro "YYYY-MM".
+  taxPeriod             String?               @map("tax_period") @db.Char(7)
+  givesTaxCredit        Boolean               @default(true) @map("gives_tax_credit")
+  sunatValidationStatus String?               @map("sunat_validation_status") @db.VarChar(30)
+  sunatValidatedAt      DateTime?             @map("sunat_validated_at") @db.Timestamptz(6)
+  matchStatus           MatchStatus           @default(pending) @map("match_status")
+  status                SupplierInvoiceStatus @default(draft)
+  isNegotiable          Boolean               @default(false) @map("is_negotiable")
+  conformityStatus      ConformityStatus?     @map("conformity_status")
+  disconformityAt       DateTime?             @map("disconformity_at") @db.Timestamptz(6)
+  disconformityReason   String?               @map("disconformity_reason")
+  assignedToFactoring   Boolean               @default(false) @map("assigned_to_factoring")
+  factoringEntity       String?               @map("factoring_entity") @db.VarChar(200)
+  /// NC/ND: comprobante que modifica.
+  referenceInvoiceId    String?               @map("reference_invoice_id") @db.Uuid
+  purchaseOrderId       String?               @map("purchase_order_id") @db.Uuid
+  expenseCategoryId     String?               @map("expense_category_id") @db.Uuid
+  costCenterId          String?               @map("cost_center_id") @db.Uuid
+  notes                 String?
+  createdByUserId       String?               @map("created_by_user_id") @db.Uuid
+  createdAt             DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt             DateTime              @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  version               Int                   @default(0)
+
+  supplier         Supplier              @relation(fields: [supplierId], references: [id])
+  referenceInvoice SupplierInvoice?      @relation("SupplierInvoiceReference", fields: [referenceInvoiceId], references: [id])
+  adjustingNotes   SupplierInvoice[]     @relation("SupplierInvoiceReference")
+  purchaseOrder    PurchaseOrder?        @relation(fields: [purchaseOrderId], references: [id])
+  expenseCategory  ExpenseCategory?      @relation(fields: [expenseCategoryId], references: [id])
+  costCenter       CostCenter?           @relation(fields: [costCenterId], references: [id])
+  lines            SupplierInvoiceLine[]
+  files            SupplierInvoiceFile[]
+  payable          Payable?
+  detraction       Detraction?
+  perceptions      Perception[]
+  withholdings     Withholding[]
+  supplierReturns  SupplierReturn[]
+  fixedAssets      FixedAsset[]
+
+  @@unique([supplierId, sunatDocCode, series, number])
+  @@index([status, matchStatus])
+  @@index([taxPeriod])
+  @@map("supplier_invoices")
+}
+
+model SupplierInvoiceLine {
+  id                  String  @id @default(uuid(7)) @db.Uuid
+  invoiceId           String  @map("invoice_id") @db.Uuid
+  lineNumber          Int     @map("line_number") @db.SmallInt
+  description         String  @db.VarChar(500)
+  variantId           String? @map("variant_id") @db.Uuid
+  purchaseOrderLineId String? @map("purchase_order_line_id") @db.Uuid
+  goodsReceiptLineId  String? @map("goods_receipt_line_id") @db.Uuid
+  quantity            Decimal @db.Decimal(18, 4)
+  unitPrice           Decimal @map("unit_price") @db.Decimal(20, 6)
+  taxableBaseCents    BigInt  @map("taxable_base_cents")
+  igvCents            BigInt  @default(0) @map("igv_cents")
+  totalCents          BigInt  @map("total_cents")
+  igvAffectationCode  String? @map("igv_affectation_code") @db.VarChar(2)
+  expenseCategoryId   String? @map("expense_category_id") @db.Uuid
+  costCenterId        String? @map("cost_center_id") @db.Uuid
+
+  invoice           SupplierInvoice    @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  variant           Variant?           @relation(fields: [variantId], references: [id])
+  purchaseOrderLine PurchaseOrderLine? @relation(fields: [purchaseOrderLineId], references: [id])
+  goodsReceiptLine  GoodsReceiptLine?  @relation(fields: [goodsReceiptLineId], references: [id])
+  expenseCategory   ExpenseCategory?   @relation(fields: [expenseCategoryId], references: [id])
+  costCenter        CostCenter?        @relation(fields: [costCenterId], references: [id])
+  match             InvoiceMatch?
+
+  @@unique([invoiceId, lineNumber])
+  @@map("supplier_invoice_lines")
+}
+
+model SupplierInvoiceFile {
+  invoiceId String @map("invoice_id") @db.Uuid
+  fileId    String @map("file_id") @db.Uuid
+  /// xml | pdf | cdr | other
+  kind      String @db.VarChar(10)
+
+  invoice SupplierInvoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+
+  @@id([invoiceId, fileId])
+  @@map("supplier_invoice_files")
+}
+
+/// Resultado del match por línea (OC ↔ recepción ↔ factura).
+model InvoiceMatch {
+  id                   String    @id @default(uuid(7)) @db.Uuid
+  invoiceLineId        String    @unique @map("invoice_line_id") @db.Uuid
+  /// match | price_diff | qty_diff | no_po | no_receipt
+  result               String    @db.VarChar(20)
+  priceDifferenceCents BigInt?   @map("price_difference_cents")
+  quantityDifference   Decimal?  @map("quantity_difference") @db.Decimal(18, 4)
+  resolution           String?
+  resolvedByUserId     String?   @map("resolved_by_user_id") @db.Uuid
+  resolvedAt           DateTime? @map("resolved_at") @db.Timestamptz(6)
+  createdAt            DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  invoiceLine SupplierInvoiceLine @relation(fields: [invoiceLineId], references: [id], onDelete: Cascade)
+
+  @@map("invoice_matches")
+}
+
+enum PayableStatus {
+  open
+  scheduled
+  partially_paid
+  paid
+  on_hold
+  cancelled
+
+  @@map("payable_status")
+}
+
+/// Obligación de pago (neto de detracción, retenciones, NC y anticipos).
+model Payable {
+  id                String        @id @default(uuid(7)) @db.Uuid
+  supplierId        String        @map("supplier_id") @db.Uuid
+  supplierInvoiceId String?       @unique @map("supplier_invoice_id") @db.Uuid
+  currency          String        @default("PEN") @db.Char(3)
+  totalCents        BigInt        @map("total_cents")
+  netToPayCents     BigInt        @map("net_to_pay_cents")
+  paidCents         BigInt        @default(0) @map("paid_cents")
+  status            PayableStatus @default(open)
+  holdReason        String?       @map("hold_reason") @db.VarChar(250)
+  createdAt         DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime      @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  version           Int           @default(0)
+
+  supplier            Supplier             @relation(fields: [supplierId], references: [id])
+  supplierInvoice     SupplierInvoice?     @relation(fields: [supplierInvoiceId], references: [id])
+  installments        PayableInstallment[]
+  advanceApplications AdvanceApplication[]
+
+  @@index([supplierId, status])
+  @@map("payables")
+}
+
+model PayableInstallment {
+  id                String        @id @default(uuid(7)) @db.Uuid
+  payableId         String        @map("payable_id") @db.Uuid
+  installmentNumber Int           @map("installment_number") @db.SmallInt
+  dueDate           DateTime      @map("due_date") @db.Date
+  amountCents       BigInt        @map("amount_cents")
+  paidCents         BigInt        @default(0) @map("paid_cents")
+  status            PayableStatus @default(open)
+
+  payable     Payable             @relation(fields: [payableId], references: [id], onDelete: Cascade)
+  allocations PaymentAllocation[]
+
+  @@unique([payableId, installmentNumber])
+  @@index([status, dueDate])
+  @@map("payable_installments")
+}
+
+model SupplierAdvance {
+  id              String   @id @default(uuid(7)) @db.Uuid
+  supplierId      String   @map("supplier_id") @db.Uuid
+  purchaseOrderId String?  @map("purchase_order_id") @db.Uuid
+  paymentId       String?  @map("payment_id") @db.Uuid
+  currency        String   @default("PEN") @db.Char(3)
+  amountCents     BigInt   @map("amount_cents")
+  appliedCents    BigInt   @default(0) @map("applied_cents")
+  /// open | applied | cancelled
+  status          String   @default("open") @db.VarChar(12)
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  supplier      Supplier             @relation(fields: [supplierId], references: [id])
+  purchaseOrder PurchaseOrder?       @relation(fields: [purchaseOrderId], references: [id])
+  payment       SupplierPayment?     @relation(fields: [paymentId], references: [id])
+  applications  AdvanceApplication[]
+
+  @@map("supplier_advances")
+}
+
+model AdvanceApplication {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  advanceId   String   @map("advance_id") @db.Uuid
+  payableId   String   @map("payable_id") @db.Uuid
+  amountCents BigInt   @map("amount_cents")
+  appliedAt   DateTime @default(now()) @map("applied_at") @db.Timestamptz(6)
+
+  advance SupplierAdvance @relation(fields: [advanceId], references: [id])
+  payable Payable         @relation(fields: [payableId], references: [id])
+
+  @@map("advance_applications")
+}
+
+/// Tipos de bien/servicio sujetos a detracción (los mantiene el contador).
+model DetractionType {
+  id                 String    @id @default(uuid(7)) @db.Uuid
+  sunatCode          String    @map("sunat_code") @db.VarChar(3)
+  description        String    @db.VarChar(250)
+  ratePercent        Decimal   @map("rate_percent") @db.Decimal(7, 4)
+  minimumAmountCents BigInt    @map("minimum_amount_cents")
+  validFrom          DateTime  @map("valid_from") @db.Date
+  validTo            DateTime? @map("valid_to") @db.Date
+
+  detractions Detraction[]
+
+  @@unique([sunatCode, validFrom])
+  @@map("detraction_types")
+}
+
+enum DetractionStatus {
+  pending
+  deposited
+  overdue
+
+  @@map("detraction_status")
+}
+
+/// Obligación de depósito en la cuenta del proveedor en el Banco de la Nación.
+model Detraction {
+  id                String           @id @default(uuid(7)) @db.Uuid
+  supplierInvoiceId String           @unique @map("supplier_invoice_id") @db.Uuid
+  detractionTypeId  String           @map("detraction_type_id") @db.Uuid
+  baseAmountCents   BigInt           @map("base_amount_cents")
+  amountCents       BigInt           @map("amount_cents")
+  dueDate           DateTime         @map("due_date") @db.Date
+  status            DetractionStatus @default(pending)
+  depositedAt       DateTime?        @map("deposited_at") @db.Date
+  certificateNumber String?          @map("certificate_number") @db.VarChar(30)
+  depositAccount    String?          @map("deposit_account") @db.VarChar(30)
+  paymentId         String?          @map("payment_id") @db.Uuid
+  createdAt         DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  supplierInvoice SupplierInvoice  @relation(fields: [supplierInvoiceId], references: [id])
+  detractionType  DetractionType   @relation(fields: [detractionTypeId], references: [id])
+  payment         SupplierPayment? @relation(fields: [paymentId], references: [id])
+
+  @@index([status, dueDate])
+  @@map("detractions")
+}
+
+/// Percepción cobrada por un proveedor agente de percepción (crédito contra el IGV).
+model Perception {
+  id                String   @id @default(uuid(7)) @db.Uuid
+  supplierId        String   @map("supplier_id") @db.Uuid
+  supplierInvoiceId String?  @map("supplier_invoice_id") @db.Uuid
+  certificateSeries String?  @map("certificate_series") @db.VarChar(4)
+  certificateNumber String?  @map("certificate_number") @db.VarChar(10)
+  ratePercent       Decimal  @map("rate_percent") @db.Decimal(7, 4)
+  amountCents       BigInt   @map("amount_cents")
+  taxPeriod         String   @map("tax_period") @db.Char(7)
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  supplier        Supplier         @relation(fields: [supplierId], references: [id])
+  supplierInvoice SupplierInvoice? @relation(fields: [supplierInvoiceId], references: [id])
+
+  @@index([taxPeriod])
+  @@map("perceptions")
+}
+
+enum WithholdingKind {
+  igv_retention
+  income_fourth_category
+  income_non_domiciled
+
+  @@map("withholding_kind")
+}
+
+/// Retenciones QUE PRACTICAMOS (IGV si somos agentes, 4ta categoría, no domiciliados).
+model Withholding {
+  id                String          @id @default(uuid(7)) @db.Uuid
+  kind              WithholdingKind
+  supplierId        String          @map("supplier_id") @db.Uuid
+  supplierInvoiceId String?         @map("supplier_invoice_id") @db.Uuid
+  ratePercent       Decimal         @map("rate_percent") @db.Decimal(7, 4)
+  baseCents         BigInt          @map("base_cents")
+  amountCents       BigInt          @map("amount_cents")
+  certificateSeries String?         @map("certificate_series") @db.VarChar(4)
+  certificateNumber String?         @map("certificate_number") @db.VarChar(10)
+  taxPeriod         String          @map("tax_period") @db.Char(7)
+  paidToSunatAt     DateTime?       @map("paid_to_sunat_at") @db.Date
+  createdAt         DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  supplier        Supplier         @relation(fields: [supplierId], references: [id])
+  supplierInvoice SupplierInvoice? @relation(fields: [supplierInvoiceId], references: [id])
+
+  @@index([taxPeriod])
+  @@map("withholdings")
+}

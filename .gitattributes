@@ -1,0 +1,12 @@
+# Saltos de línea LF en todo el repositorio (también en Windows).
+# Importante: Prisma guarda un checksum de cada migración; si Git cambiara
+# LF por CRLF al hacer checkout, la migración parecería modificada.
+* text=auto eol=lf
+
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.webp binary
+*.pdf binary

@@ -1,0 +1,14 @@
+{
+  "name": "commerce",
+  "private": true,
+  "packageManager": "pnpm@10.25.0",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "db:up": "docker compose up -d postgres",
+    "db:validate": "pnpm -r --filter \"./back-*\" db:validate",
+    "db:generate": "pnpm -r --filter \"./back-*\" db:generate",
+    "db:verify": "pnpm -r --filter \"./back-*\" db:verify"
+  }
+}

@@ -1,0 +1,321 @@
+/**
+ * Verificación de la base de datos SIN Docker: aplica todas las migraciones y las
+ * semillas (dos veces, para probar idempotencia) en PostgreSQL real compilado a WASM
+ * (PGlite) y ejecuta casos que DEBEN pasar o DEBEN fallar por una regla de integridad.
+ * Cada caso corre en una transacción que se revierte.
+ * Uso: pnpm db:verify
+ */
+import { PGlite } from '@electric-sql/pglite';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+type Db = PGlite;
+type Case = { name: string; expect: 'ok' | RegExp; run: (db: Db) => Promise<void> };
+
+const prismaDir = join(__dirname, '..');
+
+async function setup(): Promise<Db> {
+  const db = new PGlite();
+  const migrationsDir = join(prismaDir, 'migrations');
+  const migrations = readdirSync(migrationsDir, { withFileTypes: true })
+    .filter((d) => d.isDirectory())
+    .map((d) => d.name)
+    .sort();
+  for (const name of migrations) {
+    await db.exec(readFileSync(join(migrationsDir, name, 'migration.sql'), 'utf8'));
+  }
+  const seedDir = join(prismaDir, 'seed');
+  const seeds = readdirSync(seedDir).filter((f) => f.endsWith('.sql')).sort();
+  for (let round = 0; round < 2; round++) {
+    for (const file of seeds) await db.exec(readFileSync(join(seedDir, file), 'utf8'));
+  }
+  console.log(`Migraciones aplicadas: ${migrations.join(', ')}`);
+  console.log(`Semillas aplicadas dos veces: ${seeds.join(', ')}\n`);
+  return db;
+}
+
+async function one<T = Record<string, unknown>>(db: Db, sql: string): Promise<T> {
+  const result = await db.query<T>(sql);
+  return result.rows[0] as T;
+}
+
+function assertEqual(actual: unknown, expected: unknown, what: string): void {
+  if (String(actual) !== String(expected)) throw new Error(`${what}: esperado ${expected}, obtenido ${actual}`);
+}
+
+// ─── Fixtures (dentro de la transacción de cada caso) ───────────────────────
+const VARIANT = `
+  INSERT INTO products (id, name) VALUES ('00000000-0000-7000-8000-000000000010', 'Polo básico');
+  INSERT INTO variants (id, product_id, sku, name)
+  VALUES ('00000000-0000-7000-8000-000000000011', '00000000-0000-7000-8000-000000000010', 'POLO-ROJ-M', 'Polo básico rojo M');`;
+
+const WAREHOUSE = `(SELECT id FROM warehouses WHERE code = 'ALM01')`;
+const GENERAL = `(SELECT l.id FROM locations l JOIN warehouses w ON w.id = l.warehouse_id WHERE w.code = 'ALM01' AND l.code = 'GENERAL')`;
+const DEC_2026 = `(SELECT id FROM accounting_periods WHERE fiscal_year = 2026 AND month = 12)`;
+const JAN_2026 = `(SELECT id FROM accounting_periods WHERE fiscal_year = 2026 AND month = 1)`;
+
+const ACCOUNTS = `
+  INSERT INTO accounts (code, name, parent_code, level, element, nature, type, is_postable) VALUES
+    ('1041', 'Cuentas corrientes operativas', '10', 3, 1, 'debit',  'asset',  true),
+    ('7011', 'Mercaderías – venta local',     '70', 3, 7, 'credit', 'income', true);`;
+
+const entry = (id: string, period: string, number: number) => `
+  INSERT INTO journal_entries (id, period_id, journal_code, entry_number, cuo, entry_date, description)
+  VALUES ('${id}', ${period}, 'VEN', ${number}, 'M${number}', '2026-12-01', 'Venta de prueba');`;
+
+const line = (entryId: string, n: number, account: string, debit: number, credit: number) => `
+  INSERT INTO journal_entry_lines (id, entry_id, line_number, account_code, debit_cents, credit_cents)
+  VALUES (gen_random_uuid(), '${entryId}', ${n}, '${account}', ${debit}, ${credit});`;
+
+const E1 = '00000000-0000-7000-8000-000000000100';
+
+const BALANCED_POSTED = ACCOUNTS + entry(E1, DEC_2026, 1) + line(E1, 1, '1041', 11800, 0) + line(E1, 2, '7011', 0, 11800)
+  + `UPDATE journal_entries SET status = 'posted' WHERE id = '${E1}';`;
+
+const USERS = `
+  INSERT INTO users (id, email, full_name) VALUES
+    ('00000000-0000-7000-8000-000000000201', 'compras@example.com', 'Compras'),
+    ('00000000-0000-7000-8000-000000000202', 'gerente@example.com', 'Gerente');
+  INSERT INTO approval_requests (id, system, document_type, document_id, summary, requested_by_user_id)
+  VALUES ('00000000-0000-7000-8000-000000000210', 'erp', 'purchase_order', 'OC-0001', '{}', '00000000-0000-7000-8000-000000000201');`;
+
+const INVOICE_SENT = `
+  INSERT INTO invoices (id, doc_type, sunat_doc_code, series, number, issue_date, customer_doc_type, customer_doc_number,
+                        customer_name, taxable_base_cents, igv_cents, total_cents, status)
+  VALUES ('00000000-0000-7000-8000-000000000300', 'boleta', '03', 'B001', 1, '2026-12-01', 'dni', '12345678',
+          'Ana Pérez', 10000, 1800, 11800, 'sent');`;
+
+const cases: Case[] = [
+  {
+    name: 'Semillas cargadas e idempotentes',
+    expect: 'ok',
+    run: async (db) => {
+      assertEqual((await one<{ n: number }>(db, 'SELECT count(*)::int AS n FROM roles')).n, 12, 'roles');
+      assertEqual((await one<{ n: number }>(db, 'SELECT count(*)::int AS n FROM permissions')).n, 48, 'permisos');
+      assertEqual((await one<{ n: number }>(db, "SELECT count(*)::int AS n FROM role_permissions rp JOIN roles r ON r.id = rp.role_id WHERE r.code = 'admin'")).n, 48, 'permisos del admin');
+      assertEqual((await one<{ n: number }>(db, 'SELECT count(*)::int AS n FROM accounting_periods')).n, 28, 'periodos contables');
+      assertEqual((await one<{ n: number }>(db, 'SELECT count(*)::int AS n FROM approval_policies')).n, 10, 'políticas de aprobación');
+      assertEqual((await one<{ n: number }>(db, "SELECT count(*)::int AS n FROM locations WHERE is_default")).n, 1, 'ubicación por defecto');
+    },
+  },
+  {
+    name: 'Stock negativo → rechazado',
+    expect: /ck_stock_balances_non_negative/,
+    run: async (db) => {
+      await db.exec(VARIANT);
+      await db.exec(`INSERT INTO stock_balances (id, variant_id, warehouse_id, location_id, quantity)
+        VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000011', ${WAREHOUSE}, ${GENERAL}, -1);`);
+    },
+  },
+  {
+    name: 'Saldo duplicado del mismo SKU/ubicación/estado sin lote → rechazado',
+    expect: /stock_balances_no_lot_key/,
+    run: async (db) => {
+      await db.exec(VARIANT);
+      await db.exec(`INSERT INTO stock_balances (id, variant_id, warehouse_id, location_id, quantity)
+          VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000011', ${WAREHOUSE}, ${GENERAL}, 5);
+        INSERT INTO stock_balances (id, variant_id, warehouse_id, location_id, quantity)
+          VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000011', ${WAREHOUSE}, ${GENERAL}, 3);`);
+    },
+  },
+  {
+    name: 'Mismo SKU/ubicación con dos lotes distintos → permitido',
+    expect: 'ok',
+    run: async (db) => {
+      await db.exec(VARIANT);
+      await db.exec(`INSERT INTO lots (id, variant_id, lot_number) VALUES
+          ('00000000-0000-7000-8000-000000000021', '00000000-0000-7000-8000-000000000011', 'L-001'),
+          ('00000000-0000-7000-8000-000000000022', '00000000-0000-7000-8000-000000000011', 'L-002');
+        INSERT INTO stock_balances (id, variant_id, warehouse_id, location_id, lot_id, quantity) VALUES
+          (gen_random_uuid(), '00000000-0000-7000-8000-000000000011', ${WAREHOUSE}, ${GENERAL}, '00000000-0000-7000-8000-000000000021', 5),
+          (gen_random_uuid(), '00000000-0000-7000-8000-000000000011', ${WAREHOUSE}, ${GENERAL}, '00000000-0000-7000-8000-000000000022', 3);`);
+    },
+  },
+  {
+    name: 'Reservar más de lo disponible en el almacén → rechazado',
+    expect: /ck_warehouse_stocks_reserved_le_available/,
+    run: async (db) => {
+      await db.exec(VARIANT);
+      await db.exec(`INSERT INTO warehouse_stocks (variant_id, warehouse_id, on_hand, blocked, reserved)
+        VALUES ('00000000-0000-7000-8000-000000000011', ${WAREHOUSE}, 10, 2, 9);`);
+    },
+  },
+  {
+    name: 'Editar un movimiento de stock → rechazado (ledger inmutable)',
+    expect: /solo inserción/,
+    run: async (db) => {
+      await db.exec(VARIANT);
+      await db.exec(`INSERT INTO inventory_documents (id, number, type, status)
+          VALUES ('00000000-0000-7000-8000-000000000030', 'INV-0001', 'initial_balance', 'posted');
+        INSERT INTO stock_movements (id, document_id, variant_id, warehouse_id, location_id, direction, quantity, unit_cost, total_cost_cents, occurred_at)
+          VALUES ('00000000-0000-7000-8000-000000000031', '00000000-0000-7000-8000-000000000030', '00000000-0000-7000-8000-000000000011',
+                  ${WAREHOUSE}, ${GENERAL}, 'in', 10, 12.5, 12500, now());
+        UPDATE stock_movements SET quantity = 11 WHERE id = '00000000-0000-7000-8000-000000000031';`);
+    },
+  },
+  {
+    name: 'Segunda ubicación por defecto en el mismo almacén → rechazada',
+    expect: /locations_one_default_per_warehouse_key/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO locations (id, warehouse_id, code, is_default) VALUES (gen_random_uuid(), ${WAREHOUSE}, 'OTRA', true);`);
+    },
+  },
+  {
+    name: 'Segunda empresa (id ≠ 1) → rechazada',
+    expect: /ck_company_singleton/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO company (id, ruc, legal_name, fiscal_address) VALUES (2, '20123456789', 'Otra SAC', 'Lima');`);
+    },
+  },
+  {
+    name: 'Asiento balanceado se contabiliza y calcula totales',
+    expect: 'ok',
+    run: async (db) => {
+      await db.exec(BALANCED_POSTED);
+      const row = await one<{ status: string; total_debit_cents: string; posted_at: string | null }>(
+        db, `SELECT status, total_debit_cents::text, posted_at FROM journal_entries WHERE id = '${E1}'`);
+      assertEqual(row.status, 'posted', 'estado');
+      assertEqual(row.total_debit_cents, '11800', 'total debe');
+      if (!row.posted_at) throw new Error('posted_at vacío');
+    },
+  },
+  {
+    name: 'Asiento que no cuadra → no se puede contabilizar',
+    expect: /no cuadra/,
+    run: async (db) => {
+      await db.exec(ACCOUNTS + entry(E1, DEC_2026, 1) + line(E1, 1, '1041', 11800, 0) + line(E1, 2, '7011', 0, 11000)
+        + `UPDATE journal_entries SET status = 'posted' WHERE id = '${E1}';`);
+    },
+  },
+  {
+    name: 'Línea con debe y haber a la vez → rechazada',
+    expect: /ck_journal_entry_lines_amounts/,
+    run: async (db) => {
+      await db.exec(ACCOUNTS + entry(E1, DEC_2026, 1) + line(E1, 1, '1041', 100, 100));
+    },
+  },
+  {
+    name: 'Editar un asiento contabilizado → rechazado',
+    expect: /inmutable/,
+    run: async (db) => {
+      await db.exec(BALANCED_POSTED + `UPDATE journal_entries SET description = 'cambio' WHERE id = '${E1}';`);
+    },
+  },
+  {
+    name: 'Agregar líneas a un asiento contabilizado → rechazado',
+    expect: /no pueden modificarse/,
+    run: async (db) => {
+      await db.exec(BALANCED_POSTED + line(E1, 3, '1041', 1, 0));
+    },
+  },
+  {
+    name: 'Eliminar un asiento contabilizado → rechazado',
+    expect: /extorno/,
+    run: async (db) => {
+      await db.exec(BALANCED_POSTED + `DELETE FROM journal_entries WHERE id = '${E1}';`);
+    },
+  },
+  {
+    name: 'Marcar un asiento contabilizado como extornado → permitido',
+    expect: 'ok',
+    run: async (db) => {
+      await db.exec(BALANCED_POSTED + `UPDATE journal_entries SET status = 'reversed' WHERE id = '${E1}';`);
+    },
+  },
+  {
+    name: 'Contabilizar en un periodo cerrado → rechazado',
+    expect: /periodo cerrado/,
+    run: async (db) => {
+      await db.exec(`UPDATE accounting_periods SET status = 'closed' WHERE fiscal_year = 2026 AND month = 1;`);
+      await db.exec(ACCOUNTS + entry(E1, JAN_2026, 1) + line(E1, 1, '1041', 500, 0) + line(E1, 2, '7011', 0, 500)
+        + `UPDATE journal_entries SET status = 'posted' WHERE id = '${E1}';`);
+    },
+  },
+  {
+    name: 'Aprobar la propia solicitud → rechazado (separación de funciones)',
+    expect: /Separación de funciones/,
+    run: async (db) => {
+      await db.exec(USERS + `INSERT INTO approval_decisions (id, request_id, level, decided_by_user_id, decision)
+        VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000210', 1, '00000000-0000-7000-8000-000000000201', 'approved');`);
+    },
+  },
+  {
+    name: 'Aprobación por otro usuario → permitida',
+    expect: 'ok',
+    run: async (db) => {
+      await db.exec(USERS + `INSERT INTO approval_decisions (id, request_id, level, decided_by_user_id, decision)
+        VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000210', 1, '00000000-0000-7000-8000-000000000202', 'approved');`);
+    },
+  },
+  {
+    name: 'Cambiar el monto de un comprobante ya enviado → rechazado',
+    expect: /inmutables/,
+    run: async (db) => {
+      await db.exec(INVOICE_SENT + `UPDATE invoices SET total_cents = 1 WHERE id = '00000000-0000-7000-8000-000000000300';`);
+    },
+  },
+  {
+    name: 'Actualizar el estado SUNAT de un comprobante enviado → permitido',
+    expect: 'ok',
+    run: async (db) => {
+      await db.exec(INVOICE_SENT + `UPDATE invoices SET status = 'accepted', accepted_at = now() WHERE id = '00000000-0000-7000-8000-000000000300';`);
+    },
+  },
+  {
+    name: 'Nota de crédito sin comprobante de referencia → rechazada',
+    expect: /ck_invoices_note_reference/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO invoices (id, doc_type, sunat_doc_code, series, number, issue_date, customer_doc_type, customer_doc_number, customer_name, total_cents)
+        VALUES (gen_random_uuid(), 'nota_credito', '07', 'BC01', 1, '2026-12-01', 'dni', '12345678', 'Ana Pérez', 1000);`);
+    },
+  },
+  {
+    name: 'Liquidación de Culqi cuyo neto no cuadra → rechazada',
+    expect: /ck_psp_settlements_net/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO psp_settlements (id, provider, external_id, settlement_date, gross_cents, fees_cents, fees_tax_cents, net_cents)
+        VALUES (gen_random_uuid(), 'culqi', 'LQ-1', '2026-12-01', 11800, 400, 72, 11800);`);
+    },
+  },
+  {
+    name: 'Pagar más que el monto de la cuota → rechazado',
+    expect: /ck_payable_installments_amounts/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO suppliers (id, document_number, legal_name) VALUES ('00000000-0000-7000-8000-000000000400', '20100000001', 'Proveedor SAC');
+        INSERT INTO payables (id, supplier_id, total_cents, net_to_pay_cents) VALUES ('00000000-0000-7000-8000-000000000401', '00000000-0000-7000-8000-000000000400', 1000, 1000);
+        INSERT INTO payable_installments (id, payable_id, installment_number, due_date, amount_cents, paid_cents)
+          VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000401', 1, '2026-12-31', 1000, 1001);`);
+    },
+  },
+];
+
+async function main(): Promise<void> {
+  const db = await setup();
+  const tables = await one<{ n: number }>(db, "SELECT count(*)::int AS n FROM information_schema.tables WHERE table_schema = 'public' AND table_name <> '_prisma_migrations'");
+  console.log(`erp_db: ${tables.n} tablas creadas\n`);
+
+  let failed = 0;
+  for (const c of cases) {
+    await db.exec('BEGIN');
+    let outcome: string;
+    try {
+      await c.run(db);
+      outcome = c.expect === 'ok' ? 'ok' : 'FALLÓ: debía rechazarse y se aceptó';
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      outcome = c.expect instanceof RegExp && c.expect.test(message) ? 'ok' : `FALLÓ: ${message}`;
+    } finally {
+      await db.exec('ROLLBACK');
+    }
+    if (outcome !== 'ok') failed++;
+    console.log(`${outcome === 'ok' ? '✔' : '✘'} ${c.name}${outcome === 'ok' ? '' : `\n    ${outcome}`}`);
+  }
+  console.log(`\n${cases.length - failed}/${cases.length} casos correctos`);
+  await db.close();
+  if (failed > 0) process.exit(1);
+}
+
+main().catch((error: unknown) => {
+  console.error(error);
+  process.exit(1);
+});

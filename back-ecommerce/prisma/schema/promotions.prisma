@@ -1,0 +1,332 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// promotions — motor de promociones declarativo: condiciones + acciones.
+// `type` de condiciones/acciones es texto + params JSONB (validados con Zod) para
+// agregar mecánicas nuevas SIN migraciones. Doc 03.
+// ─────────────────────────────────────────────────────────────────────────────
+
+enum PromotionClass {
+  product
+  order
+  shipping
+
+  @@map("promotion_class")
+}
+
+enum PromotionTrigger {
+  automatic
+  coupon
+
+  @@map("promotion_trigger")
+}
+
+enum PromotionStatus {
+  draft
+  pending_approval
+  scheduled
+  active
+  paused
+  expired
+  archived
+
+  @@map("promotion_status")
+}
+
+enum ConditionLogic {
+  all
+  any
+
+  @@map("condition_logic")
+}
+
+/// Agrupa promociones de un evento (Cyber Wow, Día de la Madre).
+model Campaign {
+  id          String          @id @default(uuid(7)) @db.Uuid
+  code        String          @unique @db.VarChar(60)
+  name        String          @db.VarChar(160)
+  description String?
+  startsAt    DateTime?       @map("starts_at") @db.Timestamptz(6)
+  endsAt      DateTime?       @map("ends_at") @db.Timestamptz(6)
+  status      PromotionStatus @default(draft)
+  createdAt   DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime        @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  promotions Promotion[]
+
+  @@map("campaigns")
+}
+
+model Promotion {
+  id                      String           @id @default(uuid(7)) @db.Uuid
+  campaignId              String?          @map("campaign_id") @db.Uuid
+  code                    String           @unique @db.VarChar(60)
+  name                    String           @db.VarChar(160)
+  publicName              String           @map("public_name") @db.VarChar(160)
+  description             String?
+  class                   PromotionClass
+  trigger                 PromotionTrigger
+  status                  PromotionStatus  @default(draft)
+  conditionLogic          ConditionLogic   @default(all) @map("condition_logic")
+  priority                Int              @default(0)
+  startsAt                DateTime         @map("starts_at") @db.Timestamptz(6)
+  endsAt                  DateTime?        @map("ends_at") @db.Timestamptz(6)
+  // Combinabilidad (doc 03 §5)
+  exclusive               Boolean          @default(false)
+  stopFurtherRules        Boolean          @default(false) @map("stop_further_rules")
+  combinesWithProduct     Boolean          @default(false) @map("combines_with_product")
+  combinesWithOrder       Boolean          @default(false) @map("combines_with_order")
+  combinesWithShipping    Boolean          @default(true) @map("combines_with_shipping")
+  // Límites (doc 03 §4.3)
+  usageLimitTotal         Int?             @map("usage_limit_total")
+  usageLimitPerCustomer   Int?             @map("usage_limit_per_customer")
+  maxApplicationsPerOrder Int?             @map("max_applications_per_order")
+  maxDiscountCents        BigInt?          @map("max_discount_cents")
+  minimumSubtotalCents    BigInt?          @map("minimum_subtotal_cents")
+  budgetCents             BigInt?          @map("budget_cents")
+  /// Contadores atómicos (UPDATE ... WHERE used_count < usage_limit_total).
+  usedCount               Int              @default(0) @map("used_count")
+  reservedCount           Int              @default(0) @map("reserved_count")
+  budgetUsedCents         BigInt           @default(0) @map("budget_used_cents")
+  // Legal Perú (DL 1044): duración y unidades mínimas en cada anuncio
+  minimumUnitsAvailable   Int?             @map("minimum_units_available")
+  termsVersionId          String?          @map("terms_version_id") @db.Uuid
+  /// Excluir productos ya rebajados (compareAtPrice).
+  excludeDiscountedItems  Boolean          @default(true) @map("exclude_discounted_items")
+  requiresApproval        Boolean          @default(false) @map("requires_approval")
+  /// Solicitud en el módulo approvals del ERP.
+  approvalRequestId       String?          @map("approval_request_id") @db.Uuid
+  approvedAt              DateTime?        @map("approved_at") @db.Timestamptz(6)
+  createdByStaffId        String?          @map("created_by_staff_id") @db.Uuid
+  createdAt               DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt               DateTime         @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  version                 Int              @default(0)
+
+  campaign         Campaign?              @relation(fields: [campaignId], references: [id])
+  termsVersion     LegalDocumentVersion?  @relation(fields: [termsVersionId], references: [id])
+  conditions       PromotionCondition[]
+  actions          PromotionAction[]
+  targets          PromotionTarget[]
+  eligibility      PromotionEligibility[]
+  gifts            PromotionGift[]
+  coupons          Coupon[]
+  redemptions      Redemption[]
+  cartLines        CartLine[]
+  lineAdjustments  OrderLineAdjustment[]
+  orderAdjustments OrderAdjustment[]
+  orderLines       OrderLine[]
+
+  @@index([status, startsAt, endsAt])
+  @@index([campaignId])
+  @@map("promotions")
+}
+
+/// Condición sobre el carrito. Ej.: type "min_subtotal" params {"amountCents": 20000}.
+model PromotionCondition {
+  id          String @id @default(uuid(7)) @db.Uuid
+  promotionId String @map("promotion_id") @db.Uuid
+  type        String @db.VarChar(60)
+  params      Json   @default("{}")
+  position    Int    @default(0) @db.SmallInt
+
+  promotion Promotion @relation(fields: [promotionId], references: [id], onDelete: Cascade)
+
+  @@index([promotionId])
+  @@map("promotion_conditions")
+}
+
+/// Beneficio. Ej.: type "buy_x_get_y" params {"buy":2,"get":1,"getPercent":100,"cheapestFree":true}.
+model PromotionAction {
+  id          String @id @default(uuid(7)) @db.Uuid
+  promotionId String @map("promotion_id") @db.Uuid
+  type        String @db.VarChar(60)
+  params      Json   @default("{}")
+  position    Int    @default(0) @db.SmallInt
+
+  promotion Promotion @relation(fields: [promotionId], references: [id], onDelete: Cascade)
+
+  @@index([promotionId])
+  @@map("promotion_actions")
+}
+
+enum TargetRole {
+  apply
+  buy
+  get
+
+  @@map("target_role")
+}
+
+enum TargetKind {
+  product
+  variant
+  category
+  collection
+  brand
+  tag
+
+  @@map("target_kind")
+}
+
+/// Filtros de productos de la promoción (conjuntos "compra"/"lleva" en BXGY).
+model PromotionTarget {
+  id          String     @id @default(uuid(7)) @db.Uuid
+  promotionId String     @map("promotion_id") @db.Uuid
+  role        TargetRole @default(apply)
+  kind        TargetKind
+  /// id (producto, variante, categoría, colección, marca) o texto (tag).
+  refId       String     @map("ref_id") @db.VarChar(120)
+  exclude     Boolean    @default(false)
+
+  promotion Promotion @relation(fields: [promotionId], references: [id], onDelete: Cascade)
+
+  @@index([promotionId])
+  @@index([kind, refId])
+  @@map("promotion_targets")
+}
+
+enum EligibilityKind {
+  all_customers
+  authenticated
+  first_order
+  segment
+  customer
+  channel
+  payment_method
+  payment_bin
+  ubigeo_prefix
+
+  @@map("eligibility_kind")
+}
+
+model PromotionEligibility {
+  id          String          @id @default(uuid(7)) @db.Uuid
+  promotionId String          @map("promotion_id") @db.Uuid
+  kind        EligibilityKind
+  value       String?         @db.VarChar(120)
+  exclude     Boolean         @default(false)
+
+  promotion Promotion @relation(fields: [promotionId], references: [id], onDelete: Cascade)
+
+  @@index([promotionId])
+  @@map("promotion_eligibility")
+}
+
+/// Regalos de la promoción (línea isGift con valor referencial para SUNAT).
+model PromotionGift {
+  id                      String  @id @default(uuid(7)) @db.Uuid
+  promotionId             String  @map("promotion_id") @db.Uuid
+  variantId               String  @map("variant_id") @db.Uuid
+  quantity                Int     @default(1)
+  /// Stock publicitado del regalo ("primeras 200 unidades").
+  allocatedStock          Int?    @map("allocated_stock")
+  givenCount              Int     @default(0) @map("given_count")
+  referenceUnitPriceCents BigInt  @map("reference_unit_price_cents")
+  isSelectable            Boolean @default(false) @map("is_selectable")
+
+  promotion Promotion @relation(fields: [promotionId], references: [id], onDelete: Cascade)
+  variant   Variant   @relation(fields: [variantId], references: [id])
+
+  @@unique([promotionId, variantId])
+  @@map("promotion_gifts")
+}
+
+enum CouponKind {
+  generic
+  unique
+  customer_bound
+  referral
+
+  @@map("coupon_kind")
+}
+
+model Coupon {
+  id                String     @id @default(uuid(7)) @db.Uuid
+  promotionId       String     @map("promotion_id") @db.Uuid
+  kind              CouponKind
+  name              String?    @db.VarChar(120)
+  usageLimitPerCode Int?       @map("usage_limit_per_code")
+  createdAt         DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  promotion Promotion     @relation(fields: [promotionId], references: [id], onDelete: Cascade)
+  batches   CouponBatch[]
+  codes     CouponCode[]
+
+  @@index([promotionId])
+  @@map("coupons")
+}
+
+model CouponBatch {
+  id                 String    @id @default(uuid(7)) @db.Uuid
+  couponId           String    @map("coupon_id") @db.Uuid
+  prefix             String    @db.VarChar(12)
+  quantity           Int
+  codeLength         Int       @map("code_length") @db.SmallInt
+  generatedByStaffId String?   @map("generated_by_staff_id") @db.Uuid
+  generatedAt        DateTime  @default(now()) @map("generated_at") @db.Timestamptz(6)
+  exportedAt         DateTime? @map("exported_at") @db.Timestamptz(6)
+
+  coupon Coupon       @relation(fields: [couponId], references: [id], onDelete: Cascade)
+  codes  CouponCode[]
+
+  @@map("coupon_batches")
+}
+
+/// Código normalizado (MAYÚSCULAS, sin espacios). Único global.
+model CouponCode {
+  id            String    @id @default(uuid(7)) @db.Uuid
+  couponId      String    @map("coupon_id") @db.Uuid
+  batchId       String?   @map("batch_id") @db.Uuid
+  code          String    @unique @db.VarChar(40)
+  customerId    String?   @map("customer_id") @db.Uuid
+  usedCount     Int       @default(0) @map("used_count")
+  reservedCount Int       @default(0) @map("reserved_count")
+  isActive      Boolean   @default(true) @map("is_active")
+  expiresAt     DateTime? @map("expires_at") @db.Timestamptz(6)
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  coupon           Coupon                @relation(fields: [couponId], references: [id], onDelete: Cascade)
+  batch            CouponBatch?          @relation(fields: [batchId], references: [id])
+  customer         Customer?             @relation(fields: [customerId], references: [id])
+  redemptions      Redemption[]
+  lineAdjustments  OrderLineAdjustment[]
+  orderAdjustments OrderAdjustment[]
+
+  @@index([couponId])
+  @@map("coupon_codes")
+}
+
+enum RedemptionStatus {
+  reserved
+  confirmed
+  released
+
+  @@map("redemption_status")
+}
+
+/// Canje: reservado al crear el pedido, confirmado al pagar, liberado si falla.
+model Redemption {
+  id             String           @id @default(uuid(7)) @db.Uuid
+  promotionId    String           @map("promotion_id") @db.Uuid
+  couponCodeId   String?          @map("coupon_code_id") @db.Uuid
+  orderId        String           @map("order_id") @db.Uuid
+  customerId     String?          @map("customer_id") @db.Uuid
+  email          String?          @db.VarChar(254)
+  discountCents  BigInt           @map("discount_cents")
+  status         RedemptionStatus @default(reserved)
+  termsVersionId String?          @map("terms_version_id") @db.Uuid
+  reservedAt     DateTime         @default(now()) @map("reserved_at") @db.Timestamptz(6)
+  expiresAt      DateTime?        @map("expires_at") @db.Timestamptz(6)
+  confirmedAt    DateTime?        @map("confirmed_at") @db.Timestamptz(6)
+  releasedAt     DateTime?        @map("released_at") @db.Timestamptz(6)
+
+  promotion    Promotion             @relation(fields: [promotionId], references: [id])
+  couponCode   CouponCode?           @relation(fields: [couponCodeId], references: [id])
+  order        Order                 @relation(fields: [orderId], references: [id])
+  customer     Customer?             @relation(fields: [customerId], references: [id])
+  termsVersion LegalDocumentVersion? @relation(fields: [termsVersionId], references: [id])
+
+  @@unique([promotionId, orderId])
+  @@index([customerId, promotionId])
+  @@index([email, promotionId])
+  @@index([status, expiresAt])
+  @@map("redemptions")
+}

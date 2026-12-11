@@ -1,0 +1,145 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// content — páginas, banners, menús y TEXTOS LEGALES VERSIONADOS (fuente única
+// de T&C, privacidad, devoluciones y T&C de promociones). Doc 17 §3.3.
+// ─────────────────────────────────────────────────────────────────────────────
+
+enum PublicationStatus {
+  draft
+  published
+  hidden
+  archived
+
+  @@map("publication_status")
+}
+
+model Page {
+  id             String            @id @default(uuid(7)) @db.Uuid
+  slug           String            @unique @db.VarChar(160)
+  title          String            @db.VarChar(200)
+  /// Bloques de contenido (texto, imagen, carrusel…) validados con Zod.
+  blocks         Json              @default("[]")
+  seoTitle       String?           @map("seo_title") @db.VarChar(200)
+  seoDescription String?           @map("seo_description") @db.VarChar(320)
+  status         PublicationStatus @default(draft)
+  publishAt      DateTime?         @map("publish_at") @db.Timestamptz(6)
+  unpublishAt    DateTime?         @map("unpublish_at") @db.Timestamptz(6)
+  publishedAt    DateTime?         @map("published_at") @db.Timestamptz(6)
+  createdAt      DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime          @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  version        Int               @default(0)
+
+  menuItems MenuItem[]
+
+  @@map("pages")
+}
+
+model Banner {
+  id        String            @id @default(uuid(7)) @db.Uuid
+  placement String            @db.VarChar(60)
+  title     String?           @db.VarChar(160)
+  imageUrl  String            @map("image_url")
+  altText   String            @map("alt_text") @db.VarChar(200)
+  linkUrl   String?           @map("link_url")
+  sortOrder Int               @default(0) @map("sort_order")
+  segmentId String?           @map("segment_id") @db.Uuid
+  startsAt  DateTime?         @map("starts_at") @db.Timestamptz(6)
+  endsAt    DateTime?         @map("ends_at") @db.Timestamptz(6)
+  status    PublicationStatus @default(draft)
+  createdAt DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime          @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  segment Segment? @relation(fields: [segmentId], references: [id])
+
+  @@index([placement, status])
+  @@map("banners")
+}
+
+model Menu {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  code      String   @unique @db.VarChar(60)
+  name      String   @db.VarChar(120)
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  items MenuItem[]
+
+  @@map("menus")
+}
+
+model MenuItem {
+  id         String  @id @default(uuid(7)) @db.Uuid
+  menuId     String  @map("menu_id") @db.Uuid
+  parentId   String? @map("parent_id") @db.Uuid
+  label      String  @db.VarChar(120)
+  url        String?
+  categoryId String? @map("category_id") @db.Uuid
+  pageId     String? @map("page_id") @db.Uuid
+  sortOrder  Int     @default(0) @map("sort_order")
+
+  menu     Menu       @relation(fields: [menuId], references: [id], onDelete: Cascade)
+  parent   MenuItem?  @relation("MenuItemTree", fields: [parentId], references: [id], onDelete: Cascade)
+  children MenuItem[] @relation("MenuItemTree")
+  category Category?  @relation(fields: [categoryId], references: [id])
+  page     Page?      @relation(fields: [pageId], references: [id])
+
+  @@index([menuId, parentId, sortOrder])
+  @@map("menu_items")
+}
+
+enum LegalDocumentType {
+  terms
+  privacy
+  returns_policy
+  shipping_policy
+  cookies
+  promotion_terms
+  complaints_book_info
+  other
+
+  @@map("legal_document_type")
+}
+
+model LegalDocument {
+  id        String            @id @default(uuid(7)) @db.Uuid
+  code      String            @unique @db.VarChar(80)
+  type      LegalDocumentType
+  title     String            @db.VarChar(200)
+  createdAt DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  versions LegalDocumentVersion[]
+
+  @@map("legal_documents")
+}
+
+/// Versión inmutable de un texto legal (trigger impide editarla una vez publicada).
+/// Consentimientos, pedidos y canjes guardan la versión que el cliente aceptó.
+model LegalDocumentVersion {
+  id                 String    @id @default(uuid(7)) @db.Uuid
+  legalDocumentId    String    @map("legal_document_id") @db.Uuid
+  versionNumber      Int       @map("version_number")
+  body               String
+  summaryOfChanges   String?   @map("summary_of_changes")
+  effectiveFrom      DateTime  @map("effective_from") @db.Timestamptz(6)
+  publishedAt        DateTime? @map("published_at") @db.Timestamptz(6)
+  publishedByStaffId String?   @map("published_by_staff_id") @db.Uuid
+  createdAt          DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  legalDocument LegalDocument @relation(fields: [legalDocumentId], references: [id])
+  consents      Consent[]
+  promotions    Promotion[]
+  redemptions   Redemption[]
+  ordersTerms   Order[]       @relation("OrderTermsVersion")
+  ordersPrivacy Order[]       @relation("OrderPrivacyVersion")
+
+  @@unique([legalDocumentId, versionNumber])
+  @@map("legal_document_versions")
+}
+
+/// Configuración propia de la tienda (nombre, redes, contacto…). Clave/valor.
+model StoreSetting {
+  key              String   @id @db.VarChar(80)
+  value            Json
+  updatedByStaffId String?  @map("updated_by_staff_id") @db.Uuid
+  updatedAt        DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("store_settings")
+}

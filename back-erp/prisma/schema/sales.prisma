@@ -1,0 +1,420 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// sales — clientes de facturación/B2B, crédito, cotizaciones y pedidos de venta
+// de TODOS los canales. shipping — despacho físico, couriers, tracking.
+// returns — recepción e inspección de devoluciones. Docs 05, 06, 13, 15.
+// ─────────────────────────────────────────────────────────────────────────────
+
+enum CustomerKind {
+  b2c
+  b2b
+
+  @@map("customer_kind")
+}
+
+enum CustomerStatus {
+  active
+  credit_hold
+  blocked
+  anonymized
+
+  @@map("customer_status")
+}
+
+/// Cliente para facturar. B2C: se crea/vincula automáticamente por documento desde
+/// el pedido e-commerce. B2B: maestro propio con lista de precios y crédito.
+model Customer {
+  id                  String            @id @default(uuid(7)) @db.Uuid
+  kind                CustomerKind      @default(b2c)
+  documentType        PartyDocumentType @map("document_type")
+  documentNumber      String            @map("document_number") @db.VarChar(20)
+  name                String            @db.VarChar(200)
+  tradeName           String?           @map("trade_name") @db.VarChar(200)
+  fiscalAddress       String?           @map("fiscal_address") @db.VarChar(250)
+  ubigeoCode          String?           @map("ubigeo_code") @db.Char(6)
+  email               String?           @db.VarChar(254)
+  phone               String?           @db.VarChar(20)
+  isWithholdingAgent  Boolean           @default(false) @map("is_withholding_agent")
+  isGoodTaxpayer      Boolean           @default(false) @map("is_good_taxpayer")
+  sunatStatus         String?           @map("sunat_status") @db.VarChar(30)
+  priceListId         String?           @map("price_list_id") @db.Uuid
+  paymentTermsDays    Int               @default(0) @map("payment_terms_days")
+  salesRepUserId      String?           @map("sales_rep_user_id") @db.Uuid
+  /// Id del cliente en el e-commerce (si existe cuenta).
+  ecommerceCustomerId String?           @map("ecommerce_customer_id") @db.Uuid
+  status              CustomerStatus    @default(active)
+  anonymizedAt        DateTime?         @map("anonymized_at") @db.Timestamptz(6)
+  createdAt           DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime          @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  version             Int               @default(0)
+
+  priceList            PriceList?                  @relation(fields: [priceListId], references: [id])
+  contacts             CustomerContact[]
+  creditProfile        CustomerCreditProfile?
+  quotes               Quote[]
+  salesOrders          SalesOrder[]
+  invoices             Invoice[]
+  receivables          Receivable[]
+  receipts             CustomerReceipt[]
+  withholdingsReceived WithholdingReceived[]
+  detractionsReceived  DetractionDepositReceived[]
+  collectionActions    CollectionAction[]
+  paymentAgreements    PaymentAgreement[]
+
+  @@unique([documentType, documentNumber])
+  @@index([ecommerceCustomerId])
+  @@map("customers")
+}
+
+model CustomerContact {
+  id         String  @id @default(uuid(7)) @db.Uuid
+  customerId String  @map("customer_id") @db.Uuid
+  name       String  @db.VarChar(160)
+  role       String? @db.VarChar(60)
+  email      String? @db.VarChar(254)
+  phone      String? @db.VarChar(20)
+  isPrimary  Boolean @default(false) @map("is_primary")
+
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@map("customer_contacts")
+}
+
+/// Crédito B2B: exposición (por cobrar + pedidos no facturados) ≤ límite.
+model CustomerCreditProfile {
+  customerId       String    @id @map("customer_id") @db.Uuid
+  creditLimitCents BigInt    @map("credit_limit_cents")
+  currency         String    @default("PEN") @db.Char(3)
+  termsDays        Int       @map("terms_days")
+  /// active | suspended
+  status           String    @default("active") @db.VarChar(12)
+  approvedByUserId String?   @map("approved_by_user_id") @db.Uuid
+  approvedAt       DateTime? @map("approved_at") @db.Timestamptz(6)
+  reviewAt         DateTime? @map("review_at") @db.Date
+  notes            String?
+  updatedAt        DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@map("customer_credit_profiles")
+}
+
+enum QuoteStatus {
+  draft
+  pending_approval
+  sent
+  accepted
+  rejected
+  expired
+
+  @@map("quote_status")
+}
+
+model Quote {
+  id                    String      @id @default(uuid(7)) @db.Uuid
+  number                String      @unique @db.VarChar(30)
+  customerId            String      @map("customer_id") @db.Uuid
+  priceListId           String?     @map("price_list_id") @db.Uuid
+  status                QuoteStatus @default(draft)
+  currency              String      @default("PEN") @db.Char(3)
+  validUntil            DateTime    @map("valid_until") @db.Date
+  subtotalCents         BigInt      @default(0) @map("subtotal_cents")
+  discountCents         BigInt      @default(0) @map("discount_cents")
+  taxCents              BigInt      @default(0) @map("tax_cents")
+  totalCents            BigInt      @default(0) @map("total_cents")
+  terms                 String?
+  salesRepUserId        String?     @map("sales_rep_user_id") @db.Uuid
+  approvalRequestId     String?     @map("approval_request_id") @db.Uuid
+  convertedSalesOrderId String?     @unique @map("converted_sales_order_id") @db.Uuid
+  createdAt             DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt             DateTime    @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  version               Int         @default(0)
+
+  customer   Customer    @relation(fields: [customerId], references: [id])
+  priceList  PriceList?  @relation(fields: [priceListId], references: [id])
+  lines      QuoteLine[]
+  salesOrder SalesOrder? @relation(fields: [convertedSalesOrderId], references: [id])
+
+  @@map("quotes")
+}
+
+model QuoteLine {
+  id                 String      @id @default(uuid(7)) @db.Uuid
+  quoteId            String      @map("quote_id") @db.Uuid
+  lineNumber         Int         @map("line_number") @db.SmallInt
+  variantId          String      @map("variant_id") @db.Uuid
+  description        String      @db.VarChar(250)
+  quantity           Decimal     @db.Decimal(18, 4)
+  listUnitPriceCents BigInt      @map("list_unit_price_cents")
+  discountPercent    Decimal?    @map("discount_percent") @db.Decimal(7, 4)
+  unitPriceCents     BigInt      @map("unit_price_cents")
+  totalCents         BigInt      @map("total_cents")
+  taxCategory        TaxCategory @default(gravado) @map("tax_category")
+
+  quote   Quote   @relation(fields: [quoteId], references: [id], onDelete: Cascade)
+  variant Variant @relation(fields: [variantId], references: [id])
+
+  @@unique([quoteId, lineNumber])
+  @@map("quote_lines")
+}
+
+enum SalesChannel {
+  ecommerce
+  b2b
+  marketplace
+  pos
+
+  @@map("sales_channel")
+}
+
+enum SalesOrderStatus {
+  draft
+  pending_approval
+  credit_hold
+  approved
+  in_fulfillment
+  partially_shipped
+  shipped
+  invoiced
+  closed
+  cancelled
+  rejected
+
+  @@map("sales_order_status")
+}
+
+enum InvoiceKind {
+  boleta
+  factura
+
+  @@map("invoice_kind")
+}
+
+model SalesOrder {
+  id                 String           @id @default(uuid(7)) @db.Uuid
+  number             String           @unique @db.VarChar(30)
+  channel            SalesChannel
+  /// Id/número del pedido en el canal (e-commerce, marketplace).
+  externalReference  String?          @map("external_reference") @db.VarChar(80)
+  customerId         String?          @map("customer_id") @db.Uuid
+  status             SalesOrderStatus @default(draft)
+  currency           String           @default("PEN") @db.Char(3)
+  warehouseId        String?          @map("warehouse_id") @db.Uuid
+  paymentTermsDays   Int              @default(0) @map("payment_terms_days")
+  invoiceKind        InvoiceKind      @default(boleta) @map("invoice_kind")
+  shipToAddress      Json?            @map("ship_to_address")
+  invoiceData        Json?            @map("invoice_data")
+  itemsSubtotalCents BigInt           @default(0) @map("items_subtotal_cents")
+  discountCents      BigInt           @default(0) @map("discount_cents")
+  shippingCents      BigInt           @default(0) @map("shipping_cents")
+  taxCents           BigInt           @default(0) @map("tax_cents")
+  totalCents         BigInt           @default(0) @map("total_cents")
+  salesRepUserId     String?          @map("sales_rep_user_id") @db.Uuid
+  approvalRequestId  String?          @map("approval_request_id") @db.Uuid
+  placedAt           DateTime         @default(now()) @map("placed_at") @db.Timestamptz(6)
+  approvedAt         DateTime?        @map("approved_at") @db.Timestamptz(6)
+  cancelledAt        DateTime?        @map("cancelled_at") @db.Timestamptz(6)
+  cancelReason       String?          @map("cancel_reason") @db.VarChar(250)
+  notes              String?
+  createdAt          DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime         @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  version            Int              @default(0)
+
+  customer       Customer?        @relation(fields: [customerId], references: [id])
+  warehouse      Warehouse?       @relation(fields: [warehouseId], references: [id])
+  lines          SalesOrderLine[]
+  quote          Quote?
+  shipments      Shipment[]
+  invoices       Invoice[]
+  returnReceipts ReturnReceipt[]
+
+  @@unique([channel, externalReference])
+  @@index([status, placedAt])
+  @@index([customerId])
+  @@map("sales_orders")
+}
+
+/// Línea con precio efectivo y descuentos YA PRORRATEADOS (llegan en OrderPlaced).
+model SalesOrderLine {
+  id                      String      @id @default(uuid(7)) @db.Uuid
+  salesOrderId            String      @map("sales_order_id") @db.Uuid
+  lineNumber              Int         @map("line_number") @db.SmallInt
+  externalLineId          String?     @map("external_line_id") @db.VarChar(80)
+  variantId               String      @map("variant_id") @db.Uuid
+  sku                     String      @db.VarChar(60)
+  description             String      @db.VarChar(250)
+  quantity                Decimal     @db.Decimal(18, 4)
+  quantityShipped         Decimal     @default(0) @map("quantity_shipped") @db.Decimal(18, 4)
+  quantityInvoiced        Decimal     @default(0) @map("quantity_invoiced") @db.Decimal(18, 4)
+  quantityReturned        Decimal     @default(0) @map("quantity_returned") @db.Decimal(18, 4)
+  /// Precio unitario de lista con IGV.
+  unitPriceCents          BigInt      @map("unit_price_cents")
+  discountCents           BigInt      @default(0) @map("discount_cents")
+  /// Total efectivo de la línea (con IGV, tras descuentos).
+  totalCents              BigInt      @map("total_cents")
+  taxCategory             TaxCategory @default(gravado) @map("tax_category")
+  taxCents                BigInt      @default(0) @map("tax_cents")
+  isGift                  Boolean     @default(false) @map("is_gift")
+  referenceUnitPriceCents BigInt?     @map("reference_unit_price_cents")
+  /// Costo promedio congelado al despachar (margen real).
+  unitCostAtSale          Decimal?    @map("unit_cost_at_sale") @db.Decimal(20, 6)
+  /// Detalle de ajustes por promoción (trazabilidad).
+  adjustments             Json?
+
+  salesOrder    SalesOrder          @relation(fields: [salesOrderId], references: [id], onDelete: Cascade)
+  variant       Variant             @relation(fields: [variantId], references: [id])
+  reservations  StockReservation[]
+  shipmentItems ShipmentItem[]
+  returnItems   ReturnReceiptItem[]
+  invoiceLines  InvoiceLine[]
+
+  @@unique([salesOrderId, lineNumber])
+  @@map("sales_order_lines")
+}
+
+model Carrier {
+  id                  String  @id @default(uuid(7)) @db.Uuid
+  code                String  @unique @db.VarChar(40)
+  name                String  @db.VarChar(120)
+  /// manual | api
+  integrationType     String  @default("manual") @map("integration_type") @db.VarChar(10)
+  settings            Json?
+  trackingUrlTemplate String? @map("tracking_url_template")
+  isActive            Boolean @default(true) @map("is_active")
+
+  shipments Shipment[]
+
+  @@map("carriers")
+}
+
+enum ShipmentStatus {
+  pending
+  picking
+  packed
+  dispatched
+  in_transit
+  out_for_delivery
+  delivered
+  delivery_failed
+  returned_to_sender
+  cancelled
+
+  @@map("shipment_status")
+}
+
+model Shipment {
+  id                   String         @id @default(uuid(7)) @db.Uuid
+  number               String         @unique @db.VarChar(30)
+  salesOrderId         String         @map("sales_order_id") @db.Uuid
+  warehouseId          String         @map("warehouse_id") @db.Uuid
+  carrierId            String?        @map("carrier_id") @db.Uuid
+  status               ShipmentStatus @default(pending)
+  trackingNumber       String?        @map("tracking_number") @db.VarChar(80)
+  trackingUrl          String?        @map("tracking_url")
+  labelFileId          String?        @map("label_file_id") @db.Uuid
+  remissionGuideSeries String?        @map("remission_guide_series") @db.VarChar(4)
+  remissionGuideNumber String?        @map("remission_guide_number") @db.VarChar(10)
+  packages             Int            @default(1) @db.SmallInt
+  weightGrams          Int?           @map("weight_grams")
+  /// Lo que cobra el courier (margen real, doc 11).
+  carrierCostCents     BigInt?        @map("carrier_cost_cents")
+  estimatedFrom        DateTime?      @map("estimated_from") @db.Date
+  estimatedTo          DateTime?      @map("estimated_to") @db.Date
+  dispatchedAt         DateTime?      @map("dispatched_at") @db.Timestamptz(6)
+  deliveredAt          DateTime?      @map("delivered_at") @db.Timestamptz(6)
+  /// Foto, firma, nombre de quien recibe.
+  deliveryProof        Json?          @map("delivery_proof")
+  inventoryDocumentId  String?        @map("inventory_document_id") @db.Uuid
+  createdAt            DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt            DateTime       @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  version              Int            @default(0)
+
+  salesOrder SalesOrder      @relation(fields: [salesOrderId], references: [id])
+  warehouse  Warehouse       @relation(fields: [warehouseId], references: [id])
+  carrier    Carrier?        @relation(fields: [carrierId], references: [id])
+  items      ShipmentItem[]
+  events     ShipmentEvent[]
+
+  @@index([salesOrderId])
+  @@index([status])
+  @@index([trackingNumber])
+  @@map("shipments")
+}
+
+model ShipmentItem {
+  id               String  @id @default(uuid(7)) @db.Uuid
+  shipmentId       String  @map("shipment_id") @db.Uuid
+  salesOrderLineId String  @map("sales_order_line_id") @db.Uuid
+  variantId        String  @map("variant_id") @db.Uuid
+  lotId            String? @map("lot_id") @db.Uuid
+  serialNumberId   String? @map("serial_number_id") @db.Uuid
+  quantity         Decimal @db.Decimal(18, 4)
+
+  shipment       Shipment       @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
+  salesOrderLine SalesOrderLine @relation(fields: [salesOrderLineId], references: [id])
+  variant        Variant        @relation(fields: [variantId], references: [id])
+  lot            Lot?           @relation(fields: [lotId], references: [id])
+  serialNumber   SerialNumber?  @relation(fields: [serialNumberId], references: [id])
+
+  @@map("shipment_items")
+}
+
+model ShipmentEvent {
+  id          String         @id @default(uuid(7)) @db.Uuid
+  shipmentId  String         @map("shipment_id") @db.Uuid
+  status      ShipmentStatus
+  description String?        @db.VarChar(250)
+  location    String?        @db.VarChar(120)
+  /// carrier | manual
+  source      String         @default("manual") @db.VarChar(10)
+  occurredAt  DateTime       @map("occurred_at") @db.Timestamptz(6)
+  createdAt   DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  shipment Shipment @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
+
+  @@index([shipmentId, occurredAt])
+  @@map("shipment_events")
+}
+
+/// Recepción física e inspección de una devolución del e-commerce (ReturnRequested).
+model ReturnReceipt {
+  id                  String    @id @default(uuid(7)) @db.Uuid
+  number              String    @unique @db.VarChar(30)
+  externalReturnId    String    @unique @map("external_return_id") @db.VarChar(80)
+  salesOrderId        String    @map("sales_order_id") @db.Uuid
+  warehouseId         String    @map("warehouse_id") @db.Uuid
+  /// awaiting | received | inspected | closed
+  status              String    @default("awaiting") @db.VarChar(12)
+  receivedAt          DateTime? @map("received_at") @db.Timestamptz(6)
+  inspectedAt         DateTime? @map("inspected_at") @db.Timestamptz(6)
+  inspectedByUserId   String?   @map("inspected_by_user_id") @db.Uuid
+  approvedRefundCents BigInt?   @map("approved_refund_cents")
+  inventoryDocumentId String?   @map("inventory_document_id") @db.Uuid
+  createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  salesOrder SalesOrder          @relation(fields: [salesOrderId], references: [id])
+  warehouse  Warehouse           @relation(fields: [warehouseId], references: [id])
+  items      ReturnReceiptItem[]
+
+  @@map("return_receipts")
+}
+
+model ReturnReceiptItem {
+  id               String   @id @default(uuid(7)) @db.Uuid
+  receiptId        String   @map("receipt_id") @db.Uuid
+  salesOrderLineId String   @map("sales_order_line_id") @db.Uuid
+  variantId        String   @map("variant_id") @db.Uuid
+  quantity         Decimal  @db.Decimal(18, 4)
+  /// resellable | damaged | defective
+  condition        String?  @db.VarChar(12)
+  /// stock | quarantine | scrap | supplier
+  destination      String?  @db.VarChar(12)
+  /// Costo con que salió (doc 13 §10.2).
+  unitCost         Decimal? @map("unit_cost") @db.Decimal(20, 6)
+  notes            String?
+
+  receipt        ReturnReceipt  @relation(fields: [receiptId], references: [id], onDelete: Cascade)
+  salesOrderLine SalesOrderLine @relation(fields: [salesOrderLineId], references: [id])
+  variant        Variant        @relation(fields: [variantId], references: [id])
+
+  @@map("return_receipt_items")
+}

@@ -1,0 +1,178 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// returns + complaints — solicitudes de devolución/cambio (RMA) y Libro de
+// Reclamaciones virtual (registro). Doc 06.
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Catálogo editable de motivos (define quién paga el retorno y si vuelve a stock).
+model ReturnReason {
+  code              String  @id @db.VarChar(40)
+  name              String  @db.VarChar(120)
+  storePaysShipping Boolean @map("store_pays_shipping")
+  restockable       Boolean
+  isDefect          Boolean @default(false) @map("is_defect")
+  isActive          Boolean @default(true) @map("is_active")
+  sortOrder         Int     @default(0) @map("sort_order")
+
+  requests ReturnRequest[]
+  items    ReturnRequestItem[]
+
+  @@map("return_reasons")
+}
+
+enum ReturnStatus {
+  requested
+  approved
+  rejected
+  awaiting_shipment
+  in_transit
+  received
+  inspected
+  resolved
+  closed
+  cancelled
+  rejected_after_inspection
+
+  @@map("return_status")
+}
+
+enum ReturnResolution {
+  refund
+  store_credit
+  exchange
+  repair
+  reject
+
+  @@map("return_resolution")
+}
+
+model ReturnRequest {
+  id                   String            @id @default(uuid(7)) @db.Uuid
+  number               BigInt            @unique @default(autoincrement())
+  orderId              String            @map("order_id") @db.Uuid
+  customerId           String?           @map("customer_id") @db.Uuid
+  status               ReturnStatus      @default(requested)
+  reasonCode           String            @map("reason_code") @db.VarChar(40)
+  comment              String?
+  returnMethod         String?           @map("return_method") @db.VarChar(40)
+  estimatedRefundCents BigInt            @default(0) @map("estimated_refund_cents")
+  approvedRefundCents  BigInt?           @map("approved_refund_cents")
+  resolution           ReturnResolution?
+  refundToStoreCredit  Boolean           @default(false) @map("refund_to_store_credit")
+  /// Pedido de reemplazo (cambios).
+  exchangeOrderId      String?           @map("exchange_order_id") @db.Uuid
+  approvedByStaffId    String?           @map("approved_by_staff_id") @db.Uuid
+  approvedAt           DateTime?         @map("approved_at") @db.Timestamptz(6)
+  rejectionReason      String?           @map("rejection_reason") @db.VarChar(250)
+  receivedAt           DateTime?         @map("received_at") @db.Timestamptz(6)
+  resolvedAt           DateTime?         @map("resolved_at") @db.Timestamptz(6)
+  createdAt            DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt            DateTime          @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  version              Int               @default(0)
+
+  order             Order               @relation(fields: [orderId], references: [id])
+  customer          Customer?           @relation(fields: [customerId], references: [id])
+  reason            ReturnReason        @relation(fields: [reasonCode], references: [code])
+  items             ReturnRequestItem[]
+  media             ReturnMedia[]
+  refunds           Refund[]
+  valueTransactions ValueTransaction[]
+
+  @@index([orderId])
+  @@index([status, createdAt])
+  @@map("return_requests")
+}
+
+model ReturnRequestItem {
+  id                String  @id @default(uuid(7)) @db.Uuid
+  returnRequestId   String  @map("return_request_id") @db.Uuid
+  orderLineId       String  @map("order_line_id") @db.Uuid
+  quantity          Int
+  reasonCode        String? @map("reason_code") @db.VarChar(40)
+  declaredCondition String? @map("declared_condition") @db.VarChar(120)
+  inspectionResult  String? @map("inspection_result") @db.VarChar(40)
+  refundCents       BigInt? @map("refund_cents")
+
+  returnRequest ReturnRequest @relation(fields: [returnRequestId], references: [id], onDelete: Cascade)
+  orderLine     OrderLine     @relation(fields: [orderLineId], references: [id])
+  reason        ReturnReason? @relation(fields: [reasonCode], references: [code])
+
+  @@index([orderLineId])
+  @@map("return_request_items")
+}
+
+model ReturnMedia {
+  returnRequestId String @map("return_request_id") @db.Uuid
+  fileId          String @map("file_id") @db.Uuid
+
+  returnRequest ReturnRequest @relation(fields: [returnRequestId], references: [id], onDelete: Cascade)
+  file          FileObject    @relation(fields: [fileId], references: [id])
+
+  @@id([returnRequestId, fileId])
+  @@map("return_media")
+}
+
+enum ComplaintKind {
+  claim
+  grievance
+
+  @@map("complaint_kind")
+}
+
+enum ComplaintStatus {
+  filed
+  in_review
+  answered
+  closed
+
+  @@map("complaint_status")
+}
+
+/// Hoja del Libro de Reclamaciones. Correlativo SIN HUECOS por año (complaint_counters).
+/// No se exige cuenta ni número de pedido para registrar.
+model Complaint {
+  id                     String               @id @default(uuid(7)) @db.Uuid
+  year                   Int                  @db.SmallInt
+  sequence               Int
+  /// Código visible: "2026-000123".
+  code                   String               @unique @db.VarChar(20)
+  kind                   ComplaintKind
+  status                 ComplaintStatus      @default(filed)
+  consumerName           String               @map("consumer_name") @db.VarChar(200)
+  consumerDocumentType   IdentityDocumentType @map("consumer_document_type")
+  consumerDocumentNumber String               @map("consumer_document_number") @db.VarChar(20)
+  consumerAddress        String               @map("consumer_address") @db.VarChar(250)
+  consumerPhone          String?              @map("consumer_phone") @db.VarChar(20)
+  consumerEmail          String               @map("consumer_email") @db.VarChar(254)
+  isMinor                Boolean              @default(false) @map("is_minor")
+  guardianName           String?              @map("guardian_name") @db.VarChar(200)
+  goodType               String               @map("good_type") @db.VarChar(20)
+  goodDescription        String               @map("good_description") @db.VarChar(500)
+  amountClaimedCents     BigInt?              @map("amount_claimed_cents")
+  orderNumber            String?              @map("order_number") @db.VarChar(30)
+  orderId                String?              @map("order_id") @db.Uuid
+  detail                 String
+  consumerRequest        String               @map("consumer_request")
+  responseChannel        String               @default("email") @map("response_channel") @db.VarChar(20)
+  filedAt                DateTime             @default(now()) @map("filed_at") @db.Timestamptz(6)
+  /// Vence a los 15 días hábiles (calculado con el calendario de feriados).
+  dueAt                  DateTime             @map("due_at") @db.Date
+  acknowledgmentSentAt   DateTime?            @map("acknowledgment_sent_at") @db.Timestamptz(6)
+  response               String?
+  respondedAt            DateTime?            @map("responded_at") @db.Timestamptz(6)
+  respondedByStaffId     String?              @map("responded_by_staff_id") @db.Uuid
+  ip                     String?              @db.VarChar(64)
+  createdAt              DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt              DateTime             @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@unique([year, sequence])
+  @@index([status, dueAt])
+  @@map("complaints")
+}
+
+/// Contador correlativo por año (se bloquea la fila: SELECT ... FOR UPDATE).
+model ComplaintCounter {
+  year         Int @id @db.SmallInt
+  lastSequence Int @default(0) @map("last_sequence")
+
+  @@map("complaint_counters")
+}

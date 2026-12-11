@@ -1,0 +1,337 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// orders — pedido inmutable en sus montos, con SNAPSHOTS y 3 máquinas de estado
+// separadas (pedido, pago, preparación). Doc 05.
+// ─────────────────────────────────────────────────────────────────────────────
+
+enum OrderStatus {
+  pending_payment
+  confirmed
+  completed
+  cancelled
+
+  @@map("order_status")
+}
+
+enum OrderPaymentStatus {
+  pending
+  paid
+  partially_refunded
+  refunded
+  failed
+  disputed
+
+  @@map("order_payment_status")
+}
+
+enum FulfillmentStatus {
+  unfulfilled
+  processing
+  on_hold
+  partially_shipped
+  shipped
+  delivered
+  delivery_failed
+  returned_to_sender
+
+  @@map("fulfillment_status")
+}
+
+enum InvoiceKind {
+  boleta
+  factura
+
+  @@map("invoice_kind")
+}
+
+model Order {
+  id                    String             @id @default(uuid(7)) @db.Uuid
+  /// Número legible (#10458). Secuencia que arranca en 10001 (ver migración).
+  number                BigInt             @unique @default(autoincrement())
+  customerId            String?            @map("customer_id") @db.Uuid
+  cartId                String?            @map("cart_id") @db.Uuid
+  email                 String             @db.VarChar(254)
+  phone                 String?            @db.VarChar(20)
+  customerName          String             @map("customer_name") @db.VarChar(200)
+  status                OrderStatus        @default(pending_payment)
+  paymentStatus         OrderPaymentStatus @default(pending) @map("payment_status")
+  fulfillmentStatus     FulfillmentStatus  @default(unfulfilled) @map("fulfillment_status")
+  currency              String             @default("PEN") @db.Char(3)
+  channel               String             @default("web") @db.VarChar(20)
+  // Montos en céntimos, precios con IGV incluido.
+  itemsSubtotalCents    BigInt             @map("items_subtotal_cents")
+  itemsDiscountCents    BigInt             @default(0) @map("items_discount_cents")
+  orderDiscountCents    BigInt             @default(0) @map("order_discount_cents")
+  shippingCents         BigInt             @default(0) @map("shipping_cents")
+  shippingDiscountCents BigInt             @default(0) @map("shipping_discount_cents")
+  /// Parte de IGV contenida en el total.
+  taxCents              BigInt             @default(0) @map("tax_cents")
+  totalCents            BigInt             @map("total_cents")
+  refundedCents         BigInt             @default(0) @map("refunded_cents")
+  invoiceKind           InvoiceKind        @default(boleta) @map("invoice_kind")
+  termsVersionId        String?            @map("terms_version_id") @db.Uuid
+  privacyVersionId      String?            @map("privacy_version_id") @db.Uuid
+  placedAt              DateTime           @default(now()) @map("placed_at") @db.Timestamptz(6)
+  /// Vencimiento del pago pendiente (luego se cancela y libera stock/cupones).
+  expiresAt             DateTime?          @map("expires_at") @db.Timestamptz(6)
+  paidAt                DateTime?          @map("paid_at") @db.Timestamptz(6)
+  cancelledAt           DateTime?          @map("cancelled_at") @db.Timestamptz(6)
+  cancelReason          String?            @map("cancel_reason") @db.VarChar(250)
+  cancelledBy           ActorType?         @map("cancelled_by")
+  completedAt           DateTime?          @map("completed_at") @db.Timestamptz(6)
+  customerNote          String?            @map("customer_note") @db.VarChar(500)
+  // Atribución (doc 11)
+  utmSource             String?            @map("utm_source") @db.VarChar(120)
+  utmMedium             String?            @map("utm_medium") @db.VarChar(120)
+  utmCampaign           String?            @map("utm_campaign") @db.VarChar(120)
+  referrer              String?
+  landingPage           String?            @map("landing_page")
+  ip                    String?            @db.VarChar(64)
+  userAgent             String?            @map("user_agent")
+  createdAt             DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt             DateTime           @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  version               Int                @default(0)
+
+  customer          Customer?             @relation(fields: [customerId], references: [id])
+  termsVersion      LegalDocumentVersion? @relation("OrderTermsVersion", fields: [termsVersionId], references: [id])
+  privacyVersion    LegalDocumentVersion? @relation("OrderPrivacyVersion", fields: [privacyVersionId], references: [id])
+  lines             OrderLine[]
+  lineAdjustments   OrderLineAdjustment[]
+  adjustments       OrderAdjustment[]
+  addresses         OrderAddress[]
+  invoiceData       OrderInvoiceData?
+  shippingLine      OrderShippingLine?
+  events            OrderEvent[]
+  shipments         OrderShipment[]
+  documents         OrderDocument[]
+  payments          Payment[]
+  refunds           Refund[]
+  redemptions       Redemption[]
+  returnRequests    ReturnRequest[]
+  valueTransactions ValueTransaction[]
+
+  @@index([customerId, placedAt])
+  @@index([email])
+  @@index([status, placedAt])
+  @@index([expiresAt], where: raw("status = 'pending_payment'"), map: "orders_pending_expiry_idx")
+  @@map("orders")
+}
+
+/// Línea con precios CONGELADOS. totalCents = precio efectivo tras descuentos prorrateados.
+model OrderLine {
+  id                      String      @id @default(uuid(7)) @db.Uuid
+  orderId                 String      @map("order_id") @db.Uuid
+  position                Int         @default(0) @db.SmallInt
+  variantId               String?     @map("variant_id") @db.Uuid
+  productId               String?     @map("product_id") @db.Uuid
+  sku                     String      @db.VarChar(60)
+  productTitle            String      @map("product_title") @db.VarChar(200)
+  variantTitle            String?     @map("variant_title") @db.VarChar(200)
+  options                 Json        @default("{}")
+  imageUrl                String?     @map("image_url")
+  quantity                Int
+  unitPriceCents          BigInt      @map("unit_price_cents")
+  lineSubtotalCents       BigInt      @map("line_subtotal_cents")
+  discountCents           BigInt      @default(0) @map("discount_cents")
+  totalCents              BigInt      @map("total_cents")
+  taxCategory             TaxCategory @default(gravado) @map("tax_category")
+  taxCents                BigInt      @default(0) @map("tax_cents")
+  isGift                  Boolean     @default(false) @map("is_gift")
+  /// Valor referencial del regalo (operación gratuita/bonificación ante SUNAT).
+  referenceUnitPriceCents BigInt?     @map("reference_unit_price_cents")
+  promotionId             String?     @map("promotion_id") @db.Uuid
+  cancelledQuantity       Int         @default(0) @map("cancelled_quantity")
+  returnedQuantity        Int         @default(0) @map("returned_quantity")
+
+  order       Order                 @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  variant     Variant?              @relation(fields: [variantId], references: [id])
+  promotion   Promotion?            @relation(fields: [promotionId], references: [id])
+  adjustments OrderLineAdjustment[]
+  returnItems ReturnRequestItem[]
+  review      Review?
+  giftCards   GiftCard[]
+
+  @@index([orderId])
+  @@index([variantId])
+  @@map("order_lines")
+}
+
+enum AdjustmentSource {
+  line_promotion
+  order_allocation
+  manual
+
+  @@map("adjustment_source")
+}
+
+/// Descuento ya PRORRATEADO a la línea (doc 03 §7). Base de comprobantes y reembolsos.
+model OrderLineAdjustment {
+  id            String           @id @default(uuid(7)) @db.Uuid
+  orderId       String           @map("order_id") @db.Uuid
+  orderLineId   String           @map("order_line_id") @db.Uuid
+  source        AdjustmentSource
+  promotionId   String?          @map("promotion_id") @db.Uuid
+  couponCodeId  String?          @map("coupon_code_id") @db.Uuid
+  amountCents   BigInt           @map("amount_cents")
+  unitsAffected Int?             @map("units_affected")
+  description   String           @db.VarChar(250)
+
+  order      Order       @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  orderLine  OrderLine   @relation(fields: [orderLineId], references: [id], onDelete: Cascade)
+  promotion  Promotion?  @relation(fields: [promotionId], references: [id])
+  couponCode CouponCode? @relation(fields: [couponCodeId], references: [id])
+
+  @@index([orderLineId])
+  @@index([promotionId])
+  @@map("order_line_adjustments")
+}
+
+enum AdjustmentScope {
+  order
+  shipping
+
+  @@map("adjustment_scope")
+}
+
+/// Descuento a nivel pedido o envío ANTES de prorratear (trazabilidad).
+model OrderAdjustment {
+  id           String          @id @default(uuid(7)) @db.Uuid
+  orderId      String          @map("order_id") @db.Uuid
+  scope        AdjustmentScope
+  promotionId  String?         @map("promotion_id") @db.Uuid
+  couponCodeId String?         @map("coupon_code_id") @db.Uuid
+  amountCents  BigInt          @map("amount_cents")
+  description  String          @db.VarChar(250)
+
+  order      Order       @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  promotion  Promotion?  @relation(fields: [promotionId], references: [id])
+  couponCode CouponCode? @relation(fields: [couponCodeId], references: [id])
+
+  @@index([orderId])
+  @@map("order_adjustments")
+}
+
+enum AddressKind {
+  shipping
+  billing
+
+  @@map("address_kind")
+}
+
+/// Snapshot de la dirección al momento de la compra.
+model OrderAddress {
+  id            String      @id @default(uuid(7)) @db.Uuid
+  orderId       String      @map("order_id") @db.Uuid
+  kind          AddressKind
+  recipientName String      @map("recipient_name") @db.VarChar(160)
+  phone         String      @db.VarChar(20)
+  ubigeoCode    String      @map("ubigeo_code") @db.Char(6)
+  department    String      @db.VarChar(80)
+  province      String      @db.VarChar(80)
+  district      String      @db.VarChar(120)
+  addressLine1  String      @map("address_line1") @db.VarChar(200)
+  addressLine2  String?     @map("address_line2") @db.VarChar(200)
+  reference     String?     @db.VarChar(250)
+  latitude      Decimal?    @db.Decimal(9, 6)
+  longitude     Decimal?    @db.Decimal(9, 6)
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@unique([orderId, kind])
+  @@map("order_addresses")
+}
+
+/// Datos del comprobante elegidos ANTES de pagar.
+model OrderInvoiceData {
+  orderId        String               @id @map("order_id") @db.Uuid
+  kind           InvoiceKind
+  documentType   IdentityDocumentType @map("document_type")
+  documentNumber String               @map("document_number") @db.VarChar(20)
+  name           String               @db.VarChar(200)
+  fiscalAddress  String?              @map("fiscal_address") @db.VarChar(250)
+  email          String?              @db.VarChar(254)
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@map("order_invoice_data")
+}
+
+model OrderShippingLine {
+  orderId       String    @id @map("order_id") @db.Uuid
+  methodId      String?   @map("method_id") @db.Uuid
+  methodCode    String    @map("method_code") @db.VarChar(40)
+  methodName    String    @map("method_name") @db.VarChar(120)
+  zoneCode      String?   @map("zone_code") @db.VarChar(40)
+  pickupPointId String?   @map("pickup_point_id") @db.Uuid
+  carrierCode   String?   @map("carrier_code") @db.VarChar(40)
+  priceCents    BigInt    @map("price_cents")
+  discountCents BigInt    @default(0) @map("discount_cents")
+  estimatedFrom DateTime? @map("estimated_from") @db.Date
+  estimatedTo   DateTime? @map("estimated_to") @db.Date
+
+  order       Order           @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  method      ShippingMethod? @relation(fields: [methodId], references: [id])
+  pickupPoint PickupPoint?    @relation(fields: [pickupPointId], references: [id])
+
+  @@map("order_shipping_lines")
+}
+
+/// Historial (timeline) del pedido. Solo inserción.
+model OrderEvent {
+  id                String    @id @default(uuid(7)) @db.Uuid
+  orderId           String    @map("order_id") @db.Uuid
+  type              String    @db.VarChar(80)
+  fromStatus        String?   @map("from_status") @db.VarChar(40)
+  toStatus          String?   @map("to_status") @db.VarChar(40)
+  actorType         ActorType @map("actor_type")
+  actorId           String?   @map("actor_id") @db.VarChar(80)
+  note              String?
+  visibleToCustomer Boolean   @default(false) @map("visible_to_customer")
+  data              Json?
+  occurredAt        DateTime  @default(now()) @map("occurred_at") @db.Timestamptz(6)
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([orderId, occurredAt])
+  @@map("order_events")
+}
+
+/// PROYECCIÓN de los envíos del ERP (mismo id que el Shipment del ERP).
+model OrderShipment {
+  id             String    @id @db.Uuid
+  orderId        String    @map("order_id") @db.Uuid
+  status         String    @db.VarChar(40)
+  carrierName    String?   @map("carrier_name") @db.VarChar(120)
+  trackingNumber String?   @map("tracking_number") @db.VarChar(80)
+  trackingUrl    String?   @map("tracking_url")
+  items          Json      @default("[]")
+  dispatchedAt   DateTime? @map("dispatched_at") @db.Timestamptz(6)
+  deliveredAt    DateTime? @map("delivered_at") @db.Timestamptz(6)
+  sourceVersion  BigInt    @default(0) @map("source_version")
+  updatedAt      DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  order Order @relation(fields: [orderId], references: [id])
+
+  @@index([orderId])
+  @@map("order_shipments")
+}
+
+/// PROYECCIÓN de comprobantes emitidos por el ERP (InvoiceIssued).
+model OrderDocument {
+  id          String    @id @db.Uuid
+  orderId     String    @map("order_id") @db.Uuid
+  docType     String    @map("doc_type") @db.VarChar(20)
+  series      String    @db.VarChar(4)
+  number      Int
+  issuedAt    DateTime  @map("issued_at") @db.Timestamptz(6)
+  totalCents  BigInt    @map("total_cents")
+  pdfUrl      String?   @map("pdf_url")
+  xmlUrl      String?   @map("xml_url")
+  sunatStatus String    @map("sunat_status") @db.VarChar(20)
+  emailedAt   DateTime? @map("emailed_at") @db.Timestamptz(6)
+
+  order Order @relation(fields: [orderId], references: [id])
+
+  @@unique([docType, series, number])
+  @@index([orderId])
+  @@map("order_documents")
+}

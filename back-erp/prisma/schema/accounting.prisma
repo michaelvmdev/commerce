@@ -1,0 +1,509 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// accounting — PCGE, periodos, asientos con partida doble (validada por trigger),
+// reglas de contabilización configurables, activos fijos, diferencia de cambio,
+// calendario y liquidación tributaria, estados financieros, SIRE. Doc 16.
+// ─────────────────────────────────────────────────────────────────────────────
+
+enum FiscalYearStatus {
+  open
+  closing
+  closed
+
+  @@map("fiscal_year_status")
+}
+
+model FiscalYear {
+  year     Int              @id
+  status   FiscalYearStatus @default(open)
+  openedAt DateTime         @default(now()) @map("opened_at") @db.Timestamptz(6)
+  closedAt DateTime?        @map("closed_at") @db.Timestamptz(6)
+
+  periods AccountingPeriod[]
+
+  @@map("fiscal_years")
+}
+
+enum PeriodStatus {
+  open
+  closed
+
+  @@map("period_status")
+}
+
+/// month 0 = apertura, 1–12 = meses, 13 = cierre.
+model AccountingPeriod {
+  id             String       @id @default(uuid(7)) @db.Uuid
+  fiscalYear     Int          @map("fiscal_year")
+  month          Int          @db.SmallInt
+  status         PeriodStatus @default(open)
+  /// open | declared (IGV-renta del mes presentado)
+  taxStatus      String       @default("open") @map("tax_status") @db.VarChar(10)
+  closedAt       DateTime?    @map("closed_at") @db.Timestamptz(6)
+  closedByUserId String?      @map("closed_by_user_id") @db.Uuid
+  reopenedAt     DateTime?    @map("reopened_at") @db.Timestamptz(6)
+
+  year             FiscalYear             @relation(fields: [fiscalYear], references: [year])
+  journalEntries   JournalEntry[]
+  depreciations    DepreciationEntry[]
+  fxRevaluations   FxRevaluation[]
+  closingChecklist ClosingChecklistItem[]
+
+  @@unique([fiscalYear, month])
+  @@map("accounting_periods")
+}
+
+enum AccountNature {
+  debit
+  credit
+
+  @@map("account_nature")
+}
+
+enum AccountType {
+  asset
+  liability
+  equity
+  expense
+  income
+  intermediate
+  analytic
+  memo
+
+  @@map("account_type")
+}
+
+/// Plan de cuentas (PCGE 2019 como semilla + subcuentas de la empresa).
+model Account {
+  code               String        @id @db.VarChar(20)
+  name               String        @db.VarChar(200)
+  parentCode         String?       @map("parent_code") @db.VarChar(20)
+  level              Int           @db.SmallInt
+  /// Elemento PCGE (1–9).
+  element            Int           @db.SmallInt
+  nature             AccountNature
+  type               AccountType
+  /// Solo las cuentas del último nivel reciben asientos.
+  isPostable         Boolean       @default(false) @map("is_postable")
+  requiresThirdParty Boolean       @default(false) @map("requires_third_party")
+  requiresDocument   Boolean       @default(false) @map("requires_document")
+  requiresCostCenter Boolean       @default(false) @map("requires_cost_center")
+  /// Partida monetaria (se revalúa por diferencia de cambio).
+  isMonetary         Boolean       @default(false) @map("is_monetary")
+  currency           String?       @db.Char(3)
+  isActive           Boolean       @default(true) @map("is_active")
+
+  parent                 Account?                  @relation("AccountTree", fields: [parentCode], references: [code])
+  children               Account[]                 @relation("AccountTree")
+  entryLines             JournalEntryLine[]
+  costCenterDestinations CostCenter[]
+  expenseCategories      ExpenseCategory[]
+  determinations         AccountDetermination[]
+  ruleLines              PostingRuleLine[]
+  statementMappings      AccountStatementMapping[]
+
+  @@index([parentCode])
+  @@map("accounts")
+}
+
+/// Centro de costo / destino (asiento de destino con la cuenta 79).
+model CostCenter {
+  id                     String  @id @default(uuid(7)) @db.Uuid
+  code                   String  @unique @db.VarChar(20)
+  name                   String  @db.VarChar(120)
+  parentId               String? @map("parent_id") @db.Uuid
+  /// Cuenta del elemento 9 (94 administración, 95 ventas…).
+  destinationAccountCode String? @map("destination_account_code") @db.VarChar(20)
+  isActive               Boolean @default(true) @map("is_active")
+
+  parent               CostCenter?           @relation("CostCenterTree", fields: [parentId], references: [id])
+  children             CostCenter[]          @relation("CostCenterTree")
+  destinationAccount   Account?              @relation(fields: [destinationAccountCode], references: [code])
+  entryLines           JournalEntryLine[]
+  supplierInvoices     SupplierInvoice[]
+  supplierInvoiceLines SupplierInvoiceLine[]
+  expenseCategories    ExpenseCategory[]
+
+  @@map("cost_centers")
+}
+
+/// Categoría de gasto (para facturas de proveedor sin OC) mapeada al PCGE.
+model ExpenseCategory {
+  id                  String  @id @default(uuid(7)) @db.Uuid
+  code                String  @unique @db.VarChar(40)
+  name                String  @db.VarChar(120)
+  accountCode         String? @map("account_code") @db.VarChar(20)
+  defaultCostCenterId String? @map("default_cost_center_id") @db.Uuid
+  isActive            Boolean @default(true) @map("is_active")
+
+  account              Account?              @relation(fields: [accountCode], references: [code])
+  defaultCostCenter    CostCenter?           @relation(fields: [defaultCostCenterId], references: [id])
+  supplierInvoices     SupplierInvoice[]
+  supplierInvoiceLines SupplierInvoiceLine[]
+
+  @@map("expense_categories")
+}
+
+/// Diarios: VEN ventas, COM compras, CAJ caja y bancos, INV inventarios, GEN, APE, CIE.
+model Journal {
+  code          String  @id @db.VarChar(5)
+  name          String  @db.VarChar(80)
+  sunatBookCode String? @map("sunat_book_code") @db.VarChar(10)
+  isActive      Boolean @default(true) @map("is_active")
+
+  entries JournalEntry[]
+  rules   PostingRule[]
+
+  @@map("journals")
+}
+
+enum JournalEntryStatus {
+  draft
+  pending_approval
+  posted
+  reversed
+
+  @@map("journal_entry_status")
+}
+
+/// Asiento. Al pasar a `posted` un trigger valida Σ debe = Σ haber y periodo abierto;
+/// luego es INMUTABLE (solo puede pasar a `reversed` mediante un extorno).
+model JournalEntry {
+  id                String             @id @default(uuid(7)) @db.Uuid
+  periodId          String             @map("period_id") @db.Uuid
+  journalCode       String             @map("journal_code") @db.VarChar(5)
+  entryNumber       Int                @map("entry_number")
+  /// Código Único de Operación para los libros electrónicos.
+  cuo               String             @db.VarChar(40)
+  entryDate         DateTime           @map("entry_date") @db.Date
+  description       String             @db.VarChar(250)
+  status            JournalEntryStatus @default(draft)
+  isAutomatic       Boolean            @default(false) @map("is_automatic")
+  /// Documento que lo originó (invoice, supplier_invoice, shipment, psp_settlement…).
+  sourceType        String?            @map("source_type") @db.VarChar(40)
+  sourceId          String?            @map("source_id") @db.Uuid
+  postingRuleId     String?            @map("posting_rule_id") @db.Uuid
+  reversalOfId      String?            @unique @map("reversal_of_id") @db.Uuid
+  approvalRequestId String?            @map("approval_request_id") @db.Uuid
+  totalDebitCents   BigInt             @default(0) @map("total_debit_cents")
+  totalCreditCents  BigInt             @default(0) @map("total_credit_cents")
+  createdByUserId   String?            @map("created_by_user_id") @db.Uuid
+  postedByUserId    String?            @map("posted_by_user_id") @db.Uuid
+  postedAt          DateTime?          @map("posted_at") @db.Timestamptz(6)
+  createdAt         DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime           @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  period         AccountingPeriod    @relation(fields: [periodId], references: [id])
+  journal        Journal             @relation(fields: [journalCode], references: [code])
+  postingRule    PostingRule?        @relation(fields: [postingRuleId], references: [id])
+  reversalOf     JournalEntry?       @relation("JournalReversal", fields: [reversalOfId], references: [id])
+  reversedBy     JournalEntry?       @relation("JournalReversal")
+  lines          JournalEntryLine[]
+  depreciations  DepreciationEntry[]
+  fxRevaluations FxRevaluation[]
+
+  @@unique([periodId, journalCode, entryNumber])
+  @@unique([periodId, cuo])
+  @@index([sourceType, sourceId])
+  @@index([entryDate])
+  @@map("journal_entries")
+}
+
+/// Línea: debe XOR haber (CHECK). Montos en moneda funcional (PEN) + original.
+model JournalEntryLine {
+  id                  String    @id @default(uuid(7)) @db.Uuid
+  entryId             String    @map("entry_id") @db.Uuid
+  lineNumber          Int       @map("line_number") @db.SmallInt
+  accountCode         String    @map("account_code") @db.VarChar(20)
+  debitCents          BigInt    @default(0) @map("debit_cents")
+  creditCents         BigInt    @default(0) @map("credit_cents")
+  currency            String    @default("PEN") @db.Char(3)
+  foreignAmountCents  BigInt?   @map("foreign_amount_cents")
+  exchangeRate        Decimal?  @map("exchange_rate") @db.Decimal(12, 6)
+  thirdPartyDocType   String?   @map("third_party_doc_type") @db.VarChar(2)
+  thirdPartyDocNumber String?   @map("third_party_doc_number") @db.VarChar(20)
+  thirdPartyName      String?   @map("third_party_name") @db.VarChar(200)
+  documentTypeCode    String?   @map("document_type_code") @db.VarChar(2)
+  documentSeries      String?   @map("document_series") @db.VarChar(20)
+  documentNumber      String?   @map("document_number") @db.VarChar(20)
+  documentDate        DateTime? @map("document_date") @db.Date
+  dueDate             DateTime? @map("due_date") @db.Date
+  costCenterId        String?   @map("cost_center_id") @db.Uuid
+  description         String?   @db.VarChar(250)
+
+  entry      JournalEntry @relation(fields: [entryId], references: [id], onDelete: Cascade)
+  account    Account      @relation(fields: [accountCode], references: [code])
+  costCenter CostCenter?  @relation(fields: [costCenterId], references: [id])
+
+  @@unique([entryId, lineNumber])
+  @@index([accountCode])
+  @@index([thirdPartyDocNumber])
+  @@map("journal_entry_lines")
+}
+
+/// Regla de contabilización (configuración del contador, NO código).
+model PostingRule {
+  id                  String    @id @default(uuid(7)) @db.Uuid
+  code                String    @unique @db.VarChar(60)
+  name                String    @db.VarChar(160)
+  /// Evento o documento que dispara la regla: "invoice.issued", "shipment.dispatched"…
+  eventType           String    @map("event_type") @db.VarChar(80)
+  conditions          Json      @default("{}")
+  journalCode         String    @map("journal_code") @db.VarChar(5)
+  descriptionTemplate String?   @map("description_template") @db.VarChar(250)
+  priority            Int       @default(0)
+  isActive            Boolean   @default(true) @map("is_active")
+  validFrom           DateTime  @map("valid_from") @db.Date
+  validTo             DateTime? @map("valid_to") @db.Date
+  createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  journal Journal           @relation(fields: [journalCode], references: [code])
+  lines   PostingRuleLine[]
+  entries JournalEntry[]
+
+  @@index([eventType, isActive])
+  @@map("posting_rules")
+}
+
+model PostingRuleLine {
+  id               String        @id @default(uuid(7)) @db.Uuid
+  ruleId           String        @map("rule_id") @db.Uuid
+  lineNumber       Int           @map("line_number") @db.SmallInt
+  side             AccountNature
+  /// Cuenta fija, o clave de AccountDetermination si la cuenta depende de dimensiones.
+  accountCode      String?       @map("account_code") @db.VarChar(20)
+  determinationKey String?       @map("determination_key") @db.VarChar(60)
+  /// Ruta del monto en el evento: "taxableBaseCents", "igvCents", "totalCents"…
+  amountSource     String        @map("amount_source") @db.VarChar(80)
+  conditions       Json?
+  costCenterSource String?       @map("cost_center_source") @db.VarChar(80)
+  thirdPartySource String?       @map("third_party_source") @db.VarChar(80)
+
+  rule    PostingRule @relation(fields: [ruleId], references: [id], onDelete: Cascade)
+  account Account?    @relation(fields: [accountCode], references: [code])
+
+  @@unique([ruleId, lineNumber])
+  @@map("posting_rule_lines")
+}
+
+/// Selección de cuenta por dimensiones ({"productCategory":"ROPA"} → 70111…).
+model AccountDetermination {
+  id          String    @id @default(uuid(7)) @db.Uuid
+  key         String    @db.VarChar(60)
+  dimensions  Json      @default("{}")
+  accountCode String    @map("account_code") @db.VarChar(20)
+  priority    Int       @default(0)
+  validFrom   DateTime  @map("valid_from") @db.Date
+  validTo     DateTime? @map("valid_to") @db.Date
+
+  account Account @relation(fields: [accountCode], references: [code])
+
+  @@index([key])
+  @@map("account_determinations")
+}
+
+model FixedAssetCategory {
+  id                             String  @id @default(uuid(7)) @db.Uuid
+  code                           String  @unique @db.VarChar(20)
+  name                           String  @db.VarChar(120)
+  assetAccountCode               String  @map("asset_account_code") @db.VarChar(20)
+  depreciationExpenseAccount     String  @map("depreciation_expense_account") @db.VarChar(20)
+  accumulatedDepreciationAccount String  @map("accumulated_depreciation_account") @db.VarChar(20)
+  usefulLifeMonths               Int     @map("useful_life_months") @db.SmallInt
+  /// Tasa máxima tributaria anual (Reglamento de Renta).
+  taxMaxRatePercent              Decimal @map("tax_max_rate_percent") @db.Decimal(7, 4)
+
+  assets FixedAsset[]
+
+  @@map("fixed_asset_categories")
+}
+
+enum FixedAssetStatus {
+  active
+  fully_depreciated
+  disposed
+
+  @@map("fixed_asset_status")
+}
+
+model FixedAsset {
+  id                           String           @id @default(uuid(7)) @db.Uuid
+  code                         String           @unique @db.VarChar(30)
+  description                  String           @db.VarChar(250)
+  categoryId                   String           @map("category_id") @db.Uuid
+  location                     String?          @db.VarChar(120)
+  custodianUserId              String?          @map("custodian_user_id") @db.Uuid
+  acquisitionDate              DateTime         @map("acquisition_date") @db.Date
+  inServiceDate                DateTime         @map("in_service_date") @db.Date
+  costCents                    BigInt           @map("cost_cents")
+  residualValueCents           BigInt           @default(0) @map("residual_value_cents")
+  usefulLifeMonths             Int              @map("useful_life_months") @db.SmallInt
+  /// straight_line
+  method                       String           @default("straight_line") @db.VarChar(20)
+  accumulatedDepreciationCents BigInt           @default(0) @map("accumulated_depreciation_cents")
+  supplierInvoiceId            String?          @map("supplier_invoice_id") @db.Uuid
+  status                       FixedAssetStatus @default(active)
+  disposedAt                   DateTime?        @map("disposed_at") @db.Date
+  disposalReason               String?          @map("disposal_reason") @db.VarChar(250)
+  createdAt                    DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  category        FixedAssetCategory  @relation(fields: [categoryId], references: [id])
+  supplierInvoice SupplierInvoice?    @relation(fields: [supplierInvoiceId], references: [id])
+  depreciations   DepreciationEntry[]
+
+  @@map("fixed_assets")
+}
+
+model DepreciationEntry {
+  id             String  @id @default(uuid(7)) @db.Uuid
+  assetId        String  @map("asset_id") @db.Uuid
+  periodId       String  @map("period_id") @db.Uuid
+  amountCents    BigInt  @map("amount_cents")
+  journalEntryId String? @map("journal_entry_id") @db.Uuid
+
+  asset        FixedAsset       @relation(fields: [assetId], references: [id])
+  period       AccountingPeriod @relation(fields: [periodId], references: [id])
+  journalEntry JournalEntry?    @relation(fields: [journalEntryId], references: [id])
+
+  @@unique([assetId, periodId])
+  @@map("depreciation_entries")
+}
+
+/// Revaluación de partidas monetarias en moneda extranjera al cierre (SBS compra/venta).
+model FxRevaluation {
+  id                  String   @id @default(uuid(7)) @db.Uuid
+  periodId            String   @map("period_id") @db.Uuid
+  accountCode         String   @map("account_code") @db.VarChar(20)
+  thirdPartyDocNumber String?  @map("third_party_doc_number") @db.VarChar(20)
+  currency            String   @db.Char(3)
+  foreignBalanceCents BigInt   @map("foreign_balance_cents")
+  rate                Decimal  @db.Decimal(12, 6)
+  previousPenCents    BigInt   @map("previous_pen_cents")
+  newPenCents         BigInt   @map("new_pen_cents")
+  differenceCents     BigInt   @map("difference_cents")
+  journalEntryId      String?  @map("journal_entry_id") @db.Uuid
+  createdAt           DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  period       AccountingPeriod @relation(fields: [periodId], references: [id])
+  journalEntry JournalEntry?    @relation(fields: [journalEntryId], references: [id])
+
+  @@index([periodId])
+  @@map("fx_revaluations")
+}
+
+/// Vencimientos SUNAT del mes según el último dígito del RUC.
+model TaxCalendarEntry {
+  id         String    @id @default(uuid(7)) @db.Uuid
+  obligation String    @db.VarChar(60)
+  periodYm   String    @map("period_ym") @db.Char(7)
+  dueDate    DateTime  @map("due_date") @db.Date
+  /// pending | filed | paid
+  status     String    @default("pending") @db.VarChar(10)
+  filedAt    DateTime? @map("filed_at") @db.Timestamptz(6)
+
+  @@unique([obligation, periodYm])
+  @@index([dueDate])
+  @@map("tax_calendar")
+}
+
+/// Liquidación mensual (borrador para el contador): IGV y pago a cuenta de renta.
+model TaxSettlement {
+  id                        String   @id @default(uuid(7)) @db.Uuid
+  periodYm                  String   @unique @map("period_ym") @db.Char(7)
+  igvSalesDebitCents        BigInt   @default(0) @map("igv_sales_debit_cents")
+  igvPurchaseCreditCents    BigInt   @default(0) @map("igv_purchase_credit_cents")
+  perceptionsCents          BigInt   @default(0) @map("perceptions_cents")
+  withholdingsReceivedCents BigInt   @default(0) @map("withholdings_received_cents")
+  previousBalanceCents      BigInt   @default(0) @map("previous_balance_cents")
+  igvPayableCents           BigInt   @default(0) @map("igv_payable_cents")
+  incomeTaxPrepaymentCents  BigInt   @default(0) @map("income_tax_prepayment_cents")
+  details                   Json     @default("{}")
+  /// draft | reviewed | filed
+  status                    String   @default("draft") @db.VarChar(10)
+  createdAt                 DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt                 DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("tax_settlements")
+}
+
+/// Rubros de estados financieros (situación, resultados por naturaleza/función, flujo).
+model FinancialStatementLine {
+  id        String  @id @default(uuid(7)) @db.Uuid
+  statement String  @db.VarChar(20)
+  code      String  @db.VarChar(20)
+  name      String  @db.VarChar(160)
+  parentId  String? @map("parent_id") @db.Uuid
+  sortOrder Int     @default(0) @map("sort_order")
+  sign      Int     @default(1) @db.SmallInt
+
+  parent   FinancialStatementLine?   @relation("StatementLineTree", fields: [parentId], references: [id])
+  children FinancialStatementLine[]  @relation("StatementLineTree")
+  mappings AccountStatementMapping[]
+
+  @@unique([statement, code])
+  @@map("financial_statement_lines")
+}
+
+model AccountStatementMapping {
+  id          String @id @default(uuid(7)) @db.Uuid
+  lineId      String @map("line_id") @db.Uuid
+  accountCode String @map("account_code") @db.VarChar(20)
+  sign        Int    @default(1) @db.SmallInt
+
+  line    FinancialStatementLine @relation(fields: [lineId], references: [id], onDelete: Cascade)
+  account Account                @relation(fields: [accountCode], references: [code])
+
+  @@unique([lineId, accountCode])
+  @@map("account_statement_mappings")
+}
+
+model ClosingChecklistItem {
+  id                String    @id @default(uuid(7)) @db.Uuid
+  periodId          String    @map("period_id") @db.Uuid
+  item              String    @db.VarChar(80)
+  /// pending | done | not_applicable
+  status            String    @default("pending") @db.VarChar(16)
+  completedByUserId String?   @map("completed_by_user_id") @db.Uuid
+  completedAt       DateTime? @map("completed_at") @db.Timestamptz(6)
+  notes             String?
+
+  period AccountingPeriod @relation(fields: [periodId], references: [id], onDelete: Cascade)
+
+  @@unique([periodId, item])
+  @@map("closing_checklist_items")
+}
+
+/// Propuesta del SIRE (registro de compras o ventas) importada para conciliar.
+model SireProposal {
+  id         String   @id @default(uuid(7)) @db.Uuid
+  /// purchases | sales
+  kind       String   @db.VarChar(10)
+  periodYm   String   @map("period_ym") @db.Char(7)
+  fileId     String?  @map("file_id") @db.Uuid
+  /// imported | reconciled | accepted
+  status     String   @default("imported") @db.VarChar(12)
+  importedAt DateTime @default(now()) @map("imported_at") @db.Timestamptz(6)
+
+  lines SireProposalLine[]
+
+  @@unique([kind, periodYm])
+  @@map("sire_proposals")
+}
+
+model SireProposalLine {
+  id              String  @id @default(uuid(7)) @db.Uuid
+  proposalId      String  @map("proposal_id") @db.Uuid
+  docTypeCode     String  @map("doc_type_code") @db.VarChar(2)
+  series          String  @db.VarChar(20)
+  number          String  @db.VarChar(20)
+  partyDocNumber  String  @map("party_doc_number") @db.VarChar(20)
+  totalCents      BigInt  @map("total_cents")
+  data            Json
+  /// matched | missing_in_erp | missing_in_sunat | difference
+  matchStatus     String  @default("pending") @map("match_status") @db.VarChar(20)
+  matchedEntityId String? @map("matched_entity_id") @db.Uuid
+
+  proposal SireProposal @relation(fields: [proposalId], references: [id], onDelete: Cascade)
+
+  @@index([proposalId, matchStatus])
+  @@map("sire_proposal_lines")
+}

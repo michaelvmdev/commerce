@@ -1,0 +1,145 @@
+# 08 — Clientes y fidelización
+
+## 1. Cliente
+
+### 1.1 Datos
+| Dato | Notas |
+|------|-------|
+| Email | Único, normalizado (minúsculas). Verificado sí/no |
+| Teléfono | Formato E.164 (`+51 9XX XXX XXX`). Clave en Perú (WhatsApp, courier) |
+| Nombres y apellidos | |
+| Tipo y número de documento | DNI / CE / pasaporte / RUC (persona con negocio). Necesario para boleta y reclamos |
+| Fecha de nacimiento | **Opcional**, solo si se usa (promoción de cumpleaños) |
+| Libreta de direcciones | Varias, con predeterminada de envío y de facturación |
+| Datos de empresa | Para facturas recurrentes: RUC, razón social, dirección fiscal |
+| Estado | `active`, `blocked` (fraude), `anonymized` (eliminado) |
+| Origen | Registro, checkout invitado, importación, referido |
+
+**Minimización de datos** (Ley 29733): no pedir lo que no se usa (ej. género, si no hay un fin concreto).
+
+### 1.2 Invitados
+Un pedido como invitado guarda email y datos en el pedido, sin cuenta. Si luego se crea una cuenta con **ese email verificado**, se le vinculan los pedidos anteriores.
+
+### 1.3 B2B (más adelante)
+Clientes empresa con RUC, varios usuarios, lista de precios propia, crédito/plazo de pago. Dejar `customerType` (`person`/`company`) preparado.
+
+## 2. Protección de datos personales (Ley 29733 y reglamento DS 016-2024-JUS)
+
+### 2.1 Consentimientos
+Registrar cada consentimiento como un **hecho** (no un booleano que se sobreescribe):
+
+| Campo | Ejemplo |
+|-------|---------|
+| Finalidad | `terms`, `privacy`, `marketing_email`, `marketing_whatsapp`, `marketing_sms`, `profiling`, `third_party_sharing` |
+| Acción | `granted` / `revoked` |
+| Versión del texto | `privacy-v3` |
+| Fecha, canal, IP, user-agent | Prueba ante la autoridad |
+
+Estado actual = último evento por finalidad. El consentimiento de marketing es **separado, libre y no premarcado**.
+
+### 2.2 Derechos ARCO
+| Derecho | Implementación |
+|---------|----------------|
+| **Acceso** | Exportar los datos del cliente (JSON/PDF) |
+| **Rectificación** | Editar perfil; solicitudes al soporte |
+| **Cancelación** | "Eliminar cuenta" → **anonimizar** datos personales; conservar pedidos, comprobantes y reclamos con datos mínimos por obligaciones legales/tributarias |
+| **Oposición** | Revocar marketing en 1 clic, centro de preferencias |
+
+Registrar las solicitudes ARCO (`DataSubjectRequest`: tipo, fecha, plazo, estado, respuesta).
+
+### 2.3 Otras obligaciones a verificar con el abogado
+- Política de privacidad: finalidades, plazo de conservación, destinatarios, **transferencias internacionales** (los datos se alojan en Vercel/Neon/Resend fuera de Perú → informarlo).
+- Inscripción del banco de datos ante la Autoridad Nacional de Protección de Datos Personales, si corresponde.
+- Medidas de seguridad (cifrado en tránsito y reposo, control de accesos, logs).
+
+## 3. Segmentación
+
+### 3.1 Segmentos
+- **Estáticos**: lista manual (clientes de un evento).
+- **Dinámicos**: reglas sobre métricas (`totalSpent > 1000 AND lastOrderAt < hoy − 90 días`). Se recalculan periódicamente (job nocturno) y se guardan las membresías para consultas rápidas.
+
+Los segmentos alimentan: elegibilidad de promociones (doc 03), campañas (doc 09) y listas de precios (doc 01).
+
+### 3.2 Métricas por cliente (desnormalizadas)
+`ordersCount`, `totalSpent`, `averageOrderValue`, `firstOrderAt`, `lastOrderAt`, `returnsCount`, `returnRate`, `lifetimeMargin`, `npsLastScore`, `rfmSegment`. Se actualizan por eventos (pedido pagado, devolución) y un job de recálculo.
+
+### 3.3 RFM
+| Dimensión | Mide | Puntaje |
+|-----------|------|---------|
+| **R**ecencia | Días desde la última compra | 1–5 (quintiles; 5 = más reciente) |
+| **F**recuencia | Número de pedidos en el periodo | 1–5 |
+| **M**onetario | Gasto en el periodo | 1–5 |
+
+Segmentos típicos: **Campeones** (5-5-5), **Leales**, **Potenciales leales**, **Nuevos**, **Prometedores**, **Necesitan atención**, **En riesgo** (antes buenos, ya no compran), **No se pueden perder**, **Hibernando**, **Perdidos**. Cada segmento tiene una acción (VIP, win-back, bienvenida).
+
+### 3.4 CLV (valor de vida del cliente)
+Histórico: margen bruto acumulado del cliente. Predictivo (más adelante): `AOV × frecuencia anual × años esperados × margen`. Sirve para decidir cuánto invertir en recuperar o adquirir clientes.
+
+## 4. Programa de puntos (fidelización)
+
+### 4.1 Reglas
+| Aspecto | Ejemplo | Decisión a documentar |
+|---------|---------|----------------------|
+| Acumulación | 1 punto por cada S/ 1 **pagado** | ¿Sobre total con o sin envío? ¿Antes o después de descuentos? Recomendado: sobre lo pagado en productos, sin envío |
+| Estado del punto | `pending` hasta que vence el plazo de devolución → `available` | Evita ganar puntos y devolver |
+| Canje | 100 puntos = S/ 1 | Mínimo de canje, máximo % del pedido |
+| Expiración | 12 meses desde que se ganaron | Por **lotes** (FIFO): se consumen primero los que vencen antes |
+| Acciones extra | Registro, reseña, cumpleaños, referido | Puntos fijos por acción |
+| Niveles | Bronce / Plata / Oro por gasto anual | Beneficios: multiplicador, envío gratis, acceso anticipado |
+| Reversión | Devolución → se revierten los puntos ganados por esas unidades | Si ya los gastó: saldo negativo o descontar del reembolso (definir) |
+
+### 4.2 Libro mayor (ledger) — patrón obligatorio
+**Nunca** guardar solo un "saldo" que se actualiza. Cada movimiento es una fila inmutable:
+```
+PointsTransaction: customer, tipo (earn | redeem | expire | revert | adjust | bonus),
+                   puntos (+/−), lote de origen, pedido/devolución, fecha de vencimiento, motivo, creado por
+```
+Saldo = suma de transacciones (cacheado en la cuenta y verificable). Ajustes manuales con motivo y usuario.
+
+Los puntos son un **pasivo** para el negocio (deuda con el cliente): reportar puntos emitidos, canjeados, vencidos y vigentes. Tratamiento contable/tributario con el contador.
+
+## 5. Referidos
+
+- Cada cliente tiene un **código/enlace de referido**.
+- El referido recibe un beneficio en su **primera compra** (cupón, doc 03).
+- Quien refiere recibe la recompensa (puntos o saldo) **cuando la primera compra del referido se completa** y pasa el plazo de devolución.
+- Antifraude: no autorreferirse (mismo email normalizado, teléfono, dirección, tarjeta), tope de recompensas por mes.
+- Tabla `referrals` (referente, referido, código, estado `pending/qualified/rewarded/rejected`).
+
+## 6. Tarjetas de regalo (gift cards)
+
+| Aspecto | Regla |
+|---------|-------|
+| Emisión | Se **vende** como producto digital (o se emite como compensación/promoción) |
+| Código | Largo, aleatorio, no adivinable; opcional PIN. Mostrar solo los últimos 4 caracteres en la interfaz |
+| Saldo | Ledger de movimientos (`issue`, `redeem`, `refund`, `expire`, `adjust`) |
+| Uso | Como **medio de pago**, parcial, en varios pedidos |
+| Restricciones | No comprar gift cards con gift cards; no canjear por efectivo |
+| Vencimiento | Definir y comunicar; verificar normativa vigente |
+| Entrega | Email al destinatario con mensaje y fecha programada |
+
+**Tributario**: vender una gift card no es vender un bien; el comprobante suele emitirse cuando se **canjea** por productos. Definirlo con el contador antes de activarlas (doc 10).
+
+## 7. Saldo a favor (store credit)
+
+Dinero del cliente dentro de la tienda: por devoluciones (si lo elige), compensaciones o ajustes. Mismo patrón de **ledger**. Se usa como medio de pago. Recomendado: sin vencimiento o con vencimiento largo y comunicado.
+
+## 8. Patrón común: cuentas de valor
+
+Puntos, gift cards y saldo a favor comparten estructura:
+```
+ValueAccount (tipo: points | gift_card | store_credit, dueño, moneda/unidad, saldo cacheado, estado)
+  └─ ValueTransaction (inmutable: tipo, monto ±, referencia, lote, vence, creado por, creado en)
+```
+Uso concurrente seguro: bloquear la cuenta (`SELECT … FOR UPDATE`) o concurrencia optimista (`version`) al debitar.
+
+## 9. Implicancias para la base de datos (ecommerce_db)
+
+- `customers`, `customer_addresses`, `customer_companies`.
+- `consents` (eventos; referencian la versión del texto en `legal_document_versions` del módulo `content`, doc 17 §3.3), `data_subject_requests`. La anonimización emite `CustomerAnonymized` hacia el ERP (doc 17 §3.10).
+- `customer_metrics`, `segments`, `segment_rules`, `segment_memberships`.
+- `loyalty_programs`, `loyalty_tiers`, `loyalty_rules`, `loyalty_accounts`, `loyalty_transactions`.
+- `referral_codes`, `referrals`.
+- `gift_cards` (código **hasheado** + últimos 4), `gift_card_transactions`.
+- `store_credit_accounts`, `store_credit_transactions` (o tablas genéricas `value_accounts` / `value_transactions`).
+- `customer_notes`, `customer_tags`.

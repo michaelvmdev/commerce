@@ -1,0 +1,284 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// notifications — correos/WhatsApp transaccionales y de marketing: plantillas
+// versionadas, registro idempotente, preferencias, supresión, flujos y campañas.
+// Doc 09.
+// ─────────────────────────────────────────────────────────────────────────────
+
+enum NotificationChannel {
+  email
+  whatsapp
+  sms
+  push
+  in_app
+
+  @@map("notification_channel")
+}
+
+/// transactional: no requiere consentimiento de marketing. marketing: sí.
+enum NotificationCategory {
+  transactional
+  marketing
+
+  @@map("notification_category")
+}
+
+model NotificationTemplate {
+  id                  String               @id @default(uuid(7)) @db.Uuid
+  code                String               @unique @db.VarChar(80)
+  name                String               @db.VarChar(160)
+  channel             NotificationChannel
+  category            NotificationCategory
+  description         String?
+  activeVersionNumber Int?                 @map("active_version_number")
+  isActive            Boolean              @default(true) @map("is_active")
+  createdAt           DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime             @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  versions  NotificationTemplateVersion[]
+  logs      NotificationLog[]
+  flowSteps MarketingFlowStep[]
+
+  @@map("notification_templates")
+}
+
+model NotificationTemplateVersion {
+  id               String   @id @default(uuid(7)) @db.Uuid
+  templateId       String   @map("template_id") @db.Uuid
+  versionNumber    Int      @map("version_number")
+  locale           String   @default("es-PE") @db.VarChar(10)
+  subject          String?  @db.VarChar(250)
+  bodyHtml         String?  @map("body_html")
+  bodyText         String?  @map("body_text")
+  /// Variables esperadas (para validar antes de enviar).
+  variables        Json?
+  createdByStaffId String?  @map("created_by_staff_id") @db.Uuid
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  template  NotificationTemplate @relation(fields: [templateId], references: [id], onDelete: Cascade)
+  logs      NotificationLog[]
+  campaigns MarketingCampaign[]
+
+  @@unique([templateId, versionNumber, locale])
+  @@map("notification_template_versions")
+}
+
+enum NotificationStatus {
+  queued
+  suppressed
+  sent
+  delivered
+  opened
+  clicked
+  bounced
+  complained
+  failed
+
+  @@map("notification_status")
+}
+
+/// Registro de cada envío. `idempotencyKey` = evento + plantilla + destinatario.
+model NotificationLog {
+  id                String               @id @default(uuid(7)) @db.Uuid
+  idempotencyKey    String               @unique @map("idempotency_key") @db.VarChar(200)
+  templateId        String?              @map("template_id") @db.Uuid
+  templateVersionId String?              @map("template_version_id") @db.Uuid
+  channel           NotificationChannel
+  category          NotificationCategory
+  recipient         String               @db.VarChar(254)
+  customerId        String?              @map("customer_id") @db.Uuid
+  sourceEventType   String?              @map("source_event_type") @db.VarChar(120)
+  sourceEventId     String?              @map("source_event_id") @db.Uuid
+  campaignId        String?              @map("campaign_id") @db.Uuid
+  flowEnrollmentId  String?              @map("flow_enrollment_id") @db.Uuid
+  status            NotificationStatus   @default(queued)
+  suppressedReason  String?              @map("suppressed_reason") @db.VarChar(60)
+  provider          String?              @db.VarChar(30)
+  providerMessageId String?              @map("provider_message_id") @db.VarChar(120)
+  variables         Json?
+  error             String?
+  queuedAt          DateTime             @default(now()) @map("queued_at") @db.Timestamptz(6)
+  sentAt            DateTime?            @map("sent_at") @db.Timestamptz(6)
+  deliveredAt       DateTime?            @map("delivered_at") @db.Timestamptz(6)
+  openedAt          DateTime?            @map("opened_at") @db.Timestamptz(6)
+  clickedAt         DateTime?            @map("clicked_at") @db.Timestamptz(6)
+  bouncedAt         DateTime?            @map("bounced_at") @db.Timestamptz(6)
+
+  template        NotificationTemplate?        @relation(fields: [templateId], references: [id])
+  templateVersion NotificationTemplateVersion? @relation(fields: [templateVersionId], references: [id])
+  campaign        MarketingCampaign?           @relation(fields: [campaignId], references: [id])
+  flowEnrollment  MarketingFlowEnrollment?     @relation(fields: [flowEnrollmentId], references: [id])
+
+  @@index([customerId, queuedAt])
+  @@index([status, queuedAt])
+  @@index([providerMessageId])
+  @@map("notification_log")
+}
+
+/// Centro de preferencias (por canal y tema). Cada cambio también genera un Consent.
+model NotificationPreference {
+  customerId String              @map("customer_id") @db.Uuid
+  channel    NotificationChannel
+  topic      String              @db.VarChar(40)
+  enabled    Boolean
+  updatedAt  DateTime            @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@id([customerId, channel, topic])
+  @@map("notification_preferences")
+}
+
+/// Direcciones que no deben recibir marketing (rebote duro, queja, baja).
+model SuppressionEntry {
+  id        String              @id @default(uuid(7)) @db.Uuid
+  channel   NotificationChannel
+  address   String              @db.VarChar(254)
+  reason    String              @db.VarChar(30)
+  createdAt DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@unique([channel, address])
+  @@map("suppression_list")
+}
+
+model MarketingFlow {
+  id             String   @id @default(uuid(7)) @db.Uuid
+  code           String   @unique @db.VarChar(60)
+  name           String   @db.VarChar(160)
+  /// Evento disparador: "cart.abandoned", "customer.subscribed"…
+  trigger        String   @db.VarChar(80)
+  priority       Int      @default(0)
+  exitConditions Json?    @map("exit_conditions")
+  isActive       Boolean  @default(false) @map("is_active")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  steps       MarketingFlowStep[]
+  enrollments MarketingFlowEnrollment[]
+
+  @@map("marketing_flows")
+}
+
+model MarketingFlowStep {
+  id                String  @id @default(uuid(7)) @db.Uuid
+  flowId            String  @map("flow_id") @db.Uuid
+  position          Int     @db.SmallInt
+  delayMinutes      Int     @map("delay_minutes")
+  conditions        Json?
+  templateId        String  @map("template_id") @db.Uuid
+  /// Promoción para generar un cupón único en este paso (ej. último recordatorio).
+  couponPromotionId String? @map("coupon_promotion_id") @db.Uuid
+
+  flow     MarketingFlow        @relation(fields: [flowId], references: [id], onDelete: Cascade)
+  template NotificationTemplate @relation(fields: [templateId], references: [id])
+
+  @@unique([flowId, position])
+  @@map("marketing_flow_steps")
+}
+
+enum FlowEnrollmentStatus {
+  active
+  completed
+  exited
+
+  @@map("flow_enrollment_status")
+}
+
+model MarketingFlowEnrollment {
+  id          String               @id @default(uuid(7)) @db.Uuid
+  flowId      String               @map("flow_id") @db.Uuid
+  customerId  String?              @map("customer_id") @db.Uuid
+  email       String               @db.VarChar(254)
+  contextType String?              @map("context_type") @db.VarChar(40)
+  contextId   String?              @map("context_id") @db.Uuid
+  currentStep Int                  @default(0) @map("current_step") @db.SmallInt
+  nextRunAt   DateTime?            @map("next_run_at") @db.Timestamptz(6)
+  status      FlowEnrollmentStatus @default(active)
+  exitReason  String?              @map("exit_reason") @db.VarChar(60)
+  enrolledAt  DateTime             @default(now()) @map("enrolled_at") @db.Timestamptz(6)
+  completedAt DateTime?            @map("completed_at") @db.Timestamptz(6)
+
+  flow MarketingFlow     @relation(fields: [flowId], references: [id])
+  logs NotificationLog[]
+
+  @@index([nextRunAt], where: raw("status = 'active'"), map: "flow_enrollments_due_idx")
+  @@index([flowId, email])
+  @@map("marketing_flow_enrollments")
+}
+
+enum CampaignStatus {
+  draft
+  scheduled
+  sending
+  sent
+  cancelled
+
+  @@map("campaign_status")
+}
+
+/// Envío masivo a un segmento (solo clientes con consentimiento).
+model MarketingCampaign {
+  id                String              @id @default(uuid(7)) @db.Uuid
+  code              String              @unique @db.VarChar(60)
+  name              String              @db.VarChar(160)
+  channel           NotificationChannel
+  templateVersionId String?             @map("template_version_id") @db.Uuid
+  segmentId         String?             @map("segment_id") @db.Uuid
+  status            CampaignStatus      @default(draft)
+  scheduledAt       DateTime?           @map("scheduled_at") @db.Timestamptz(6)
+  sentAt            DateTime?           @map("sent_at") @db.Timestamptz(6)
+  recipientsCount   Int                 @default(0) @map("recipients_count")
+  createdByStaffId  String?             @map("created_by_staff_id") @db.Uuid
+  createdAt         DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime            @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  templateVersion NotificationTemplateVersion? @relation(fields: [templateVersionId], references: [id])
+  segment         Segment?                     @relation(fields: [segmentId], references: [id])
+  logs            NotificationLog[]
+
+  @@map("marketing_campaigns")
+}
+
+model BackInStockSubscription {
+  id         String    @id @default(uuid(7)) @db.Uuid
+  variantId  String    @map("variant_id") @db.Uuid
+  customerId String?   @map("customer_id") @db.Uuid
+  email      String    @db.VarChar(254)
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  notifiedAt DateTime? @map("notified_at") @db.Timestamptz(6)
+
+  variant Variant @relation(fields: [variantId], references: [id], onDelete: Cascade)
+
+  @@unique([variantId, email])
+  @@map("back_in_stock_subscriptions")
+}
+
+model PriceDropSubscription {
+  id             String    @id @default(uuid(7)) @db.Uuid
+  variantId      String    @map("variant_id") @db.Uuid
+  customerId     String?   @map("customer_id") @db.Uuid
+  email          String    @db.VarChar(254)
+  thresholdCents BigInt?   @map("threshold_cents")
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  notifiedAt     DateTime? @map("notified_at") @db.Timestamptz(6)
+
+  variant Variant @relation(fields: [variantId], references: [id], onDelete: Cascade)
+
+  @@unique([variantId, email])
+  @@map("price_drop_subscriptions")
+}
+
+/// Centro de notificaciones del cliente en "Mi cuenta".
+model InboxNotification {
+  id         String    @id @default(uuid(7)) @db.Uuid
+  customerId String    @map("customer_id") @db.Uuid
+  title      String    @db.VarChar(160)
+  body       String
+  linkUrl    String?   @map("link_url")
+  readAt     DateTime? @map("read_at") @db.Timestamptz(6)
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@index([customerId, readAt])
+  @@map("inbox_notifications")
+}

@@ -1,0 +1,268 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// products — maestro de productos: SKU, impuestos, unidades, listas de precios.
+// El ERP es la FUENTE DE VERDAD (publica ProductCreated/Updated, PriceChanged).
+// Docs 01 y 13.
+// ─────────────────────────────────────────────────────────────────────────────
+
+enum ProductKind {
+  simple
+  variant
+  bundle
+  digital
+  service
+  gift_card
+  gift_only
+
+  @@map("product_kind")
+}
+
+enum ItemStatus {
+  active
+  inactive
+  archived
+
+  @@map("item_status")
+}
+
+enum TaxCategory {
+  gravado
+  exonerado
+  inafecto
+
+  @@map("tax_category")
+}
+
+enum TrackingType {
+  none
+  lot
+  serial
+
+  @@map("tracking_type")
+}
+
+/// Unidades con código del catálogo SUNAT (NIU = unidad, KGM = kilogramo…).
+model UnitOfMeasure {
+  code     String  @id @db.VarChar(5)
+  name     String  @db.VarChar(80)
+  symbol   String? @db.VarChar(10)
+  isActive Boolean @default(true) @map("is_active")
+
+  variants        Variant[]
+  conversionsFrom UomConversion[]
+  invoiceLines    InvoiceLine[]
+
+  @@map("units_of_measure")
+}
+
+/// Categoría interna (análisis, cuentas contables). No es la navegación de la tienda.
+model ProductCategory {
+  id       String  @id @default(uuid(7)) @db.Uuid
+  parentId String? @map("parent_id") @db.Uuid
+  code     String  @unique @db.VarChar(40)
+  name     String  @db.VarChar(120)
+  isActive Boolean @default(true) @map("is_active")
+
+  parent   ProductCategory?  @relation("ProductCategoryTree", fields: [parentId], references: [id])
+  children ProductCategory[] @relation("ProductCategoryTree")
+  products Product[]
+
+  @@map("product_categories")
+}
+
+model Brand {
+  id       String  @id @default(uuid(7)) @db.Uuid
+  name     String  @unique @db.VarChar(120)
+  isActive Boolean @default(true) @map("is_active")
+
+  products Product[]
+
+  @@map("brands")
+}
+
+model Product {
+  id               String      @id @default(uuid(7)) @db.Uuid
+  code             String?     @unique @db.VarChar(40)
+  name             String      @db.VarChar(200)
+  kind             ProductKind @default(simple)
+  categoryId       String?     @map("category_id") @db.Uuid
+  brandId          String?     @map("brand_id") @db.Uuid
+  description      String?
+  warrantyMonths   Int?        @map("warranty_months") @db.SmallInt
+  warrantyProvider String?     @map("warranty_provider") @db.VarChar(20)
+  status           ItemStatus  @default(active)
+  createdAt        DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime    @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  version          Int         @default(0)
+
+  category ProductCategory? @relation(fields: [categoryId], references: [id])
+  brand    Brand?           @relation(fields: [brandId], references: [id])
+  variants Variant[]
+
+  @@index([categoryId])
+  @@map("products")
+}
+
+/// SKU. Mismo id se usa en el e-commerce (proyección).
+model Variant {
+  id                     String       @id @default(uuid(7)) @db.Uuid
+  productId              String       @map("product_id") @db.Uuid
+  sku                    String       @unique @db.VarChar(60)
+  barcode                String?      @db.VarChar(32)
+  name                   String       @db.VarChar(200)
+  /// { "Color": "Rojo", "Talla": "M" }
+  optionValues           Json         @default("{}") @map("option_values")
+  baseUomCode            String       @default("NIU") @map("base_uom_code") @db.VarChar(5)
+  taxCategory            TaxCategory  @default(gravado) @map("tax_category")
+  /// Código de afectación del IGV (catálogo SUNAT), p. ej. "10" gravado onerosa.
+  igvAffectationCode     String       @default("10") @map("igv_affectation_code") @db.VarChar(2)
+  isSellable             Boolean      @default(true) @map("is_sellable")
+  isPurchasable          Boolean      @default(true) @map("is_purchasable")
+  /// false para servicios y kits virtuales (no tienen stock propio).
+  isStockable            Boolean      @default(true) @map("is_stockable")
+  trackingType           TrackingType @default(none) @map("tracking_type")
+  hasExpiry              Boolean      @default(false) @map("has_expiry")
+  shelfLifeDays          Int?         @map("shelf_life_days")
+  minShelfLifeDaysOnShip Int?         @map("min_shelf_life_days_on_ship")
+  weightGrams            Int?         @map("weight_grams")
+  lengthMm               Int?         @map("length_mm")
+  widthMm                Int?         @map("width_mm")
+  heightMm               Int?         @map("height_mm")
+  /// Tipo de existencia SUNAT (01 mercadería…) para el kardex.
+  sunatExistenceType     String       @default("01") @map("sunat_existence_type") @db.VarChar(2)
+  /// Código de producto SUNAT (UNSPSC), opcional en comprobantes.
+  sunatProductCode       String?      @map("sunat_product_code") @db.VarChar(20)
+  status                 ItemStatus   @default(active)
+  createdAt              DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt              DateTime     @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  version                Int          @default(0)
+
+  product              Product                 @relation(fields: [productId], references: [id])
+  baseUom              UnitOfMeasure           @relation(fields: [baseUomCode], references: [code])
+  uomConversions       UomConversion[]
+  kitComponents        KitComponent[]          @relation("KitParent")
+  usedInKits           KitComponent[]          @relation("KitComponent")
+  priceEntries         PriceListEntry[]
+  priceHistory         PriceHistory[]
+  lots                 Lot[]
+  serialNumbers        SerialNumber[]
+  stockBalances        StockBalance[]
+  warehouseStocks      WarehouseStock[]
+  stockSummary         StockSummary?
+  valuation            StockValuation?
+  documentLines        InventoryDocumentLine[]
+  movements            StockMovement[]
+  reservations         StockReservation[]
+  transferLines        TransferOrderLine[]
+  countLines           StockCountLine[]
+  stockPolicies        StockPolicy[]
+  supplierProducts     SupplierProduct[]
+  purchaseOrderLines   PurchaseOrderLine[]
+  receiptLines         GoodsReceiptLine[]
+  supplierReturnLines  SupplierReturnLine[]
+  supplierInvoiceLines SupplierInvoiceLine[]
+  quoteLines           QuoteLine[]
+  salesOrderLines      SalesOrderLine[]
+  shipmentItems        ShipmentItem[]
+  returnReceiptItems   ReturnReceiptItem[]
+  invoiceLines         InvoiceLine[]
+
+  @@index([productId])
+  @@index([barcode])
+  @@map("variants")
+}
+
+/// Unidad de compra/venta → unidad base (caja × 12 = 12 NIU). El stock siempre en base.
+model UomConversion {
+  id        String  @id @default(uuid(7)) @db.Uuid
+  variantId String  @map("variant_id") @db.Uuid
+  fromUom   String  @map("from_uom") @db.VarChar(5)
+  factor    Decimal @db.Decimal(18, 6)
+
+  variant Variant       @relation(fields: [variantId], references: [id], onDelete: Cascade)
+  uom     UnitOfMeasure @relation(fields: [fromUom], references: [code])
+
+  @@unique([variantId, fromUom])
+  @@map("uom_conversions")
+}
+
+/// Componentes de un kit (virtual en el MVP: stock derivado de los componentes).
+model KitComponent {
+  kitVariantId       String  @map("kit_variant_id") @db.Uuid
+  componentVariantId String  @map("component_variant_id") @db.Uuid
+  quantity           Decimal @db.Decimal(18, 4)
+
+  kit       Variant @relation("KitParent", fields: [kitVariantId], references: [id], onDelete: Cascade)
+  component Variant @relation("KitComponent", fields: [componentVariantId], references: [id])
+
+  @@id([kitVariantId, componentVariantId])
+  @@map("kit_components")
+}
+
+/// Lista de precios por canal / segmento / cliente B2B / vigencia.
+model PriceList {
+  id               String    @id @default(uuid(7)) @db.Uuid
+  code             String    @unique @db.VarChar(40)
+  name             String    @db.VarChar(120)
+  currency         String    @default("PEN") @db.Char(3)
+  channel          String?   @db.VarChar(20)
+  segmentCode      String?   @map("segment_code") @db.VarChar(60)
+  pricesIncludeTax Boolean   @default(true) @map("prices_include_tax")
+  priority         Int       @default(0)
+  isDefault        Boolean   @default(false) @map("is_default")
+  isActive         Boolean   @default(true) @map("is_active")
+  validFrom        DateTime? @map("valid_from") @db.Timestamptz(6)
+  validTo          DateTime? @map("valid_to") @db.Timestamptz(6)
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  entries   PriceListEntry[]
+  history   PriceHistory[]
+  customers Customer[]
+  quotes    Quote[]
+
+  @@unique([isDefault], where: raw("is_default = true"), map: "price_lists_single_default_key")
+  @@map("price_lists")
+}
+
+/// Precio por SKU (con escalas por cantidad mínima y vigencia).
+model PriceListEntry {
+  id                  String    @id @default(uuid(7)) @db.Uuid
+  priceListId         String    @map("price_list_id") @db.Uuid
+  variantId           String    @map("variant_id") @db.Uuid
+  minQuantity         Decimal   @default(1) @map("min_quantity") @db.Decimal(18, 4)
+  priceCents          BigInt    @map("price_cents")
+  compareAtPriceCents BigInt?   @map("compare_at_price_cents")
+  /// Piso que ninguna promoción puede perforar.
+  minimumPriceCents   BigInt?   @map("minimum_price_cents")
+  validFrom           DateTime? @map("valid_from") @db.Timestamptz(6)
+  validTo             DateTime? @map("valid_to") @db.Timestamptz(6)
+  createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  priceList PriceList @relation(fields: [priceListId], references: [id], onDelete: Cascade)
+  variant   Variant   @relation(fields: [variantId], references: [id])
+
+  @@index([priceListId, variantId])
+  @@index([variantId])
+  @@map("price_list_entries")
+}
+
+/// Historial de precios: prueba ante Indecopi de que el precio tachado fue real.
+model PriceHistory {
+  id                  String    @id @default(uuid(7)) @db.Uuid
+  variantId           String    @map("variant_id") @db.Uuid
+  priceListId         String    @map("price_list_id") @db.Uuid
+  priceCents          BigInt    @map("price_cents")
+  compareAtPriceCents BigInt?   @map("compare_at_price_cents")
+  validFrom           DateTime  @map("valid_from") @db.Timestamptz(6)
+  validTo             DateTime? @map("valid_to") @db.Timestamptz(6)
+  reason              String?   @db.VarChar(250)
+  changedByUserId     String?   @map("changed_by_user_id") @db.Uuid
+  createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  variant   Variant   @relation(fields: [variantId], references: [id])
+  priceList PriceList @relation(fields: [priceListId], references: [id])
+
+  @@index([variantId, validFrom])
+  @@map("price_history")
+}

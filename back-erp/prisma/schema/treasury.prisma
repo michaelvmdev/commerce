@@ -1,0 +1,263 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// treasury — cuentas bancarias propias, lotes de pago con control dual, pagos a
+// proveedores y su asignación a cuotas, extractos y conciliación bancaria,
+// liquidaciones de Culqi, cierre diario de ventas. Docs 14 y 15.
+// ─────────────────────────────────────────────────────────────────────────────
+
+enum CompanyBankAccountKind {
+  current
+  savings
+  detraction
+
+  @@map("company_bank_account_kind")
+}
+
+model CompanyBankAccount {
+  id                String                 @id @default(uuid(7)) @db.Uuid
+  bankName          String                 @map("bank_name") @db.VarChar(80)
+  kind              CompanyBankAccountKind @default(current)
+  currency          String                 @db.Char(3)
+  accountNumber     String                 @unique @map("account_number") @db.VarChar(30)
+  cci               String?                @db.VarChar(20)
+  /// Cuenta contable (PCGE 10xx) asociada.
+  accountingAccount String?                @map("accounting_account") @db.VarChar(20)
+  isActive          Boolean                @default(true) @map("is_active")
+  createdAt         DateTime               @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  payments   SupplierPayment[]
+  receipts   CustomerReceipt[]
+  statements BankStatement[]
+
+  @@map("company_bank_accounts")
+}
+
+enum PaymentBatchStatus {
+  draft
+  pending_approval
+  approved
+  executing
+  completed
+  cancelled
+
+  @@map("payment_batch_status")
+}
+
+model PaymentBatch {
+  id                String             @id @default(uuid(7)) @db.Uuid
+  number            String             @unique @db.VarChar(30)
+  status            PaymentBatchStatus @default(draft)
+  scheduledDate     DateTime           @map("scheduled_date") @db.Date
+  currency          String             @default("PEN") @db.Char(3)
+  totalCents        BigInt             @default(0) @map("total_cents")
+  approvalRequestId String?            @map("approval_request_id") @db.Uuid
+  preparedByUserId  String             @map("prepared_by_user_id") @db.Uuid
+  approvedAt        DateTime?          @map("approved_at") @db.Timestamptz(6)
+  executedAt        DateTime?          @map("executed_at") @db.Timestamptz(6)
+  notes             String?
+  createdAt         DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  payments SupplierPayment[]
+
+  @@map("payment_batches")
+}
+
+enum OutgoingPaymentStatus {
+  draft
+  approved
+  sent
+  confirmed
+  failed
+  voided
+
+  @@map("outgoing_payment_status")
+}
+
+enum PaymentMedium {
+  transfer
+  deposit
+  check
+  cash
+  detraction_deposit
+  card
+  other
+
+  @@map("payment_medium")
+}
+
+model SupplierPayment {
+  id                    String                @id @default(uuid(7)) @db.Uuid
+  number                String                @unique @db.VarChar(30)
+  batchId               String?               @map("batch_id") @db.Uuid
+  supplierId            String                @map("supplier_id") @db.Uuid
+  companyBankAccountId  String                @map("company_bank_account_id") @db.Uuid
+  supplierBankAccountId String?               @map("supplier_bank_account_id") @db.Uuid
+  medium                PaymentMedium         @default(transfer)
+  /// Número de operación bancaria (bancarización).
+  operationNumber       String?               @map("operation_number") @db.VarChar(40)
+  paymentDate           DateTime              @map("payment_date") @db.Date
+  currency              String                @default("PEN") @db.Char(3)
+  amountCents           BigInt                @map("amount_cents")
+  exchangeRate          Decimal?              @map("exchange_rate") @db.Decimal(12, 6)
+  bankFeeCents          BigInt                @default(0) @map("bank_fee_cents")
+  status                OutgoingPaymentStatus @default(draft)
+  notes                 String?
+  createdByUserId       String                @map("created_by_user_id") @db.Uuid
+  createdAt             DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt             DateTime              @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  batch               PaymentBatch?        @relation(fields: [batchId], references: [id])
+  supplier            Supplier             @relation(fields: [supplierId], references: [id])
+  companyBankAccount  CompanyBankAccount   @relation(fields: [companyBankAccountId], references: [id])
+  supplierBankAccount SupplierBankAccount? @relation(fields: [supplierBankAccountId], references: [id])
+  allocations         PaymentAllocation[]
+  advances            SupplierAdvance[]
+  detractions         Detraction[]
+
+  @@index([supplierId, paymentDate])
+  @@map("supplier_payments")
+}
+
+/// Un pago cubre varias cuotas y una cuota puede pagarse en varios pagos.
+model PaymentAllocation {
+  id                   String @id @default(uuid(7)) @db.Uuid
+  paymentId            String @map("payment_id") @db.Uuid
+  payableInstallmentId String @map("payable_installment_id") @db.Uuid
+  amountCents          BigInt @map("amount_cents")
+  fxDifferenceCents    BigInt @default(0) @map("fx_difference_cents")
+
+  payment     SupplierPayment    @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  installment PayableInstallment @relation(fields: [payableInstallmentId], references: [id])
+
+  @@index([payableInstallmentId])
+  @@map("payment_allocations")
+}
+
+model BankStatement {
+  id                   String   @id @default(uuid(7)) @db.Uuid
+  companyBankAccountId String   @map("company_bank_account_id") @db.Uuid
+  periodFrom           DateTime @map("period_from") @db.Date
+  periodTo             DateTime @map("period_to") @db.Date
+  openingBalanceCents  BigInt   @map("opening_balance_cents")
+  closingBalanceCents  BigInt   @map("closing_balance_cents")
+  fileId               String?  @map("file_id") @db.Uuid
+  importedByUserId     String   @map("imported_by_user_id") @db.Uuid
+  importedAt           DateTime @default(now()) @map("imported_at") @db.Timestamptz(6)
+
+  companyBankAccount CompanyBankAccount  @relation(fields: [companyBankAccountId], references: [id])
+  lines              BankStatementLine[]
+
+  @@map("bank_statements")
+}
+
+enum StatementLineStatus {
+  unreconciled
+  reconciled
+  ignored
+
+  @@map("statement_line_status")
+}
+
+model BankStatementLine {
+  id           String              @id @default(uuid(7)) @db.Uuid
+  statementId  String              @map("statement_id") @db.Uuid
+  lineDate     DateTime            @map("line_date") @db.Date
+  description  String              @db.VarChar(250)
+  reference    String?             @db.VarChar(80)
+  /// Con signo: + ingreso, − egreso.
+  amountCents  BigInt              @map("amount_cents")
+  balanceCents BigInt?             @map("balance_cents")
+  externalId   String?             @map("external_id") @db.VarChar(80)
+  status       StatementLineStatus @default(unreconciled)
+
+  statement       BankStatement        @relation(fields: [statementId], references: [id], onDelete: Cascade)
+  reconciliations BankReconciliation[]
+  settlements     PspSettlement[]
+  receipts        CustomerReceipt[]
+
+  @@index([statementId, lineDate])
+  @@index([status])
+  @@map("bank_statement_lines")
+}
+
+/// Conciliación: línea del extracto ↔ pago / cobro / liquidación / comisión / ITF.
+model BankReconciliation {
+  id                 String   @id @default(uuid(7)) @db.Uuid
+  statementLineId    String   @map("statement_line_id") @db.Uuid
+  /// supplier_payment | customer_receipt | psp_settlement | bank_fee | itf | internal_transfer | other
+  matchType          String   @map("match_type") @db.VarChar(30)
+  matchedEntityId    String?  @map("matched_entity_id") @db.Uuid
+  amountCents        BigInt   @map("amount_cents")
+  reconciledByUserId String?  @map("reconciled_by_user_id") @db.Uuid
+  reconciledAt       DateTime @default(now()) @map("reconciled_at") @db.Timestamptz(6)
+
+  statementLine BankStatementLine @relation(fields: [statementLineId], references: [id], onDelete: Cascade)
+
+  @@index([matchType, matchedEntityId])
+  @@map("bank_reconciliations")
+}
+
+enum SettlementStatus {
+  imported
+  matched
+  deposited
+  exception
+
+  @@map("settlement_status")
+}
+
+/// Liquidación de la pasarela (Culqi): cargos − comisiones − reembolsos − contracargos.
+model PspSettlement {
+  id                  String           @id @default(uuid(7)) @db.Uuid
+  provider            String           @db.VarChar(30)
+  externalId          String           @map("external_id") @db.VarChar(80)
+  settlementDate      DateTime         @map("settlement_date") @db.Date
+  currency            String           @default("PEN") @db.Char(3)
+  grossCents          BigInt           @map("gross_cents")
+  feesCents           BigInt           @default(0) @map("fees_cents")
+  feesTaxCents        BigInt           @default(0) @map("fees_tax_cents")
+  refundsCents        BigInt           @default(0) @map("refunds_cents")
+  chargebacksCents    BigInt           @default(0) @map("chargebacks_cents")
+  netCents            BigInt           @map("net_cents")
+  status              SettlementStatus @default(imported)
+  bankStatementLineId String?          @map("bank_statement_line_id") @db.Uuid
+  fileId              String?          @map("file_id") @db.Uuid
+  createdAt           DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  bankStatementLine BankStatementLine?  @relation(fields: [bankStatementLineId], references: [id])
+  items             PspSettlementItem[]
+
+  @@unique([provider, externalId])
+  @@map("psp_settlements")
+}
+
+model PspSettlementItem {
+  id               String  @id @default(uuid(7)) @db.Uuid
+  settlementId     String  @map("settlement_id") @db.Uuid
+  /// charge | refund | fee | chargeback | adjustment
+  kind             String  @db.VarChar(20)
+  externalChargeId String? @map("external_charge_id") @db.VarChar(80)
+  receivableId     String? @map("receivable_id") @db.Uuid
+  amountCents      BigInt  @map("amount_cents")
+  feeCents         BigInt  @default(0) @map("fee_cents")
+  matched          Boolean @default(false)
+
+  settlement PspSettlement @relation(fields: [settlementId], references: [id], onDelete: Cascade)
+  receivable Receivable?   @relation(fields: [receivableId], references: [id])
+
+  @@index([externalChargeId])
+  @@map("psp_settlement_items")
+}
+
+/// Cierre diario de ventas: debe terminar con cero excepciones (doc 15 §10).
+model DailySalesClosing {
+  date           DateTime  @id @db.Date
+  /// open | ok | exceptions | closed
+  status         String    @default("open") @db.VarChar(12)
+  summary        Json      @default("{}")
+  exceptions     Json      @default("[]")
+  closedByUserId String?   @map("closed_by_user_id") @db.Uuid
+  closedAt       DateTime? @map("closed_at") @db.Timestamptz(6)
+  updatedAt      DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("daily_sales_closings")
+}

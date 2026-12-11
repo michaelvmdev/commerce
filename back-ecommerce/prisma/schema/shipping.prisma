@@ -1,0 +1,128 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// shipping — COTIZACIÓN de envío en el checkout (zonas por Ubigeo, métodos,
+// tarifas, puntos de recojo). El envío físico vive en el ERP. Doc 05 §6.
+// ─────────────────────────────────────────────────────────────────────────────
+
+model ShippingZone {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  code        String   @unique @db.VarChar(40)
+  name        String   @db.VarChar(120)
+  description String?
+  priority    Int      @default(0)
+  isActive    Boolean  @default(true) @map("is_active")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  ubigeos ShippingZoneUbigeo[]
+  rates   ShippingRate[]
+
+  @@map("shipping_zones")
+}
+
+/// Prefijo de Ubigeo: "15" (departamento), "1501" (provincia) o "150101" (distrito).
+model ShippingZoneUbigeo {
+  zoneId       String @map("zone_id") @db.Uuid
+  ubigeoPrefix String @map("ubigeo_prefix") @db.VarChar(6)
+
+  zone ShippingZone @relation(fields: [zoneId], references: [id], onDelete: Cascade)
+
+  @@id([zoneId, ubigeoPrefix])
+  @@index([ubigeoPrefix])
+  @@map("shipping_zone_ubigeos")
+}
+
+enum ShippingMethodKind {
+  home_delivery
+  express
+  same_day
+  agency_pickup
+  store_pickup
+  scheduled
+
+  @@map("shipping_method_kind")
+}
+
+model ShippingMethod {
+  id              String             @id @default(uuid(7)) @db.Uuid
+  code            String             @unique @db.VarChar(40)
+  name            String             @db.VarChar(120)
+  kind            ShippingMethodKind
+  description     String?
+  /// Hora de corte "HH:mm" (America/Lima) para despacho el mismo día.
+  cutoffTime      String?            @map("cutoff_time") @db.VarChar(5)
+  preparationDays Int                @default(1) @map("preparation_days") @db.SmallInt
+  carrierCode     String?            @map("carrier_code") @db.VarChar(40)
+  requiresAddress Boolean            @default(true) @map("requires_address")
+  sortOrder       Int                @default(0) @map("sort_order")
+  isActive        Boolean            @default(true) @map("is_active")
+  createdAt       DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime           @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  rates         ShippingRate[]
+  shippingLines OrderShippingLine[]
+
+  @@map("shipping_methods")
+}
+
+enum ShippingRateType {
+  flat
+  weight_based
+  order_value
+
+  @@map("shipping_rate_type")
+}
+
+model ShippingRate {
+  id                String           @id @default(uuid(7)) @db.Uuid
+  zoneId            String           @map("zone_id") @db.Uuid
+  methodId          String           @map("method_id") @db.Uuid
+  type              ShippingRateType @default(flat)
+  minWeightGrams    Int?             @map("min_weight_grams")
+  maxWeightGrams    Int?             @map("max_weight_grams")
+  minOrderCents     BigInt?          @map("min_order_cents")
+  maxOrderCents     BigInt?          @map("max_order_cents")
+  priceCents        BigInt           @map("price_cents")
+  extraPerKgCents   BigInt?          @map("extra_per_kg_cents")
+  /// Factor del peso volumétrico (L×A×H cm / divisor = kg).
+  volumetricDivisor Int              @default(5000) @map("volumetric_divisor")
+  transitDaysMin    Int              @map("transit_days_min") @db.SmallInt
+  transitDaysMax    Int              @map("transit_days_max") @db.SmallInt
+  validFrom         DateTime?        @map("valid_from") @db.Timestamptz(6)
+  validTo           DateTime?        @map("valid_to") @db.Timestamptz(6)
+  isActive          Boolean          @default(true) @map("is_active")
+
+  zone   ShippingZone   @relation(fields: [zoneId], references: [id], onDelete: Cascade)
+  method ShippingMethod @relation(fields: [methodId], references: [id], onDelete: Cascade)
+
+  @@index([zoneId, methodId])
+  @@map("shipping_rates")
+}
+
+enum PickupPointKind {
+  store
+  agency
+  locker
+
+  @@map("pickup_point_kind")
+}
+
+model PickupPoint {
+  id             String          @id @default(uuid(7)) @db.Uuid
+  code           String          @unique @db.VarChar(40)
+  name           String          @db.VarChar(160)
+  kind           PickupPointKind
+  ubigeoCode     String          @map("ubigeo_code") @db.Char(6)
+  address        String          @db.VarChar(250)
+  reference      String?         @db.VarChar(250)
+  openingHours   Json?           @map("opening_hours")
+  carrierCode    String?         @map("carrier_code") @db.VarChar(40)
+  /// Almacén del ERP asociado (recojo en tienda).
+  erpWarehouseId String?         @map("erp_warehouse_id") @db.Uuid
+  isActive       Boolean         @default(true) @map("is_active")
+
+  ubigeo        Ubigeo              @relation(fields: [ubigeoCode], references: [code])
+  shippingLines OrderShippingLine[]
+
+  @@index([ubigeoCode])
+  @@map("pickup_points")
+}
