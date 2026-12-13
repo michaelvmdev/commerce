@@ -6,9 +6,42 @@
     "node": ">=24"
   },
   "scripts": {
-    "db:up": "docker compose up -d postgres",
+    "build": "turbo run build",
+    "lint": "turbo run lint",
+    "typecheck": "turbo run typecheck",
+    "test": "turbo run test",
+    "test:cov": "turbo run test:cov",
+    "test:e2e": "turbo run test:e2e",
+    "depcruise": "depcruise packages/kernel/src packages/peru/src packages/contracts/src packages/files/src back-ecommerce/src back-erp/src",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "check": "pnpm format:check && turbo run lint typecheck test:cov build && pnpm depcruise",
+    "db:up": "docker compose up -d --wait postgres",
     "db:validate": "pnpm -r --filter \"./back-*\" db:validate",
     "db:generate": "pnpm -r --filter \"./back-*\" db:generate",
-    "db:verify": "pnpm -r --filter \"./back-*\" db:verify"
+    "db:verify": "pnpm -r --filter \"./back-*\" db:verify",
+    "prepare": "husky"
+  },
+  "devDependencies": {
+    "@commerce/eslint-config": "workspace:*",
+    "@commerce/tsconfig": "workspace:*",
+    "@commitlint/cli": "21.3.0",
+    "@commitlint/config-conventional": "21.3.0",
+    "@eslint/js": "10.0.1",
+    "@swc/core": "1.16.30",
+    "@swc/jest": "0.2.39",
+    "@types/jest": "30.0.0",
+    "@types/node": "^24.19.4",
+    "dependency-cruiser": "18.9.1",
+    "eslint": "10.16.0",
+    "eslint-config-prettier": "10.2.0",
+    "globals": "17.15.0",
+    "husky": "9.1.7",
+    "jest": "30.5.2",
+    "lint-staged": "17.7.0",
+    "prettier": "3.10.2",
+    "turbo": "2.11.14",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.75.0"
   }
 }

@@ -1,0 +1,162 @@
+import {
+  createIntegrationEvent,
+  parseIntegrationEvent,
+  priceChangedV1,
+  productCreatedV1,
+  reserveStockRequestSchema,
+  reserveStockResponseSchema,
+  settingsChangedV1,
+  stockUpdatedV1,
+} from './index';
+
+const EVENT_ID = '0193a1b2-c3d4-7e5f-8a6b-1c2d3e4f5a6b';
+const VARIANT_ID = '0193a1b2-c3d4-7e5f-8a6b-000000000011';
+const PRODUCT_ID = '0193a1b2-c3d4-7e5f-8a6b-000000000010';
+const meta = { eventId: EVENT_ID, occurredAt: new Date('2026-12-10T15:00:00Z'), correlationId: 'req-1' };
+
+const productPayload = {
+  productId: PRODUCT_ID,
+  name: 'Polo básico',
+  kind: 'variant' as const,
+  status: 'active' as const,
+  version: 1,
+  variants: [
+    {
+      variantId: VARIANT_ID,
+      sku: 'POLO-ROJ-M',
+      name: 'Polo básico rojo M',
+      optionValues: { Color: 'Rojo', Talla: 'M' },
+      taxCategory: 'gravado' as const,
+      isSellable: true,
+      weightGrams: 180,
+      status: 'active' as const,
+    },
+  ],
+};
+
+describe('createIntegrationEvent', () => {
+  it('arma el sobre con tipo, versión y productor del esquema', () => {
+    const event = createIntegrationEvent(productCreatedV1, meta, productPayload);
+    expect(event).toMatchObject({
+      eventId: EVENT_ID,
+      eventType: 'ProductCreated',
+      eventVersion: 1,
+      producer: 'erp',
+      occurredAt: '2026-12-10T15:00:00.000Z',
+      correlationId: 'req-1',
+    });
+  });
+
+  it('acepta la fecha como texto y omite correlationId si no hay', () => {
+    const event = createIntegrationEvent(
+      stockUpdatedV1,
+      { eventId: EVENT_ID, occurredAt: '2026-12-10T15:00:00-05:00' },
+      { items: [{ variantId: VARIANT_ID, onlineAvailable: 3, status: 'low_stock', version: 7 }] },
+    );
+    expect(event.occurredAt).toBe('2026-12-10T15:00:00-05:00');
+    expect('correlationId' in event).toBe(false);
+  });
+
+  it('falla al producir un evento inválido (bug del productor)', () => {
+    expect(() =>
+      createIntegrationEvent(priceChangedV1, meta, {
+        variantId: VARIANT_ID,
+        priceListCode: 'DEFAULT',
+        currency: 'PEN',
+        priceCents: -1,
+        compareAtPriceCents: null,
+        minimumPriceCents: null,
+        taxCategory: 'gravado',
+        validFrom: null,
+        validTo: null,
+        version: 1,
+      }),
+    ).toThrow();
+  });
+});
+
+describe('parseIntegrationEvent', () => {
+  it('reconoce y valida un evento conocido', () => {
+    const raw = JSON.parse(JSON.stringify(createIntegrationEvent(productCreatedV1, meta, productPayload)));
+    const result = parseIntegrationEvent(raw);
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.event.eventType).toBe('ProductCreated');
+  });
+
+  it('rechaza valores que no son objetos', () => {
+    expect(parseIntegrationEvent('texto')).toMatchObject({ ok: false, reason: 'not_an_object' });
+    expect(parseIntegrationEvent(null)).toMatchObject({ ok: false, reason: 'not_an_object' });
+  });
+
+  it('rechaza eventos o versiones desconocidas', () => {
+    expect(parseIntegrationEvent({ eventType: 'OrderShipped', eventVersion: 1 })).toMatchObject({
+      ok: false,
+      reason: 'unknown_event',
+    });
+    expect(parseIntegrationEvent({ eventType: 'ProductCreated', eventVersion: 2 })).toMatchObject({
+      ok: false,
+      reason: 'unknown_event',
+    });
+  });
+
+  it('describe los errores de validación con su ruta', () => {
+    const raw = {
+      ...createIntegrationEvent(productCreatedV1, meta, productPayload),
+      producer: 'ecommerce',
+      extra: true,
+    };
+    const result = parseIntegrationEvent(raw);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.reason).toBe('invalid');
+      expect(result.issues.some((i) => i.startsWith('producer'))).toBe(true);
+      expect(result.issues.some((i) => i.startsWith('(raíz)'))).toBe(true);
+    }
+  });
+
+  it('valida SettingsChanged con valores JSON y fechas calendario', () => {
+    const event = createIntegrationEvent(settingsChangedV1, meta, {
+      changes: [
+        { kind: 'tax_parameter', key: 'igv_rate', value: 0.18, validFrom: '2011-03-01', validTo: null },
+        {
+          kind: 'business_policy',
+          key: 'invoice_match_tolerance',
+          value: { percent: 1 },
+          validFrom: '2026-01-01',
+          validTo: null,
+        },
+      ],
+    });
+    expect(parseIntegrationEvent(event).ok).toBe(true);
+  });
+});
+
+describe('API de reserva de stock', () => {
+  it('valida la solicitud', () => {
+    const request = {
+      orderId: EVENT_ID,
+      channel: 'ecommerce',
+      lines: [{ orderLineId: PRODUCT_ID, variantId: VARIANT_ID, quantity: 2 }],
+    };
+    expect(reserveStockRequestSchema.safeParse(request).success).toBe(true);
+    expect(reserveStockRequestSchema.safeParse({ ...request, lines: [] }).success).toBe(false);
+    expect(
+      reserveStockRequestSchema.safeParse({ ...request, lines: [{ ...request.lines[0], quantity: 0 }] })
+        .success,
+    ).toBe(false);
+  });
+
+  it('distingue respuesta reservada y sin stock', () => {
+    const reserved = reserveStockResponseSchema.parse({
+      status: 'reserved',
+      expiresAt: '2026-12-10T15:15:00Z',
+      reservations: [{ orderLineId: PRODUCT_ID, reservationId: EVENT_ID }],
+    });
+    expect(reserved.status).toBe('reserved');
+    const insufficient = reserveStockResponseSchema.parse({
+      status: 'insufficient_stock',
+      lines: [{ variantId: VARIANT_ID, requested: 3, available: 1 }],
+    });
+    expect(insufficient.status).toBe('insufficient_stock');
+  });
+});

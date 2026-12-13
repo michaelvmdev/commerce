@@ -1,0 +1,7 @@
+{
+  "//": "Solo para dependency-cruiser: resuelve imports de todo el monorepo con la config base.",
+  "extends": "./packages/tsconfig/base.json",
+  "compilerOptions": { "noEmit": true },
+  "include": ["packages/*/src/**/*.ts", "back-*/src/**/*.ts"],
+  "exclude": ["**/src/generated/**"]
+}

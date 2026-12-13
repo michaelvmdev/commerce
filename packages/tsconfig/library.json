@@ -1,0 +1,8 @@
+{
+  "$schema": "https://json.schemastore.org/tsconfig",
+  "display": "Librería interna del monorepo (cada paquete define rootDir=src y outDir=dist)",
+  "extends": "./base.json",
+  "compilerOptions": {
+    "declarationMap": true
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "name": "@commerce/kernel",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Núcleo de dominio compartido: Result, errores de dominio, entidades, value objects, eventos, reloj e ids (UUID v7). Sin dependencias.",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint src",
+    "test": "jest",
+    "test:cov": "jest --coverage"
+  }
+}

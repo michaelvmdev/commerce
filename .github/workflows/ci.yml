@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Lint, arquitectura, tests y build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      TURBO_TELEMETRY_DISABLED: 1
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - name: Instalar dependencias
+        run: pnpm install --frozen-lockfile
+
+      - name: Formato (Prettier)
+        run: pnpm format:check
+
+      - name: Generar clientes Prisma y validar esquemas
+        run: pnpm db:generate && pnpm db:validate
+
+      - name: Lint y tipos
+        run: pnpm turbo run lint typecheck
+
+      - name: Reglas de arquitectura hexagonal (dependency-cruiser)
+        run: pnpm turbo run build --filter="./packages/*" && pnpm depcruise
+
+      - name: Tests con cobertura (unitarios + e2e con Testcontainers)
+        run: pnpm turbo run test:cov
+
+      - name: Reglas de integridad de la base de datos (PGlite)
+        run: pnpm db:verify
+
+      - name: Build
+        run: pnpm build

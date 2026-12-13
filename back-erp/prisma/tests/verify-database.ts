@@ -25,7 +25,9 @@ async function setup(): Promise<Db> {
     await db.exec(readFileSync(join(migrationsDir, name, 'migration.sql'), 'utf8'));
   }
   const seedDir = join(prismaDir, 'seed');
-  const seeds = readdirSync(seedDir).filter((f) => f.endsWith('.sql')).sort();
+  const seeds = readdirSync(seedDir)
+    .filter((f) => f.endsWith('.sql'))
+    .sort();
   for (let round = 0; round < 2; round++) {
     for (const file of seeds) await db.exec(readFileSync(join(seedDir, file), 'utf8'));
   }
@@ -40,7 +42,8 @@ async function one<T = Record<string, unknown>>(db: Db, sql: string): Promise<T>
 }
 
 function assertEqual(actual: unknown, expected: unknown, what: string): void {
-  if (String(actual) !== String(expected)) throw new Error(`${what}: esperado ${expected}, obtenido ${actual}`);
+  if (String(actual) !== String(expected))
+    throw new Error(`${what}: esperado ${expected}, obtenido ${actual}`);
 }
 
 // ─── Fixtures (dentro de la transacción de cada caso) ───────────────────────
@@ -69,8 +72,12 @@ const line = (entryId: string, n: number, account: string, debit: number, credit
 
 const E1 = '00000000-0000-7000-8000-000000000100';
 
-const BALANCED_POSTED = ACCOUNTS + entry(E1, DEC_2026, 1) + line(E1, 1, '1041', 11800, 0) + line(E1, 2, '7011', 0, 11800)
-  + `UPDATE journal_entries SET status = 'posted' WHERE id = '${E1}';`;
+const BALANCED_POSTED =
+  ACCOUNTS +
+  entry(E1, DEC_2026, 1) +
+  line(E1, 1, '1041', 11800, 0) +
+  line(E1, 2, '7011', 0, 11800) +
+  `UPDATE journal_entries SET status = 'posted' WHERE id = '${E1}';`;
 
 const USERS = `
   INSERT INTO users (id, email, full_name) VALUES
@@ -91,11 +98,36 @@ const cases: Case[] = [
     expect: 'ok',
     run: async (db) => {
       assertEqual((await one<{ n: number }>(db, 'SELECT count(*)::int AS n FROM roles')).n, 12, 'roles');
-      assertEqual((await one<{ n: number }>(db, 'SELECT count(*)::int AS n FROM permissions')).n, 48, 'permisos');
-      assertEqual((await one<{ n: number }>(db, "SELECT count(*)::int AS n FROM role_permissions rp JOIN roles r ON r.id = rp.role_id WHERE r.code = 'admin'")).n, 48, 'permisos del admin');
-      assertEqual((await one<{ n: number }>(db, 'SELECT count(*)::int AS n FROM accounting_periods')).n, 28, 'periodos contables');
-      assertEqual((await one<{ n: number }>(db, 'SELECT count(*)::int AS n FROM approval_policies')).n, 10, 'políticas de aprobación');
-      assertEqual((await one<{ n: number }>(db, "SELECT count(*)::int AS n FROM locations WHERE is_default")).n, 1, 'ubicación por defecto');
+      assertEqual(
+        (await one<{ n: number }>(db, 'SELECT count(*)::int AS n FROM permissions')).n,
+        48,
+        'permisos',
+      );
+      assertEqual(
+        (
+          await one<{ n: number }>(
+            db,
+            "SELECT count(*)::int AS n FROM role_permissions rp JOIN roles r ON r.id = rp.role_id WHERE r.code = 'admin'",
+          )
+        ).n,
+        48,
+        'permisos del admin',
+      );
+      assertEqual(
+        (await one<{ n: number }>(db, 'SELECT count(*)::int AS n FROM accounting_periods')).n,
+        28,
+        'periodos contables',
+      );
+      assertEqual(
+        (await one<{ n: number }>(db, 'SELECT count(*)::int AS n FROM approval_policies')).n,
+        10,
+        'políticas de aprobación',
+      );
+      assertEqual(
+        (await one<{ n: number }>(db, 'SELECT count(*)::int AS n FROM locations WHERE is_default')).n,
+        1,
+        'ubicación por defecto',
+      );
     },
   },
   {
@@ -157,14 +189,18 @@ const cases: Case[] = [
     name: 'Segunda ubicación por defecto en el mismo almacén → rechazada',
     expect: /locations_one_default_per_warehouse_key/,
     run: async (db) => {
-      await db.exec(`INSERT INTO locations (id, warehouse_id, code, is_default) VALUES (gen_random_uuid(), ${WAREHOUSE}, 'OTRA', true);`);
+      await db.exec(
+        `INSERT INTO locations (id, warehouse_id, code, is_default) VALUES (gen_random_uuid(), ${WAREHOUSE}, 'OTRA', true);`,
+      );
     },
   },
   {
     name: 'Segunda empresa (id ≠ 1) → rechazada',
     expect: /ck_company_singleton/,
     run: async (db) => {
-      await db.exec(`INSERT INTO company (id, ruc, legal_name, fiscal_address) VALUES (2, '20123456789', 'Otra SAC', 'Lima');`);
+      await db.exec(
+        `INSERT INTO company (id, ruc, legal_name, fiscal_address) VALUES (2, '20123456789', 'Otra SAC', 'Lima');`,
+      );
     },
   },
   {
@@ -173,7 +209,9 @@ const cases: Case[] = [
     run: async (db) => {
       await db.exec(BALANCED_POSTED);
       const row = await one<{ status: string; total_debit_cents: string; posted_at: string | null }>(
-        db, `SELECT status, total_debit_cents::text, posted_at FROM journal_entries WHERE id = '${E1}'`);
+        db,
+        `SELECT status, total_debit_cents::text, posted_at FROM journal_entries WHERE id = '${E1}'`,
+      );
       assertEqual(row.status, 'posted', 'estado');
       assertEqual(row.total_debit_cents, '11800', 'total debe');
       if (!row.posted_at) throw new Error('posted_at vacío');
@@ -183,8 +221,13 @@ const cases: Case[] = [
     name: 'Asiento que no cuadra → no se puede contabilizar',
     expect: /no cuadra/,
     run: async (db) => {
-      await db.exec(ACCOUNTS + entry(E1, DEC_2026, 1) + line(E1, 1, '1041', 11800, 0) + line(E1, 2, '7011', 0, 11000)
-        + `UPDATE journal_entries SET status = 'posted' WHERE id = '${E1}';`);
+      await db.exec(
+        ACCOUNTS +
+          entry(E1, DEC_2026, 1) +
+          line(E1, 1, '1041', 11800, 0) +
+          line(E1, 2, '7011', 0, 11000) +
+          `UPDATE journal_entries SET status = 'posted' WHERE id = '${E1}';`,
+      );
     },
   },
   {
@@ -198,7 +241,9 @@ const cases: Case[] = [
     name: 'Editar un asiento contabilizado → rechazado',
     expect: /inmutable/,
     run: async (db) => {
-      await db.exec(BALANCED_POSTED + `UPDATE journal_entries SET description = 'cambio' WHERE id = '${E1}';`);
+      await db.exec(
+        BALANCED_POSTED + `UPDATE journal_entries SET description = 'cambio' WHERE id = '${E1}';`,
+      );
     },
   },
   {
@@ -226,39 +271,58 @@ const cases: Case[] = [
     name: 'Contabilizar en un periodo cerrado → rechazado',
     expect: /periodo cerrado/,
     run: async (db) => {
-      await db.exec(`UPDATE accounting_periods SET status = 'closed' WHERE fiscal_year = 2026 AND month = 1;`);
-      await db.exec(ACCOUNTS + entry(E1, JAN_2026, 1) + line(E1, 1, '1041', 500, 0) + line(E1, 2, '7011', 0, 500)
-        + `UPDATE journal_entries SET status = 'posted' WHERE id = '${E1}';`);
+      await db.exec(
+        `UPDATE accounting_periods SET status = 'closed' WHERE fiscal_year = 2026 AND month = 1;`,
+      );
+      await db.exec(
+        ACCOUNTS +
+          entry(E1, JAN_2026, 1) +
+          line(E1, 1, '1041', 500, 0) +
+          line(E1, 2, '7011', 0, 500) +
+          `UPDATE journal_entries SET status = 'posted' WHERE id = '${E1}';`,
+      );
     },
   },
   {
     name: 'Aprobar la propia solicitud → rechazado (separación de funciones)',
     expect: /Separación de funciones/,
     run: async (db) => {
-      await db.exec(USERS + `INSERT INTO approval_decisions (id, request_id, level, decided_by_user_id, decision)
-        VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000210', 1, '00000000-0000-7000-8000-000000000201', 'approved');`);
+      await db.exec(
+        USERS +
+          `INSERT INTO approval_decisions (id, request_id, level, decided_by_user_id, decision)
+        VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000210', 1, '00000000-0000-7000-8000-000000000201', 'approved');`,
+      );
     },
   },
   {
     name: 'Aprobación por otro usuario → permitida',
     expect: 'ok',
     run: async (db) => {
-      await db.exec(USERS + `INSERT INTO approval_decisions (id, request_id, level, decided_by_user_id, decision)
-        VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000210', 1, '00000000-0000-7000-8000-000000000202', 'approved');`);
+      await db.exec(
+        USERS +
+          `INSERT INTO approval_decisions (id, request_id, level, decided_by_user_id, decision)
+        VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000210', 1, '00000000-0000-7000-8000-000000000202', 'approved');`,
+      );
     },
   },
   {
     name: 'Cambiar el monto de un comprobante ya enviado → rechazado',
     expect: /inmutables/,
     run: async (db) => {
-      await db.exec(INVOICE_SENT + `UPDATE invoices SET total_cents = 1 WHERE id = '00000000-0000-7000-8000-000000000300';`);
+      await db.exec(
+        INVOICE_SENT +
+          `UPDATE invoices SET total_cents = 1 WHERE id = '00000000-0000-7000-8000-000000000300';`,
+      );
     },
   },
   {
     name: 'Actualizar el estado SUNAT de un comprobante enviado → permitido',
     expect: 'ok',
     run: async (db) => {
-      await db.exec(INVOICE_SENT + `UPDATE invoices SET status = 'accepted', accepted_at = now() WHERE id = '00000000-0000-7000-8000-000000000300';`);
+      await db.exec(
+        INVOICE_SENT +
+          `UPDATE invoices SET status = 'accepted', accepted_at = now() WHERE id = '00000000-0000-7000-8000-000000000300';`,
+      );
     },
   },
   {
@@ -291,7 +355,10 @@ const cases: Case[] = [
 
 async function main(): Promise<void> {
   const db = await setup();
-  const tables = await one<{ n: number }>(db, "SELECT count(*)::int AS n FROM information_schema.tables WHERE table_schema = 'public' AND table_name <> '_prisma_migrations'");
+  const tables = await one<{ n: number }>(
+    db,
+    "SELECT count(*)::int AS n FROM information_schema.tables WHERE table_schema = 'public' AND table_name <> '_prisma_migrations'",
+  );
   console.log(`erp_db: ${tables.n} tablas creadas\n`);
 
   let failed = 0;

@@ -2,9 +2,9 @@
 
 API REST en **NestJS + TypeScript** que da servicio a `front-ecommerce` (a través de su BFF). Arquitectura **hexagonal + DDD**. Stack, reglas comunes, despliegue en Vercel y requisitos de Perú en `../CLAUDE.md` (se carga automáticamente).
 
-**Estado:** existe la capa de base de datos (`prisma/`: 119 tablas, migraciones, semillas, verificación). Aún sin aplicación NestJS: no generarla hasta que el usuario lo pida. Guía y convenciones en `../docs/database.md`.
+**Estado:** capa de base de datos (`prisma/`: 119 tablas, migraciones, semillas, verificación) y **aplicación NestJS base** (fase 0): módulos `health` (`GET /api/v1/health`) y `files` (casos de uso cableados, sin endpoints aún). Guía de BD en `../docs/database.md`.
 
-## Datos de ejecución (previstos)
+## Datos de ejecución
 
 - Puerto local: `3001` · Swagger en `/api/docs` · prefijo global `/api/v1`
 - Base de datos: PostgreSQL `ecommerce_db` (propia) vía **Prisma** · producción en **Neon** (URL con pooling)
@@ -60,4 +60,11 @@ Base de datos (desde esta carpeta):
 - `pnpm db:verify` — aplica migraciones y semillas en PostgreSQL WASM (PGlite) y prueba las reglas de integridad, **sin Docker**
 - Campos nuevos en camelCase → `node ../scripts/prisma-snake-case.mjs prisma/schema`; reglas CHECK/trigger en una **nueva** migración SQL
 
-_El resto (`dev`, `test`, `test:cov`, `test:e2e`, `lint`, `build`) se completará al generar la aplicación._
+Aplicación (desde esta carpeta, o `pnpm --filter ./<app> <script>` desde la raíz):
+- `pnpm start:dev` (puerto 3001, Swagger en `/api/docs`, JSON en `/api/docs-json`) · `pnpm build` (`nest build` → `dist/`) · `pnpm start`
+- `pnpm typecheck` · `pnpm lint` (`eslint src test prisma`)
+- `pnpm test` — unitarias (`src/**/*.spec.ts`), sin Docker
+- `pnpm test:e2e` — `test/**/*.e2e-spec.ts` con **Testcontainers** (`postgres:17-alpine`, aplica migraciones y semillas); requiere Docker
+- `pnpm test:cov` — unitarias + e2e con umbrales de cobertura (`jest.cov.config.cjs`)
+- Jest se lanza con `--experimental-vm-modules` porque NestJS 12 es solo ESM (ver `../docs/adr/0001-typescript-6-jest-swc-nestjs-esm.md`).
+- Configuración: variables validadas con Zod en `src/config/app-config.ts` (copiar `.env.example` a `.env`).

@@ -13,7 +13,9 @@ async function main(): Promise<void> {
   if (!connectionString) throw new Error('Falta DATABASE_URL');
 
   const dir = __dirname;
-  const files = readdirSync(dir).filter((f) => f.endsWith('.sql')).sort();
+  const files = readdirSync(dir)
+    .filter((f) => f.endsWith('.sql'))
+    .sort();
   const client = new Client({ connectionString });
   await client.connect();
   try {

@@ -12,7 +12,11 @@ const sources = Object.fromEntries(files.map((f) => [f, readFileSync(join(dir, f
 const all = Object.values(sources).join('\n');
 const models = new Set([...all.matchAll(/^model\s+(\w+)\s*\{/gm)].map((m) => m[1]));
 
-const snake = (s) => s.replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/([A-Z])([A-Z][a-z])/g, '$1_$2').toLowerCase();
+const snake = (s) =>
+  s
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .replace(/([A-Z])([A-Z][a-z])/g, '$1_$2')
+    .toLowerCase();
 
 for (const [file, src] of Object.entries(sources)) {
   let block = null; // 'model' | 'enum' | null

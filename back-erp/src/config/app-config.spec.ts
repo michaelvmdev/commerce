@@ -1,0 +1,38 @@
+import { AppConfig, validateEnv } from './app-config';
+
+const DATABASE_URL = 'postgresql://user:pass@localhost:5433/erp_db';
+
+describe('validateEnv / AppConfig', () => {
+  it('aplica valores por defecto seguros', () => {
+    const config = new AppConfig(validateEnv({ DATABASE_URL }));
+    expect(config.port).toBe(3002);
+    expect(config.nodeEnv).toBe('development');
+    expect(config.isProduction).toBe(false);
+    expect(config.corsOrigins).toEqual([]);
+    expect(config.swaggerEnabled).toBe(true);
+    expect(config.fileStorage).toEqual({ driver: 'local', localDir: '.storage' });
+  });
+
+  it('interpreta tipos desde texto', () => {
+    const config = new AppConfig(
+      validateEnv({
+        DATABASE_URL,
+        NODE_ENV: 'production',
+        PORT: '8080',
+        CORS_ORIGINS: 'https://tienda.pe, https://admin.tienda.pe,',
+        SWAGGER_ENABLED: 'false',
+      }),
+    );
+    expect(config.port).toBe(8080);
+    expect(config.isProduction).toBe(true);
+    expect(config.corsOrigins).toEqual(['https://tienda.pe', 'https://admin.tienda.pe']);
+    expect(config.swaggerEnabled).toBe(false);
+  });
+
+  it('no arranca con configuración inválida y explica qué falta', () => {
+    expect(() => validateEnv({})).toThrow(/DATABASE_URL/);
+    expect(() => validateEnv({ DATABASE_URL: 'mysql://x' })).toThrow(/DATABASE_URL/);
+    expect(() => validateEnv({ DATABASE_URL, PORT: '0' })).toThrow(/PORT/);
+    expect(() => validateEnv({ DATABASE_URL, LOG_LEVEL: 'verbose' })).toThrow(/LOG_LEVEL/);
+  });
+});

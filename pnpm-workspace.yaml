@@ -1,9 +1,15 @@
 packages:
-  - "back-*"
-  - "front-*"
-  - "packages/*"
+  - 'back-*'
+  - 'front-*'
+  - 'packages/*'
 
+# Dependencias autorizadas a ejecutar scripts de instalación (pnpm 10 los bloquea por defecto).
 onlyBuiltDependencies:
   - prisma
-  - "@prisma/engines"
-  - "@prisma/client"
+  - '@prisma/engines'
+  - '@prisma/client'
+  - '@swc/core'
+  - esbuild
+
+ignoredBuiltDependencies:
+  - '@parcel/watcher'

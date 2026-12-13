@@ -14,3 +14,10 @@ dist/
 
 # Cliente de Prisma generado
 **/src/generated/
+
+# Archivos subidos en desarrollo (FILE_STORAGE_DRIVER=local)
+.storage/
+
+# Caché y logs de Turborepo, salida incremental de tsc
+.turbo/
+*.tsbuildinfo

@@ -1,0 +1,9 @@
+pnpm-lock.yaml
+**/dist/
+**/coverage/
+**/src/generated/
+**/.turbo/
+**/node_modules/
+**/prisma/migrations/
+# La documentación se escribe a mano (tablas alineadas en español): no reformatear.
+*.md

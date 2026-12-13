@@ -1,0 +1,113 @@
+import {
+  type ArgumentsHost,
+  ForbiddenException,
+  HttpException,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
+import { DomainError, err, ok } from '@commerce/kernel';
+import {
+  DomainErrorException,
+  ProblemDetailsFilter,
+  RequestValidationException,
+  unwrapOrThrow,
+  type ProblemDetails,
+} from './problem-details';
+
+function run(
+  exception: unknown,
+  request: Record<string, unknown> = { originalUrl: '/api/v1/x', id: 'corr-1' },
+) {
+  const sent: { status?: number; type?: string; body?: ProblemDetails } = {};
+  const response = {
+    status(code: number) {
+      sent.status = code;
+      return this;
+    },
+    type(value: string) {
+      sent.type = value;
+      return this;
+    },
+    json(body: ProblemDetails) {
+      sent.body = body;
+      return this;
+    },
+  };
+  const host = {
+    switchToHttp: () => ({ getRequest: () => request, getResponse: () => response }),
+  } as unknown as ArgumentsHost;
+  new ProblemDetailsFilter().catch(exception, host);
+  return sent;
+}
+
+describe('ProblemDetailsFilter', () => {
+  it.each([
+    ['not_found', 404, DomainError.notFound('x.missing', 'No existe')],
+    ['validation', 422, DomainError.validation('x.invalid', 'Inválido')],
+    ['business_rule', 422, DomainError.businessRule('x.rule', 'Regla')],
+    ['conflict', 409, DomainError.conflict('x.conflict', 'Conflicto')],
+    ['forbidden', 403, DomainError.forbidden('x.forbidden', 'Prohibido')],
+  ])('traduce errores de dominio %s a %i con código estable', (_kind, status, error) => {
+    const sent = run(new DomainErrorException(error));
+    expect(sent.status).toBe(status);
+    expect(sent.type).toBe('application/problem+json');
+    expect(sent.body).toMatchObject({
+      type: `urn:problem:${error.code}`,
+      status,
+      code: error.code,
+      detail: error.message,
+      instance: '/api/v1/x',
+      correlationId: 'corr-1',
+    });
+  });
+
+  it('incluye los detalles del error de dominio', () => {
+    const sent = run(new DomainErrorException(DomainError.notFound('x', 'y', { key: 'uit' })));
+    expect(sent.body?.details).toEqual({ key: 'uit' });
+  });
+
+  it('traduce errores de validación de la solicitud con detalle por campo (anidados)', () => {
+    const exception = RequestValidationException.fromValidationErrors([
+      { property: 'date', constraints: { matches: 'formato' }, children: [] },
+      {
+        property: 'address',
+        children: [{ property: 'ubigeo', constraints: { length: '6 dígitos' }, children: [] }],
+      },
+    ]);
+    const sent = run(exception);
+    expect(sent.status).toBe(422);
+    expect(sent.body?.code).toBe('request.validation');
+    expect(sent.body?.errors).toEqual([
+      { field: 'date', messages: ['formato'] },
+      { field: 'address.ubigeo', messages: ['6 dígitos'] },
+    ]);
+  });
+
+  it('traduce HttpException con mensaje de texto, objeto o lista', () => {
+    expect(run(new NotFoundException('Cannot GET /x')).body).toMatchObject({
+      status: 404,
+      detail: 'Cannot GET /x',
+    });
+    expect(run(new ForbiddenException()).body?.status).toBe(403);
+    expect(run(new HttpException({ message: ['a', 'b'] }, 400)).body?.detail).toBe('a; b');
+    expect(run(new HttpException('texto', 418)).body?.detail).toBe('texto');
+  });
+
+  it('oculta los detalles de errores inesperados y los registra', () => {
+    const log = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    const sent = run(new Error('password=secreto en la consulta'), { url: '/y' });
+    expect(sent.status).toBe(500);
+    expect(JSON.stringify(sent.body)).not.toContain('secreto');
+    expect(sent.body?.instance).toBe('/y');
+    expect(sent.body?.correlationId).toBeUndefined();
+    expect(log).toHaveBeenCalled();
+    log.mockRestore();
+  });
+});
+
+describe('unwrapOrThrow', () => {
+  it('devuelve el valor o lanza DomainErrorException', () => {
+    expect(unwrapOrThrow(ok(5))).toBe(5);
+    expect(() => unwrapOrThrow(err(DomainError.notFound('a', 'b')))).toThrow(DomainErrorException);
+  });
+});

@@ -9,11 +9,21 @@ Monorepo (**pnpm workspaces + Turborepo**) con 4 aplicaciones que forman una pla
 | `front-ecommerce/` | Tienda pública (Next.js)                    | 3000       | Proyecto (Next.js)     |
 | `front-erp/`       | Panel de administración del ERP (Next.js)   | 3003       | Proyecto (Next.js)     |
 
-Paquetes compartidos previstos (en `packages/`, aún no creados): `contracts` (esquemas Zod de eventos de integración), `ui` (shadcn + preset Tailwind + Storybook), `peru` (value objects y validadores peruanos), `tsconfig`, `eslint-config`.
+Paquetes compartidos (`packages/`, nombre `@commerce/<paquete>`):
+- `kernel` — `Result`, `DomainError`, `Entity`/`AggregateRoot`/`ValueObject`, `DomainEvent`, `Clock`, ids UUID v7. Sin dependencias.
+- `peru` — `Money` (céntimos, PEN/USD), IGV, `Dni`, `Ruc`, `IdentityDocument`, `Ubigeo`, días hábiles y fecha de Lima.
+- `contracts` — eventos de integración en Zod (sobre versionado, registro `Tipo@versión`, `parseIntegrationEvent`) y la API síncrona de reserva de stock.
+- `files` — dominio y casos de uso de archivos (`StoredFile`, puertos `FileStorage`/`FileRepository`, adaptadores en memoria y disco local).
+- `tsconfig` (`base`, `library`, `nestjs`) y `eslint-config` (flat config).
+- Previsto: `ui` (shadcn + preset Tailwind + Storybook), al crear los fronts.
+
+Los paquetes se compilan a `dist/` (`pnpm turbo run build --filter="./packages/*"`); Jest los resuelve desde `src/` (`jest.base.cjs`).
 
 Infra local (`docker compose` en la raíz): PostgreSQL 17 en el puerto **`5433`** del host (el 5432 lo usa otro PostgreSQL local, `postgresql-local`), Redis `6379`, Mailpit `8025`.
 
-**Estado actual (2026-12-02):** existe la **capa de base de datos** de ambos backends (Prisma 7.10.1: esquemas, migraciones, semillas y verificación; guía en `docs/database.md`). Todavía **no hay aplicaciones NestJS ni Next.js**: no crear scaffolding (`nest new`, `create-next-app`, etc.) hasta que el usuario lo pida explícitamente. Al hacerlo, conservar `prisma/`, `prisma.config.ts` y los scripts `db:*` de cada `package.json`.
+**Estado actual (2026-12-10):** **fase 0** en curso. Existen la capa de base de datos de ambos backends (Prisma 7.10.1; guía en `docs/database.md`), los paquetes compartidos y las **aplicaciones NestJS base** de `back-erp` (módulos `health`, `settings`, `files`) y `back-ecommerce` (`health`, `files`), con Swagger, Problem Details, logs Pino con correlation id, Jest (unitarias + e2e con Testcontainers), dependency-cruiser, Husky/commitlint y CI. Todavía **no hay aplicaciones Next.js**: no crear `front-*` hasta que el usuario lo pida. Conservar siempre `prisma/`, `prisma.config.ts` y los scripts `db:*`.
+
+Versiones fijadas y motivo en `docs/adr/0001-typescript-6-jest-swc-nestjs-esm.md`: **TypeScript 6.0.3** (no 7, por typescript-eslint/Nest CLI), NestJS 12 (solo ESM) compilado a CommonJS, Jest 30 con **SWC** lanzado con `--experimental-vm-modules`.
 
 **Documentación de dominio:** `docs/domain/` (índice en `docs/domain/README.md`) describe el negocio: catálogo, carrito, promociones/cupones/regalos, checkout, pedidos, postventa, reseñas/NPS, fidelización, comunicaciones, requisitos legales/tributarios de Perú, métricas y el **modelo de datos conceptual** (`12-modelo-de-datos-conceptual.md`). **Leer el documento correspondiente antes de diseñar tablas o casos de uso**; si una decisión de código contradice esos documentos, actualizar el documento o preguntar.
 
@@ -57,7 +67,7 @@ Cada subcarpeta tiene su propio `CLAUDE.md` con lo específico. Este archivo con
 
 **Arquitectura de aplicaciones:** un **único backoffice** (`front-erp`) para el personal, cuyo BFF llama a `back-erp` o a `back-ecommerce` según la sección. El `iam` del ERP es el **único proveedor de identidad del personal**: firma JWT con clave asimétrica y publica JWKS; `back-ecommerce` verifica esos tokens (permisos con prefijo `erp:` / `ecommerce:`). Los clientes tienen identidad propia en `back-ecommerce`. Entre sistemas todo es por eventos, **salvo la reserva de stock** (llamada síncrona antes de cobrar). Una sola empresa (un RUC). Revisión integral y brechas en `docs/domain/17-revision-integral.md`.
 
-**Claude Code:** skills `/new-module`, `/new-use-case`, `/new-adr`; hooks de Prettier/ESLint tras editar y bloqueo de edición de `.env`. _Se crean junto con el scaffolding (necesitan que existan las herramientas)._
+**Claude Code:** skills `/new-module`, `/new-use-case`, `/new-adr` (en `.claude/skills/`); hooks en `.claude/settings.json` (scripts en `scripts/claude-hooks/`): bloquean la edición de `.env*` (salvo `.env.example`) y formatean con Prettier cada archivo editado.
 
 ---
 
@@ -127,6 +137,14 @@ src/
 prisma/               schema.prisma y migraciones
 test/                 e2e
 ```
+
+## Comandos (desde la raíz)
+
+- `pnpm install` · `pnpm db:up` (PostgreSQL en Docker) · `pnpm db:generate` · `pnpm db:verify` (sin Docker)
+- `pnpm check` — formato + lint + typecheck + tests con cobertura + build + depcruise (lo mismo que el CI; **requiere Docker** por los e2e con Testcontainers)
+- `pnpm turbo run test` — solo unitarias (sin Docker)
+- `pnpm --filter ./back-erp start:dev` (3002) · `pnpm --filter ./back-ecommerce start:dev` (3001) — Swagger en `/api/docs`
+- `pnpm depcruise` · `pnpm format` · `pnpm format:check`
 
 ## Convenciones generales
 

@@ -25,7 +25,9 @@ async function setup(): Promise<Db> {
     await db.exec(readFileSync(join(migrationsDir, name, 'migration.sql'), 'utf8'));
   }
   const seedDir = join(prismaDir, 'seed');
-  const seeds = readdirSync(seedDir).filter((f) => f.endsWith('.sql')).sort();
+  const seeds = readdirSync(seedDir)
+    .filter((f) => f.endsWith('.sql'))
+    .sort();
   for (let round = 0; round < 2; round++) {
     for (const file of seeds) await db.exec(readFileSync(join(seedDir, file), 'utf8'));
   }
@@ -40,7 +42,8 @@ async function one<T = Record<string, unknown>>(db: Db, sql: string): Promise<T>
 }
 
 function assertEqual(actual: unknown, expected: unknown, what: string): void {
-  if (String(actual) !== String(expected)) throw new Error(`${what}: esperado ${expected}, obtenido ${actual}`);
+  if (String(actual) !== String(expected))
+    throw new Error(`${what}: esperado ${expected}, obtenido ${actual}`);
 }
 
 // Fixtures reutilizables (dentro de la transacción de cada caso)
@@ -56,10 +59,26 @@ const cases: Case[] = [
     name: 'Semillas cargadas e idempotentes',
     expect: 'ok',
     run: async (db) => {
-      assertEqual((await one<{ n: number }>(db, 'SELECT count(*)::int AS n FROM return_reasons')).n, 6, 'motivos de devolución');
-      assertEqual((await one<{ n: number }>(db, 'SELECT count(*)::int AS n FROM notification_templates')).n, 26, 'plantillas');
-      assertEqual((await one<{ n: number }>(db, 'SELECT count(*)::int AS n FROM holidays')).n, 32, 'feriados');
-      assertEqual((await one<{ n: number }>(db, 'SELECT count(*)::int AS n FROM survey_questions')).n, 2, 'preguntas NPS');
+      assertEqual(
+        (await one<{ n: number }>(db, 'SELECT count(*)::int AS n FROM return_reasons')).n,
+        6,
+        'motivos de devolución',
+      );
+      assertEqual(
+        (await one<{ n: number }>(db, 'SELECT count(*)::int AS n FROM notification_templates')).n,
+        26,
+        'plantillas',
+      );
+      assertEqual(
+        (await one<{ n: number }>(db, 'SELECT count(*)::int AS n FROM holidays')).n,
+        32,
+        'feriados',
+      );
+      assertEqual(
+        (await one<{ n: number }>(db, 'SELECT count(*)::int AS n FROM survey_questions')).n,
+        2,
+        'preguntas NPS',
+      );
     },
   },
   {
@@ -67,7 +86,11 @@ const cases: Case[] = [
     expect: 'ok',
     run: async (db) => {
       await db.exec(ORDER);
-      assertEqual((await one<{ number: string }>(db, 'SELECT number::text FROM orders')).number, '10001', 'número');
+      assertEqual(
+        (await one<{ number: string }>(db, 'SELECT number::text FROM orders')).number,
+        '10001',
+        'número',
+      );
     },
   },
   {
@@ -197,7 +220,10 @@ const cases: Case[] = [
 
 async function main(): Promise<void> {
   const db = await setup();
-  const tables = await one<{ n: number }>(db, "SELECT count(*)::int AS n FROM information_schema.tables WHERE table_schema = 'public' AND table_name <> '_prisma_migrations'");
+  const tables = await one<{ n: number }>(
+    db,
+    "SELECT count(*)::int AS n FROM information_schema.tables WHERE table_schema = 'public' AND table_name <> '_prisma_migrations'",
+  );
   console.log(`ecommerce_db: ${tables.n} tablas creadas\n`);
 
   let failed = 0;

@@ -1,0 +1,27 @@
+{
+  "name": "@commerce/peru",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Value objects y reglas de Perú: Money en céntimos (reparto por resto mayor), IGV, DNI, RUC, documentos de identidad, Ubigeo y días hábiles.",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint src",
+    "test": "jest",
+    "test:cov": "jest --coverage"
+  },
+  "dependencies": {
+    "@commerce/kernel": "workspace:*"
+  }
+}
