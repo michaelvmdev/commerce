@@ -11,6 +11,25 @@ describe('validateEnv / AppConfig', () => {
     expect(config.corsOrigins).toEqual([]);
     expect(config.swaggerEnabled).toBe(true);
     expect(config.fileStorage).toEqual({ driver: 'local', localDir: '.storage' });
+    expect(config.staffAuth.jwksUrl.href).toBe('http://localhost:3002/api/v1/.well-known/jwks.json');
+    expect(config.staffAuth.issuer).toBe('commerce-erp');
+  });
+
+  it('lee el JWKS del ERP y rechaza URLs que no sean http(s)', () => {
+    const config = new AppConfig(
+      validateEnv({
+        DATABASE_URL,
+        ERP_JWKS_URL: 'https://erp.example.pe/api/v1/.well-known/jwks.json',
+        STAFF_TOKEN_ISSUER: 'erp-prod',
+      }),
+    );
+    expect(config.staffAuth).toEqual({
+      jwksUrl: new URL('https://erp.example.pe/api/v1/.well-known/jwks.json'),
+      issuer: 'erp-prod',
+    });
+    expect(() => validateEnv({ DATABASE_URL, ERP_JWKS_URL: 'ftp://erp.example.pe/jwks.json' })).toThrow(
+      /ERP_JWKS_URL/,
+    );
   });
 
   it('interpreta tipos desde texto', () => {

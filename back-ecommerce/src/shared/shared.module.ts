@@ -1,8 +1,12 @@
 import { Global, Module } from '@nestjs/common';
+import { APP_GUARD } from '@nestjs/core';
 import { ConfigModule, ConfigService } from '@nestjs/config';
-import { SystemClock, UuidV7Generator } from '@commerce/kernel';
-import { AppConfig, validateEnv, type Env } from '../config/app-config';
+import { SystemClock, UuidV7Generator, type Clock } from '@commerce/kernel';
+import { AppConfig, envSchema, validateEnv, type Env } from '../config/app-config';
+import { ACCESS_TOKEN_VERIFIER } from './application/auth';
 import { CLOCK, ID_GENERATOR } from './application/tokens';
+import { RemoteJwksStaffTokenVerifier } from './infrastructure/auth/remote-jwks-staff-token.verifier';
+import { StaffAuthGuard } from './infrastructure/auth/staff-auth';
 import { PrismaService } from './infrastructure/prisma/prisma.service';
 
 /** Infraestructura compartida por todos los módulos: configuración, reloj, ids y Prisma. */
@@ -13,17 +17,13 @@ import { PrismaService } from './infrastructure/prisma/prisma.service';
     {
       provide: AppConfig,
       inject: [ConfigService],
+      // ConfigModule ya validó y transformó el entorno (validateEnv); aquí solo se tipa.
       useFactory: (config: ConfigService<Env, true>) =>
-        new AppConfig({
-          NODE_ENV: config.get('NODE_ENV', { infer: true }),
-          PORT: config.get('PORT', { infer: true }),
-          DATABASE_URL: config.get('DATABASE_URL', { infer: true }),
-          CORS_ORIGINS: config.get('CORS_ORIGINS', { infer: true }),
-          LOG_LEVEL: config.get('LOG_LEVEL', { infer: true }),
-          SWAGGER_ENABLED: config.get('SWAGGER_ENABLED', { infer: true }),
-          FILE_STORAGE_DRIVER: config.get('FILE_STORAGE_DRIVER', { infer: true }),
-          FILE_STORAGE_LOCAL_DIR: config.get('FILE_STORAGE_LOCAL_DIR', { infer: true }),
-        }),
+        new AppConfig(
+          Object.fromEntries(
+            Object.keys(envSchema.shape).map((key) => [key, config.get(key as keyof Env, { infer: true })]),
+          ) as Env,
+        ),
     },
     { provide: CLOCK, useClass: SystemClock },
     {
@@ -32,7 +32,20 @@ import { PrismaService } from './infrastructure/prisma/prisma.service';
       useFactory: (clock: SystemClock) => new UuidV7Generator(clock),
     },
     PrismaService,
+    // Personal del backoffice: JWT del iam de back-erp, verificados con su JWKS público.
+    {
+      provide: ACCESS_TOKEN_VERIFIER,
+      inject: [AppConfig, CLOCK],
+      useFactory: (config: AppConfig, clock: Clock) =>
+        RemoteJwksStaffTokenVerifier.fromUrl(
+          config.staffAuth.jwksUrl,
+          { issuer: config.staffAuth.issuer, audience: 'ecommerce' },
+          clock,
+        ),
+    },
+    // Todo endpoint exige JWT del personal salvo @Public() (tienda pública, health, webhooks).
+    { provide: APP_GUARD, useClass: StaffAuthGuard },
   ],
-  exports: [AppConfig, CLOCK, ID_GENERATOR, PrismaService],
+  exports: [AppConfig, CLOCK, ID_GENERATOR, PrismaService, ACCESS_TOKEN_VERIFIER],
 })
 export class SharedModule {}

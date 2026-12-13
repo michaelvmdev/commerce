@@ -2,7 +2,7 @@
 
 API REST en **NestJS + TypeScript** que da servicio a `front-ecommerce` (a través de su BFF). Arquitectura **hexagonal + DDD**. Stack, reglas comunes, despliegue en Vercel y requisitos de Perú en `../CLAUDE.md` (se carga automáticamente).
 
-**Estado:** capa de base de datos (`prisma/`: 119 tablas, migraciones, semillas, verificación) y **aplicación NestJS base** (fase 0): módulos `health` (`GET /api/v1/health`) y `files` (casos de uso cableados, sin endpoints aún). Guía de BD en `../docs/database.md`.
+**Estado:** capa de base de datos (`prisma/`: 119 tablas, migraciones, semillas, verificación) y **aplicación NestJS base** (fase 0): módulos `health` (`GET /api/v1/health`, público), `files` (casos de uso cableados, sin endpoints aún) y `backoffice` (`GET /api/v1/backoffice/me`). **Fase 1:** verificación de los JWT del personal lista (ver «Auth»); falta la identidad de clientes. Guía de BD en `../docs/database.md`.
 
 ## Datos de ejecución
 
@@ -50,6 +50,9 @@ Agregados clave: `Customer`, `Product`, `Cart`, `Promotion`, `Order`, `Payment`,
 - Las cookies las gestiona el BFF de `front-ecommerce` en su dominio.
 - **Clientes**: identidad propia de este back, rol `customer`.
 - **Personal** (desde el backoffice `front-erp`): no tiene usuarios aquí. Se aceptan JWT emitidos por el `iam` del ERP, **verificados con su JWKS** (clave pública, sin secretos compartidos), con `aud` de este back y permisos con prefijo `ecommerce:` (ej. `ecommerce:promotions.write`). Roles típicos: `marketing`, `customer_service`, `merchandising`, `admin`.
+  - Implementado: **guard global** `StaffAuthGuard` (copia del de back-erp, en `src/shared/infrastructure/auth/staff-auth.ts`): todo endpoint exige el JWT del personal salvo `@Public()`; permisos con `@RequirePermissions('ecommerce:…')`, actor con `@CurrentStaff()`. **Los endpoints de la tienda y de clientes deben marcarse `@Public()`** (o usar el guard de clientes cuando exista).
+  - `RemoteJwksStaffTokenVerifier` descarga el JWKS de `ERP_JWKS_URL` (caché 5 min, recarga por `kid` desconocido cada 30 s como máximo) y exige `iss = STAFF_TOKEN_ISSUER` y `aud = ecommerce`. Si el JWKS no responde → **503** (no 401, para no cerrar la sesión del backoffice).
+  - `GET /backoffice/me`: identidad y permisos `ecommerce:` del token, para que el BFF compruebe la sesión.
 - Promociones sobre el umbral de descuento se aprueban vía el módulo `approvals` del ERP.
 
 ## Comandos

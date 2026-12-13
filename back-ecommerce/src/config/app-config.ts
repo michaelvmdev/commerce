@@ -14,6 +14,13 @@ export const envSchema = z.object({
   SWAGGER_ENABLED: z.stringbool().default(true),
   FILE_STORAGE_DRIVER: z.enum(['local']).default('local'),
   FILE_STORAGE_LOCAL_DIR: z.string().min(1).default('.storage'),
+  /**
+   * JWKS del iam del ERP: claves públicas para verificar los JWT del personal (backoffice).
+   * En Vercel: la URL de producción/preview de back-erp.
+   */
+  ERP_JWKS_URL: z.url({ protocol: /^https?$/ }).default('http://localhost:3002/api/v1/.well-known/jwks.json'),
+  /** `iss` esperado en los JWT del personal (igual a IAM_ISSUER de back-erp). */
+  STAFF_TOKEN_ISSUER: z.string().min(1).default('commerce-erp'),
 });
 
 export type Env = z.infer<typeof envSchema>;
@@ -36,6 +43,7 @@ export class AppConfig {
   readonly logLevel: Env['LOG_LEVEL'];
   readonly swaggerEnabled: boolean;
   readonly fileStorage: { driver: Env['FILE_STORAGE_DRIVER']; localDir: string };
+  readonly staffAuth: { readonly jwksUrl: URL; readonly issuer: string };
 
   constructor(env: Env) {
     this.nodeEnv = env.NODE_ENV;
@@ -47,6 +55,7 @@ export class AppConfig {
     this.logLevel = env.LOG_LEVEL;
     this.swaggerEnabled = env.SWAGGER_ENABLED;
     this.fileStorage = { driver: env.FILE_STORAGE_DRIVER, localDir: env.FILE_STORAGE_LOCAL_DIR };
+    this.staffAuth = { jwksUrl: new URL(env.ERP_JWKS_URL), issuer: env.STAFF_TOKEN_ISSUER };
   }
 
   get isProduction(): boolean {

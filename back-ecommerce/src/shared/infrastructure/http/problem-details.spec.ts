@@ -18,11 +18,16 @@ function run(
   exception: unknown,
   request: Record<string, unknown> = { originalUrl: '/api/v1/x', id: 'corr-1' },
 ) {
-  const sent: { status?: number; type?: string; body?: ProblemDetails } = {};
+  const sent: { status?: number; type?: string; body?: ProblemDetails; headers: Record<string, string> } = {
+    headers: {},
+  };
   const response = {
     status(code: number) {
       sent.status = code;
       return this;
+    },
+    setHeader(name: string, value: string) {
+      sent.headers[name] = value;
     },
     type(value: string) {
       sent.type = value;
@@ -67,6 +72,13 @@ describe('ProblemDetailsFilter', () => {
     expect(sent.status).toBe(409);
     expect(sent.body).toMatchObject({ code: 'concurrency.conflict', status: 409 });
     expect(sent.body?.detail).not.toContain('o-1');
+  });
+
+  it('en un 401 indica el esquema Bearer (RFC 6750)', () => {
+    expect(run(new DomainErrorException(DomainError.unauthorized('x', 'y'))).headers).toEqual({
+      'WWW-Authenticate': 'Bearer',
+    });
+    expect(run(new DomainErrorException(DomainError.forbidden('x', 'y'))).headers).toEqual({});
   });
 
   it('incluye los detalles del error de dominio', () => {

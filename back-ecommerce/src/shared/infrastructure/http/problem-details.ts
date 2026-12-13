@@ -85,6 +85,8 @@ export class ProblemDetailsFilter implements ExceptionFilter {
     if (request.id !== undefined) problem.correlationId = String(request.id);
 
     if (problem.status >= 500) this.logger.error(exception);
+    // RFC 6750: un 401 indica el esquema de autenticación esperado.
+    if (problem.status === 401) response.setHeader('WWW-Authenticate', 'Bearer');
     response.status(problem.status).type('application/problem+json').json(problem);
   }
 
