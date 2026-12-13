@@ -2,6 +2,7 @@ import { Controller, Get, Param, Query } from '@nestjs/common';
 import { QueryBus } from '@nestjs/cqrs';
 import { ApiOkResponse, ApiProperty, ApiPropertyOptional, ApiTags } from '@nestjs/swagger';
 import { IsIn, IsOptional, Matches } from 'class-validator';
+import { StaffAuth } from '../../../../shared/infrastructure/auth/staff-auth';
 import { unwrapOrThrow } from '../../../../shared/infrastructure/http/problem-details';
 import {
   GetEffectiveSettingQuery,
@@ -57,10 +58,11 @@ class EffectiveSettingsResponseDto {
 }
 
 /**
- * Lectura de parámetros vigentes. ⚠️ Fase 1: proteger con autenticación del personal
- * (JWT del iam) y agregar la escritura con aprobación.
+ * Lectura de parámetros vigentes: cualquier persona del personal autenticada.
+ * La escritura (`erp:settings.manage`, con aprobación) llega en una próxima iteración.
  */
 @ApiTags('settings')
+@StaffAuth()
 @Controller('settings')
 export class SettingsController {
   constructor(private readonly queryBus: QueryBus) {}

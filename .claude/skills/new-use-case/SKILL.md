@@ -50,7 +50,7 @@ export class ApproveXHandler implements ICommandHandler<ApproveXCommand, Result<
 
 - En `infrastructure/http/<modulo>.controller.ts`: DTO de request con `class-validator` + `@ApiProperty`, DTO de respuesta explícito, `@ApiOkResponse`/`@ApiCreatedResponse`, y `unwrapOrThrow(await this.commandBus.execute(...))`. Nunca exponer el agregado ni el modelo Prisma.
 - Rutas en inglés y plural (`/purchase-orders/:id/approve`); el prefijo `/api/v1` lo pone `app.setup.ts`.
-- Pendiente hasta que exista `iam`: dejar `// TODO(iam): permiso <app-prefix>:<modulo>.<accion>` en el endpoint.
+- Autenticación y permisos (back-erp, `src/shared/infrastructure/auth/staff-auth.ts`): todo endpoint exige el JWT del personal por el guard global; agregar `@StaffAuth()` (Swagger) y `@RequirePermissions('<app-prefix>:<modulo>.<accion>')` con un permiso que exista en `prisma/seed/02_iam_approvals.sql` (si no existe, agregarlo a la semilla y asignarlo a los roles). El actor sale de `@CurrentStaff() staff` (`staff.userId`), nunca del body. `@Public()` solo para endpoints sin sesión (health, webhooks firmados).
 
 ## 4. Cerrar
 

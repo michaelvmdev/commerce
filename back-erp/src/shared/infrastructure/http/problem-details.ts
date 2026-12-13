@@ -10,7 +10,12 @@ import {
   type ValidationError,
 } from '@nestjs/common';
 import { type Request, type Response } from 'express';
-import { type DomainError, type DomainErrorKind, type Result } from '@commerce/kernel';
+import {
+  ConcurrencyConflictError,
+  type DomainError,
+  type DomainErrorKind,
+  type Result,
+} from '@commerce/kernel';
 
 /** Cuerpo de error RFC 9457 (Problem Details). */
 export interface ProblemDetails {
@@ -30,6 +35,7 @@ const STATUS_BY_KIND: Record<DomainErrorKind, number> = {
   business_rule: HttpStatus.UNPROCESSABLE_ENTITY,
   not_found: HttpStatus.NOT_FOUND,
   conflict: HttpStatus.CONFLICT,
+  unauthorized: HttpStatus.UNAUTHORIZED,
   forbidden: HttpStatus.FORBIDDEN,
 };
 
@@ -79,6 +85,8 @@ export class ProblemDetailsFilter implements ExceptionFilter {
     if (request.id !== undefined) problem.correlationId = String(request.id);
 
     if (problem.status >= 500) this.logger.error(exception);
+    // RFC 6750: un 401 indica el esquema de autenticación esperado.
+    if (problem.status === 401) response.setHeader('WWW-Authenticate', 'Bearer');
     response.status(problem.status).type('application/problem+json').json(problem);
   }
 
@@ -93,6 +101,15 @@ export class ProblemDetailsFilter implements ExceptionFilter {
         detail: error.message,
         code: error.code,
         ...(error.details ? { details: { ...error.details } } : {}),
+      };
+    }
+    if (exception instanceof ConcurrencyConflictError) {
+      return {
+        type: 'urn:problem:concurrency.conflict',
+        title: STATUS_CODES[409]!,
+        status: HttpStatus.CONFLICT,
+        detail: 'Otra operación modificó este recurso al mismo tiempo. Vuelve a intentarlo.',
+        code: 'concurrency.conflict',
       };
     }
     if (exception instanceof RequestValidationException) {

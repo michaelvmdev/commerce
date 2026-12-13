@@ -2,7 +2,7 @@
 
 API REST en **NestJS + TypeScript** que da servicio a `front-erp` (a través de su BFF). ERP **pequeño** para gestionar la operación del e-commerce en Perú. Arquitectura **hexagonal + DDD**. Stack, reglas comunes, despliegue en Vercel y requisitos de Perú en `../CLAUDE.md` (se carga automáticamente).
 
-**Estado:** capa de base de datos (`prisma/`: 143 tablas, migraciones con CHECK y triggers — partida doble, ledger inmutable, comprobantes inmutables, separación de funciones —, semillas, verificación) y **aplicación NestJS base** (fase 0): módulos `health` (`GET /api/v1/health`), `settings` (`GET /api/v1/settings/effective`, `GET /api/v1/settings/:kind/:key`, parámetros con vigencia; **sin auth hasta `iam`**) y `files` (casos de uso cableados, sin endpoints aún). Guía de BD en `../docs/database.md`.
+**Estado:** capa de base de datos (`prisma/`: 143 tablas, migraciones con CHECK y triggers — partida doble, ledger inmutable, comprobantes inmutables, separación de funciones —, semillas, verificación) y **aplicación NestJS base** (fase 0): módulos `health` (`GET /api/v1/health`, público), `settings` (`GET /api/v1/settings/effective`, `GET /api/v1/settings/:kind/:key`, parámetros con vigencia) y `files` (casos de uso cableados, sin endpoints aún). **Fase 1 en curso:** `iam` listo (ver «Auth»). Guía de BD en `../docs/database.md`.
 
 ## Datos de ejecución
 
@@ -59,7 +59,14 @@ Invariantes importantes:
 
 ## Auth
 
-- Mismo esquema JWT + refresh token rotado que el e-commerce, pero con usuarios y secretos **independientes**. 2FA obligatorio para `admin`.
+Módulo `iam` implementado (decisiones en `../docs/adr/0002-iam-jwt-es256-jose-guard-propio.md`):
+
+- **Guard global**: todo endpoint exige `Authorization: Bearer <JWT>` salvo `@Public()`. Permisos con `@RequirePermissions('erp:…')`, actor con `@CurrentStaff()` (`src/shared/infrastructure/auth/staff-auth.ts`).
+- Endpoints: `POST /auth/login` (contraseña + `totpCode` si tiene 2FA), `POST /auth/refresh` y `POST /auth/logout` (cookie `erp_refresh` + cabecera `X-CSRF-Token` igual a la cookie `erp_csrf`), `GET /auth/me`, `POST /auth/password`, `POST /auth/totp/enrollment` y `/confirm`, `POST /users` y `PUT /users/:id/roles` (`erp:users.manage`), `GET /.well-known/jwks.json` (público).
+- JWT **ES256** (15 min) con `aud` `erp` y `ecommerce`; claims en `packages/contracts` (`staffAccessTokenClaimsSchema`). Claves en `signing_keys`, privada cifrada con `IAM_ENCRYPTION_KEY` (obligatoria, 32 bytes en base64).
+- Usuario nuevo = contraseña temporal + `pending` (`password_change`, y `totp_enrollment` si es `admin`): hasta resolverlos solo responden `/auth/me`, `/auth/password` y `/auth/totp/*`.
+- Primer admin: `pnpm build` y luego `pnpm iam:bootstrap-admin --email <correo> --name "<nombre>"` (solo si no hay usuarios).
+- Bloqueo: 5 fallos → 15 min; intentos en `user_login_attempts`. Pendiente: rate limiting por IP, rotación de claves, suspender usuarios.
 - Roles iniciales: `admin`, `manager`, `warehouse`, `sales`, `billing`, `purchasing`, `payables`, `treasury`, `accountant`. Permisos verificados con guards por endpoint. **Separación de funciones**: nadie aprueba lo que creó (OC, pagos, asientos manuales, cuentas bancarias).
 - Auditoría: registrar quién y cuándo en operaciones sensibles (precios, ajustes de stock, comprobantes).
 

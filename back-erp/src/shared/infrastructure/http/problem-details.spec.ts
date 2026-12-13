@@ -5,7 +5,7 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
-import { DomainError, err, ok } from '@commerce/kernel';
+import { ConcurrencyConflictError, DomainError, err, ok } from '@commerce/kernel';
 import {
   DomainErrorException,
   ProblemDetailsFilter,
@@ -18,11 +18,16 @@ function run(
   exception: unknown,
   request: Record<string, unknown> = { originalUrl: '/api/v1/x', id: 'corr-1' },
 ) {
-  const sent: { status?: number; type?: string; body?: ProblemDetails } = {};
+  const sent: { status?: number; type?: string; body?: ProblemDetails; headers: Record<string, string> } = {
+    headers: {},
+  };
   const response = {
     status(code: number) {
       sent.status = code;
       return this;
+    },
+    setHeader(name: string, value: string) {
+      sent.headers[name] = value;
     },
     type(value: string) {
       sent.type = value;
@@ -46,6 +51,7 @@ describe('ProblemDetailsFilter', () => {
     ['validation', 422, DomainError.validation('x.invalid', 'Inválido')],
     ['business_rule', 422, DomainError.businessRule('x.rule', 'Regla')],
     ['conflict', 409, DomainError.conflict('x.conflict', 'Conflicto')],
+    ['unauthorized', 401, DomainError.unauthorized('x.unauthorized', 'No autenticado')],
     ['forbidden', 403, DomainError.forbidden('x.forbidden', 'Prohibido')],
   ])('traduce errores de dominio %s a %i con código estable', (_kind, status, error) => {
     const sent = run(new DomainErrorException(error));
@@ -59,6 +65,19 @@ describe('ProblemDetailsFilter', () => {
       instance: '/api/v1/x',
       correlationId: 'corr-1',
     });
+  });
+
+  it('en un 401 indica el esquema Bearer (RFC 6750)', () => {
+    const unauthorized = run(new DomainErrorException(DomainError.unauthorized('x', 'y')));
+    expect(unauthorized.headers).toEqual({ 'WWW-Authenticate': 'Bearer' });
+    expect(run(new DomainErrorException(DomainError.forbidden('x', 'y'))).headers).toEqual({});
+  });
+
+  it('traduce un conflicto de concurrencia optimista a 409 sin filtrar detalles', () => {
+    const sent = run(new ConcurrencyConflictError('Order', 'o-1'));
+    expect(sent.status).toBe(409);
+    expect(sent.body).toMatchObject({ code: 'concurrency.conflict', status: 409 });
+    expect(sent.body?.detail).not.toContain('o-1');
   });
 
   it('incluye los detalles del error de dominio', () => {

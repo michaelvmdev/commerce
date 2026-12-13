@@ -56,4 +56,4 @@ pnpm --filter ./<app> test
 pnpm depcruise
 ```
 
-Al terminar, resume qué tablas usa el módulo, qué endpoints expone y qué falta (auth/permisos si aún no existe `iam`).
+Al terminar, resume qué tablas usa el módulo, qué endpoints expone, con qué permisos (`@RequirePermissions`), y qué falta.

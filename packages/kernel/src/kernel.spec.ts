@@ -1,5 +1,6 @@
 import {
   AggregateRoot,
+  ConcurrencyConflictError,
   DomainError,
   Entity,
   FixedClock,
@@ -43,12 +44,26 @@ describe('Result', () => {
   });
 });
 
+describe('ConcurrencyConflictError', () => {
+  it('identifica el agregado y el id en conflicto', () => {
+    const error = new ConcurrencyConflictError('StaffUser', 'u-1');
+    expect(error).toBeInstanceOf(Error);
+    expect(error).toMatchObject({
+      name: 'ConcurrencyConflictError',
+      aggregate: 'StaffUser',
+      aggregateId: 'u-1',
+    });
+    expect(error.message).toBe('StaffUser u-1 fue modificado por otra operación');
+  });
+});
+
 describe('DomainError', () => {
   it.each([
     ['validation', DomainError.validation],
     ['not_found', DomainError.notFound],
     ['conflict', DomainError.conflict],
     ['business_rule', DomainError.businessRule],
+    ['unauthorized', DomainError.unauthorized],
     ['forbidden', DomainError.forbidden],
   ] as const)('crea errores de tipo %s con código y detalles', (kind, factory) => {
     const error = factory('some.code', 'mensaje', { field: 'x' });

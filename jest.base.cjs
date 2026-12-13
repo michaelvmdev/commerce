@@ -37,6 +37,7 @@ module.exports = function jestBase(packageDir) {
       '!src/**/*.module.ts',
       '!src/generated/**',
       '!src/main.ts',
+      '!src/cli/**',
     ],
     coverageThreshold: {
       global: { branches: 80, functions: 80, lines: 80, statements: 80 },

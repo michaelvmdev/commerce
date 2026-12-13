@@ -1,7 +1,7 @@
 import { Global, Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { SystemClock, UuidV7Generator } from '@commerce/kernel';
-import { AppConfig, validateEnv, type Env } from '../config/app-config';
+import { AppConfig, envSchema, validateEnv, type Env } from '../config/app-config';
 import { CLOCK, ID_GENERATOR } from './application/tokens';
 import { PrismaService } from './infrastructure/prisma/prisma.service';
 
@@ -13,17 +13,13 @@ import { PrismaService } from './infrastructure/prisma/prisma.service';
     {
       provide: AppConfig,
       inject: [ConfigService],
+      // ConfigModule ya validó y transformó el entorno (validateEnv); aquí solo se tipa.
       useFactory: (config: ConfigService<Env, true>) =>
-        new AppConfig({
-          NODE_ENV: config.get('NODE_ENV', { infer: true }),
-          PORT: config.get('PORT', { infer: true }),
-          DATABASE_URL: config.get('DATABASE_URL', { infer: true }),
-          CORS_ORIGINS: config.get('CORS_ORIGINS', { infer: true }),
-          LOG_LEVEL: config.get('LOG_LEVEL', { infer: true }),
-          SWAGGER_ENABLED: config.get('SWAGGER_ENABLED', { infer: true }),
-          FILE_STORAGE_DRIVER: config.get('FILE_STORAGE_DRIVER', { infer: true }),
-          FILE_STORAGE_LOCAL_DIR: config.get('FILE_STORAGE_LOCAL_DIR', { infer: true }),
-        }),
+        new AppConfig(
+          Object.fromEntries(
+            Object.keys(envSchema.shape).map((key) => [key, config.get(key as keyof Env, { infer: true })]),
+          ) as Env,
+        ),
     },
     { provide: CLOCK, useClass: SystemClock },
     {

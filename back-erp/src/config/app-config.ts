@@ -14,6 +14,20 @@ export const envSchema = z.object({
   SWAGGER_ENABLED: z.stringbool().default(true),
   FILE_STORAGE_DRIVER: z.enum(['local']).default('local'),
   FILE_STORAGE_LOCAL_DIR: z.string().min(1).default('.storage'),
+  /** `iss` de los JWT del personal (lo verifican back-erp y back-ecommerce). */
+  IAM_ISSUER: z.string().min(1).default('commerce-erp'),
+  /**
+   * Clave maestra AES-256 en base64 (32 bytes) que cifra las claves de firma y los
+   * secretos TOTP en la BD. Generar con:
+   * node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
+   */
+  IAM_ENCRYPTION_KEY: z
+    .base64()
+    .refine((value) => Buffer.from(value, 'base64').length === 32, 'debe ser de 32 bytes en base64'),
+  IAM_ACCESS_TOKEN_TTL_SECONDS: z.coerce.number().int().min(60).max(3600).default(900),
+  IAM_REFRESH_TOKEN_TTL_DAYS: z.coerce.number().int().min(1).max(30).default(7),
+  /** Cookies `Secure` (solo HTTPS). Desactivar solo en desarrollo local sin HTTPS. */
+  IAM_COOKIE_SECURE: z.stringbool().default(true),
 });
 
 export type Env = z.infer<typeof envSchema>;
@@ -36,6 +50,13 @@ export class AppConfig {
   readonly logLevel: Env['LOG_LEVEL'];
   readonly swaggerEnabled: boolean;
   readonly fileStorage: { driver: Env['FILE_STORAGE_DRIVER']; localDir: string };
+  readonly iam: {
+    readonly issuer: string;
+    readonly encryptionKey: Buffer;
+    readonly accessTokenTtlSeconds: number;
+    readonly refreshTokenTtlMs: number;
+    readonly cookieSecure: boolean;
+  };
 
   constructor(env: Env) {
     this.nodeEnv = env.NODE_ENV;
@@ -47,6 +68,13 @@ export class AppConfig {
     this.logLevel = env.LOG_LEVEL;
     this.swaggerEnabled = env.SWAGGER_ENABLED;
     this.fileStorage = { driver: env.FILE_STORAGE_DRIVER, localDir: env.FILE_STORAGE_LOCAL_DIR };
+    this.iam = {
+      issuer: env.IAM_ISSUER,
+      encryptionKey: Buffer.from(env.IAM_ENCRYPTION_KEY, 'base64'),
+      accessTokenTtlSeconds: env.IAM_ACCESS_TOKEN_TTL_SECONDS,
+      refreshTokenTtlMs: env.IAM_REFRESH_TOKEN_TTL_DAYS * 24 * 3_600_000,
+      cookieSecure: env.IAM_COOKIE_SECURE,
+    };
   }
 
   get isProduction(): boolean {

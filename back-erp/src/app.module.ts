@@ -3,6 +3,7 @@ import { LoggerModule } from 'nestjs-pino';
 import { AppConfig } from './config/app-config';
 import { FilesModule } from './modules/files/files.module';
 import { HealthModule } from './modules/health/health.module';
+import { IamModule } from './modules/iam/iam.module';
 import { SettingsModule } from './modules/settings/settings.module';
 import { loggerParams } from './shared/infrastructure/http/logger.config';
 import { SharedModule } from './shared/shared.module';
@@ -12,6 +13,7 @@ import { SharedModule } from './shared/shared.module';
     SharedModule,
     LoggerModule.forRootAsync({ inject: [AppConfig], useFactory: loggerParams }),
     HealthModule,
+    IamModule,
     SettingsModule,
     FilesModule,
   ],

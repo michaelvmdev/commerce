@@ -3,10 +3,17 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
+import { CommandBus } from '@nestjs/cqrs';
+import { createLocalJWKSet, jwtVerify } from 'jose';
 import request from 'supertest';
 import { DeleteFile, GetFileContent, UploadFile } from '@commerce/files';
-import { UUID_PATTERN, unwrap } from '@commerce/kernel';
+import { type DomainError, type Result, UUID_PATTERN, unwrap } from '@commerce/kernel';
 import { configureApp } from '../src/app.setup';
+import {
+  BootstrapAdminCommand,
+  type CreatedStaffUser,
+} from '../src/modules/iam/application/user-administration';
+import { base32Decode, totpAt } from '../src/modules/iam/infrastructure/security/totp';
 import { PrismaService } from '../src/shared/infrastructure/prisma/prisma.service';
 import { startTestDatabase, type TestDatabase } from './support/database';
 
@@ -23,6 +30,7 @@ describe('ERP API (e2e con PostgreSQL real)', () => {
       DATABASE_URL: db.url,
       LOG_LEVEL: 'silent',
       FILE_STORAGE_LOCAL_DIR: storageDir,
+      IAM_ENCRYPTION_KEY: Buffer.alloc(32, 3).toString('base64'),
     });
     // Import dinámico: ConfigModule.forRoot valida el entorno al cargar AppModule,
     // así que debe ocurrir después de apuntar DATABASE_URL al contenedor.
@@ -41,6 +49,249 @@ describe('ERP API (e2e con PostgreSQL real)', () => {
 
   const http = () => request(app.getHttpServer());
 
+  /** Cookies de un Set-Cookie: nombre → { value, atributos en minúsculas }. */
+  function cookiesOf(res: request.Response): Record<string, { value: string; attributes: string }> {
+    const header = res.headers['set-cookie'] as unknown as string[] | undefined;
+    return Object.fromEntries(
+      (header ?? []).map((cookie) => {
+        const [pair, ...attributes] = cookie.split(';');
+        const [name, ...value] = pair!.split('=');
+        return [name!.trim(), { value: value.join('='), attributes: attributes.join(';').toLowerCase() }];
+      }),
+    );
+  }
+
+  /** Cabeceras para /auth/refresh y /auth/logout: cookies de sesión + CSRF (lo que envía el BFF). */
+  const sessionHeaders = (session: { refresh: string; csrf: string }) => ({
+    Cookie: `erp_refresh=${session.refresh}; erp_csrf=${session.csrf}`,
+    'X-CSRF-Token': session.csrf,
+  });
+  const sessionFrom = (res: request.Response) => {
+    const cookies = cookiesOf(res);
+    return { refresh: cookies.erp_refresh!.value, csrf: cookies.erp_csrf!.value };
+  };
+
+  let adminToken = '';
+  const ADMIN_PASSWORD = 'caballo correcto bateria grapa';
+  let totpSecret = '';
+  const totpNow = () => totpAt(base32Decode(totpSecret), new Date());
+
+  describe('iam: primer admin, contraseña temporal, 2FA obligatorio y refresh rotado', () => {
+    let admin: CreatedStaffUser;
+    let session: { refresh: string; csrf: string };
+    let token = '';
+    const bearer = () => ({ Authorization: `Bearer ${token}` });
+
+    it('crea el primer administrador (comando iam:bootstrap-admin) solo una vez', async () => {
+      const bus = app.get(CommandBus);
+      admin = unwrap(
+        await bus.execute<BootstrapAdminCommand, Result<CreatedStaffUser, DomainError>>(
+          new BootstrapAdminCommand('admin@empresa.pe', 'Dueña de la Empresa'),
+        ),
+      );
+      const again = await bus.execute<BootstrapAdminCommand, Result<CreatedStaffUser, DomainError>>(
+        new BootstrapAdminCommand('otro@empresa.pe', 'Otro'),
+      );
+      expect(again.ok ? null : again.error.code).toBe('iam.already_bootstrapped');
+    });
+
+    it('rechaza credenciales inválidas con 401 Problem Details y WWW-Authenticate', async () => {
+      const res = await http()
+        .post('/api/v1/auth/login')
+        .send({ email: 'admin@empresa.pe', password: 'no es la clave' })
+        .expect(401);
+      expect(res.headers['www-authenticate']).toBe('Bearer');
+      expect(res.body).toMatchObject({ code: 'iam.invalid_credentials', status: 401 });
+    });
+
+    it('entra con la contraseña temporal: cookies seguras y pasos pendientes', async () => {
+      const res = await http()
+        .post('/api/v1/auth/login')
+        .send({ email: 'ADMIN@empresa.pe', password: admin.temporaryPassword })
+        .expect(200);
+      expect(res.body).toMatchObject({
+        tokenType: 'Bearer',
+        pending: ['password_change', 'totp_enrollment'],
+      });
+      expect(res.headers['cache-control']).toBe('no-store');
+
+      const cookies = cookiesOf(res);
+      expect(cookies.erp_refresh!.attributes).toContain('httponly');
+      expect(cookies.erp_refresh!.attributes).toContain('secure');
+      expect(cookies.erp_refresh!.attributes).toContain('samesite=strict');
+      expect(cookies.erp_refresh!.attributes).toContain('path=/api/v1/auth');
+      expect(cookies.erp_csrf!.attributes).not.toContain('httponly');
+      token = res.body.accessToken;
+    });
+
+    it('con pasos pendientes solo permite resolverlos', async () => {
+      const blocked = await http().get('/api/v1/settings/effective').set(bearer()).expect(403);
+      expect(blocked.body).toMatchObject({
+        code: 'auth.pending_steps',
+        details: { pending: ['password_change', 'totp_enrollment'] },
+      });
+
+      const me = await http().get('/api/v1/auth/me').set(bearer()).expect(200);
+      expect(me.body).toMatchObject({
+        email: 'admin@empresa.pe',
+        status: 'invited',
+        roles: ['admin'],
+        totpEnabled: false,
+      });
+      expect(me.body.permissions).toEqual(
+        expect.arrayContaining(['erp:users.manage', 'ecommerce:promotions.write']),
+      );
+    });
+
+    it('cambia la contraseña temporal (valida la política)', async () => {
+      const weak = await http()
+        .post('/api/v1/auth/password')
+        .set(bearer())
+        .send({ currentPassword: admin.temporaryPassword, newPassword: 'corta' })
+        .expect(422);
+      expect(weak.body.code).toBe('iam.password_too_short');
+
+      const res = await http()
+        .post('/api/v1/auth/password')
+        .set(bearer())
+        .send({ currentPassword: admin.temporaryPassword, newPassword: ADMIN_PASSWORD })
+        .expect(200);
+      expect(res.body.pending).toEqual(['totp_enrollment']);
+      token = res.body.accessToken;
+      session = sessionFrom(res);
+    });
+
+    it('activa 2FA con la app autenticadora', async () => {
+      const start = await http().post('/api/v1/auth/totp/enrollment').set(bearer()).expect(201);
+      expect(start.body.otpauthUri).toMatch(/^otpauth:\/\/totp\//);
+      totpSecret = start.body.secret;
+
+      const wrong = await http()
+        .post('/api/v1/auth/totp/enrollment/confirm')
+        .set(bearer())
+        .send({ code: totpNow() === '000000' ? '111111' : '000000' })
+        .expect(422);
+      expect(wrong.body.code).toBe('iam.invalid_totp');
+      await http()
+        .post('/api/v1/auth/totp/enrollment/confirm')
+        .set(bearer())
+        .send({ code: totpNow() })
+        .expect(204);
+    });
+
+    it('el refresh exige CSRF, rota el token y refleja el 2FA activo', async () => {
+      const noCsrf = await http()
+        .post('/api/v1/auth/refresh')
+        .set('Cookie', `erp_refresh=${session.refresh}; erp_csrf=${session.csrf}`)
+        .expect(403);
+      expect(noCsrf.body.code).toBe('auth.csrf_mismatch');
+
+      const res = await http().post('/api/v1/auth/refresh').set(sessionHeaders(session)).expect(200);
+      expect(res.body.pending).toEqual([]);
+      const rotated = sessionFrom(res);
+      expect(rotated.refresh).not.toBe(session.refresh);
+
+      // Reutilizar el refresh anterior = robo probable: se revoca toda la familia.
+      const reused = await http().post('/api/v1/auth/refresh').set(sessionHeaders(session)).expect(401);
+      expect(reused.body.code).toBe('iam.refresh_token_reused');
+      expect(cookiesOf(reused).erp_refresh!.attributes).toContain('expires=thu, 01 jan 1970');
+      await http().post('/api/v1/auth/refresh').set(sessionHeaders(rotated)).expect(401);
+    });
+
+    it('con 2FA activo el login pide el código', async () => {
+      const missing = await http()
+        .post('/api/v1/auth/login')
+        .send({ email: 'admin@empresa.pe', password: ADMIN_PASSWORD })
+        .expect(401);
+      expect(missing.body.code).toBe('iam.totp_required');
+
+      const res = await http()
+        .post('/api/v1/auth/login')
+        .send({ email: 'admin@empresa.pe', password: ADMIN_PASSWORD, totpCode: totpNow() })
+        .expect(200);
+      expect(res.body.pending).toEqual([]);
+      adminToken = res.body.accessToken;
+      session = sessionFrom(res);
+    });
+
+    it('publica el JWKS y back-ecommerce puede verificar el token solo con la clave pública', async () => {
+      const jwks = await http().get('/api/v1/.well-known/jwks.json').expect(200);
+      expect(jwks.headers['cache-control']).toBe('public, max-age=300');
+      expect(jwks.body.keys[0]).toMatchObject({ kty: 'EC', crv: 'P-256', alg: 'ES256', use: 'sig' });
+      expect(jwks.body.keys[0]).not.toHaveProperty('d');
+
+      const { payload } = await jwtVerify(adminToken, createLocalJWKSet(jwks.body), {
+        issuer: 'commerce-erp',
+        audience: 'ecommerce',
+      });
+      expect(payload).toMatchObject({ email: 'admin@empresa.pe', amr: ['pwd', 'otp'] });
+      expect(payload.permissions).toContain('ecommerce:promotions.write');
+    });
+
+    it('el admin da de alta personal y gestiona sus roles', async () => {
+      const auth = { Authorization: `Bearer ${adminToken}` };
+      const created = await http()
+        .post('/api/v1/users')
+        .set(auth)
+        .send({ email: 'luis@empresa.pe', fullName: 'Luis Quispe', roles: ['sales'] })
+        .expect(201);
+      expect(created.body).toMatchObject({ email: 'luis@empresa.pe', temporaryPassword: expect.any(String) });
+
+      const duplicated = await http()
+        .post('/api/v1/users')
+        .set(auth)
+        .send({ email: 'luis@empresa.pe', fullName: 'Luis Quispe', roles: ['sales'] })
+        .expect(409);
+      expect(duplicated.body.code).toBe('iam.email_taken');
+
+      await http()
+        .put(`/api/v1/users/${created.body.id}/roles`)
+        .set(auth)
+        .send({ roles: ['sales', 'billing'] })
+        .expect(204);
+      const assignments = await app
+        .get(PrismaService)
+        .userRole.findMany({ where: { userId: created.body.id }, include: { role: true } });
+      expect(assignments.map((a) => [a.role.code, a.assignedByUserId]).sort()).toEqual([
+        ['billing', admin.id],
+        ['sales', admin.id],
+      ]);
+      const own = await http()
+        .put(`/api/v1/users/${admin.id}/roles`)
+        .set(auth)
+        .send({ roles: ['sales'] })
+        .expect(403);
+      expect(own.body.code).toBe('iam.cannot_change_own_roles');
+
+      // Sin el permiso erp:users.manage no se puede administrar usuarios.
+      const login = await http()
+        .post('/api/v1/auth/login')
+        .send({ email: 'luis@empresa.pe', password: created.body.temporaryPassword })
+        .expect(200);
+      const changed = await http()
+        .post('/api/v1/auth/password')
+        .set({ Authorization: `Bearer ${login.body.accessToken}` })
+        .send({ currentPassword: created.body.temporaryPassword, newPassword: 'la llama sube al nevado' })
+        .expect(200);
+      const forbidden = await http()
+        .post('/api/v1/users')
+        .set({ Authorization: `Bearer ${changed.body.accessToken}` })
+        .send({ email: 'x@empresa.pe', fullName: 'X Y', roles: [] })
+        .expect(403);
+      expect(forbidden.body).toMatchObject({
+        code: 'auth.missing_permissions',
+        details: { missing: ['erp:users.manage'] },
+      });
+    });
+
+    it('cerrar sesión revoca el refresh token y borra las cookies', async () => {
+      const res = await http().post('/api/v1/auth/logout').set(sessionHeaders(session)).expect(204);
+      expect(cookiesOf(res).erp_refresh!.attributes).toContain('expires=thu, 01 jan 1970');
+      const after = await http().post('/api/v1/auth/refresh').set(sessionHeaders(session)).expect(401);
+      expect(after.body.code).toBe('iam.invalid_refresh_token');
+    });
+  });
+
   describe('salud, seguridad y correlation id', () => {
     it('GET /health responde ok con la base de datos arriba', async () => {
       const res = await http().get('/api/v1/health').expect(200);
@@ -58,8 +309,16 @@ describe('ERP API (e2e con PostgreSQL real)', () => {
   });
 
   describe('settings (parámetros con vigencia desde las semillas)', () => {
+    it('exige el token del personal', async () => {
+      const res = await http().get('/api/v1/settings/effective').expect(401);
+      expect(res.body.code).toBe('auth.missing_token');
+    });
+
     it('lista los parámetros vigentes en una fecha', async () => {
-      const res = await http().get('/api/v1/settings/effective?date=2026-12-10').expect(200);
+      const res = await http()
+        .get('/api/v1/settings/effective?date=2026-12-10')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .expect(200);
       const byKey = Object.fromEntries(
         res.body.settings.map((s: { key: string; value: unknown }) => [s.key, s.value]),
       );
@@ -71,25 +330,40 @@ describe('ERP API (e2e con PostgreSQL real)', () => {
     });
 
     it('usa el valor que estaba vigente en una fecha pasada', async () => {
-      const res = await http().get('/api/v1/settings/tax_parameter/uit?date=2025-06-01').expect(200);
+      const res = await http()
+        .get('/api/v1/settings/tax_parameter/uit?date=2025-06-01')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .expect(200);
       expect(res.body).toMatchObject({ key: 'uit', value: '5350', validTo: '2025-12-31' });
     });
 
     it('responde 404 en Problem Details si no hay valor vigente', async () => {
-      const res = await http().get('/api/v1/settings/tax_parameter/no_existe').expect(404);
+      const res = await http()
+        .get('/api/v1/settings/tax_parameter/no_existe')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .expect(404);
       expect(res.headers['content-type']).toContain('application/problem+json');
       expect(res.body).toMatchObject({ code: 'setting.not_effective', status: 404 });
       expect(res.body.correlationId).toMatch(UUID_PATTERN);
     });
 
     it('valida la entrada y rechaza parámetros desconocidos (422)', async () => {
-      const bad = await http().get('/api/v1/settings/effective?date=10-12-2026').expect(422);
+      const bad = await http()
+        .get('/api/v1/settings/effective?date=10-12-2026')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .expect(422);
       expect(bad.body.errors).toEqual([
         { field: 'date', messages: ['date debe tener el formato YYYY-MM-DD'] },
       ]);
-      const extra = await http().get('/api/v1/settings/effective?hack=1').expect(422);
+      const extra = await http()
+        .get('/api/v1/settings/effective?hack=1')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .expect(422);
       expect(extra.body.errors[0].field).toBe('hack');
-      await http().get('/api/v1/settings/otro_tipo/uit').expect(422);
+      await http()
+        .get('/api/v1/settings/otro_tipo/uit')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .expect(422);
     });
   });
 
@@ -106,6 +380,10 @@ describe('ERP API (e2e con PostgreSQL real)', () => {
         '/api/v1/health',
         '/api/v1/settings/effective',
         '/api/v1/settings/{kind}/{key}',
+        '/api/v1/auth/login',
+        '/api/v1/auth/refresh',
+        '/api/v1/users',
+        '/api/v1/.well-known/jwks.json',
       ]),
     );
   });
