@@ -6,6 +6,7 @@ import { Test } from '@nestjs/testing';
 import { CommandBus } from '@nestjs/cqrs';
 import { createLocalJWKSet, jwtVerify } from 'jose';
 import request from 'supertest';
+import { parseIntegrationEvent, verifyIntegrationWebhook } from '@commerce/contracts';
 import { DeleteFile, GetFileContent, UploadFile } from '@commerce/files';
 import { type DomainError, type Result, UUID_PATTERN, unwrap } from '@commerce/kernel';
 import { configureApp } from '../src/app.setup';
@@ -16,14 +17,21 @@ import {
 import { base32Decode, totpAt } from '../src/modules/iam/infrastructure/security/totp';
 import { PrismaService } from '../src/shared/infrastructure/prisma/prisma.service';
 import { startTestDatabase, type TestDatabase } from './support/database';
+import { startEventReceiver } from './support/event-receiver';
+
+const EVENTS_SECRET = 'e2e-integration-secret-0123456789abcdef';
+const CRON_SECRET = 'e2e-cron-secret-0123456789';
 
 describe('ERP API (e2e con PostgreSQL real)', () => {
   let app: INestApplication;
   let db: TestDatabase;
   let storageDir: string;
+  let receiver: Awaited<ReturnType<typeof startEventReceiver>>;
 
   beforeAll(async () => {
     db = await startTestDatabase();
+    // Hace de endpoint de eventos de back-ecommerce (el relay le entrega el outbox).
+    receiver = await startEventReceiver();
     storageDir = await mkdtemp(join(tmpdir(), 'erp-files-'));
     Object.assign(process.env, {
       NODE_ENV: 'test',
@@ -31,6 +39,11 @@ describe('ERP API (e2e con PostgreSQL real)', () => {
       LOG_LEVEL: 'silent',
       FILE_STORAGE_LOCAL_DIR: storageDir,
       IAM_ENCRYPTION_KEY: Buffer.alloc(32, 3).toString('base64'),
+      ECOMMERCE_EVENTS_URL: receiver.url.href,
+      INTEGRATION_EVENTS_SECRET: EVENTS_SECRET,
+      CRON_SECRET,
+      // Las pruebas de products revisan el outbox antes de publicar: solo publica el Cron.
+      OUTBOX_RELAY_AFTER_REQUEST: 'false',
     });
     // Import dinámico: ConfigModule.forRoot valida el entorno al cargar AppModule,
     // así que debe ocurrir después de apuntar DATABASE_URL al contenedor.
@@ -44,6 +57,7 @@ describe('ERP API (e2e con PostgreSQL real)', () => {
   afterAll(async () => {
     await app?.close();
     await db?.stop();
+    await receiver?.close();
     await rm(storageDir, { recursive: true, force: true });
   });
 
@@ -642,6 +656,80 @@ describe('ERP API (e2e con PostgreSQL real)', () => {
       expect(archived.body.items[0].variants.every((v: { status: string }) => v.status === 'archived')).toBe(
         true,
       );
+    });
+  });
+
+  describe('integration (relay del outbox hacia back-ecommerce)', () => {
+    const relay = (token?: string) => {
+      const req = http().get('/api/v1/internal/outbox/relay');
+      return token === undefined ? req : req.set('Authorization', `Bearer ${token}`);
+    };
+    const pending = () => app.get(PrismaService).outboxEvent.findMany({ where: { publishedAt: null } });
+
+    it('el endpoint del Cron exige CRON_SECRET', async () => {
+      await relay().expect(401);
+      await relay('otro-secreto-cualquiera').expect(401);
+      expect(receiver.received).toHaveLength(0);
+    });
+
+    it('si back-ecommerce falla, reintenta con espera y guarda el error', async () => {
+      const before = await pending();
+      expect(before.length).toBeGreaterThan(0);
+      receiver.respondWith(503);
+
+      const res = await relay(CRON_SECRET).expect(200);
+      expect(res.body).toEqual({ claimed: before.length, published: 0, failed: before.length, parked: 0 });
+      const after = await pending();
+      expect(after.every((row) => row.attempts === 1 && row.lastError?.startsWith('HTTP 503'))).toBe(true);
+      expect(after.every((row) => row.nextAttemptAt.getTime() > Date.now())).toBe(true);
+
+      // Todavía en espera: el siguiente barrido no los toma.
+      await relay(CRON_SECRET).expect(200, { claimed: 0, published: 0, failed: 0, parked: 0 });
+    });
+
+    it('entrega cada evento firmado, en orden, y lo marca publicado', async () => {
+      const prisma = app.get(PrismaService);
+      await prisma.outboxEvent.updateMany({
+        where: { publishedAt: null },
+        data: { nextAttemptAt: new Date(0) },
+      });
+      receiver.respondWith(200);
+      receiver.received.length = 0;
+      const total = (await pending()).length;
+
+      const res = await relay(CRON_SECRET).expect(200);
+      expect(res.body).toMatchObject({ claimed: total, published: total, failed: 0 });
+      expect(await pending()).toHaveLength(0);
+
+      expect(receiver.received).toHaveLength(total);
+      const events = [];
+      for (const { headers, body } of receiver.received) {
+        const verified = await verifyIntegrationWebhook({
+          id: headers['webhook-id'],
+          timestamp: headers['webhook-timestamp'],
+          signature: headers['webhook-signature'],
+          body,
+          secrets: [EVENTS_SECRET],
+          now: new Date(),
+        });
+        expect(verified).toEqual({ ok: true });
+        const parsed = parseIntegrationEvent(JSON.parse(body));
+        expect(parsed.ok).toBe(true);
+        if (parsed.ok) {
+          expect(parsed.event.producer).toBe('erp');
+          expect(parsed.event.eventId).toBe(headers['webhook-id']);
+          events.push(parsed.event);
+        }
+      }
+      const times = events.map((event) => event.occurredAt);
+      expect(times).toEqual([...times].sort());
+      expect(events.map((event) => event.eventType)).toEqual(
+        expect.arrayContaining(['ProductCreated', 'ProductUpdated', 'PriceChanged']),
+      );
+
+      // Nada pendiente: un nuevo barrido no envía nada.
+      await relay(CRON_SECRET).expect(200, { claimed: 0, published: 0, failed: 0, parked: 0 });
+      expect(receiver.received).toHaveLength(total);
     });
   });
 

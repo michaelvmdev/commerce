@@ -4,12 +4,24 @@ import { join } from 'node:path';
 import { type INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
+import { integrationWebhookHeaders } from '@commerce/contracts';
 import { DeleteFile, GetFileContent, UploadFile } from '@commerce/files';
 import { UUID_PATTERN, unwrap } from '@commerce/kernel';
 import { configureApp } from '../src/app.setup';
 import { PrismaService } from '../src/shared/infrastructure/prisma/prisma.service';
 import { startTestDatabase, type TestDatabase } from './support/database';
+import {
+  PRODUCT_ID,
+  VARIANT_L,
+  VARIANT_M,
+  priceChanged,
+  productCreated,
+  productUpdated,
+  settingsChanged,
+} from './support/erp-events';
 import { startJwksServer, TEST_ISSUER, TestStaffTokenIssuer } from './support/staff-tokens';
+
+const EVENTS_SECRET = 'e2e-integration-secret-0123456789abcdef';
 
 describe('E-commerce API (e2e con PostgreSQL real)', () => {
   let app: INestApplication;
@@ -31,12 +43,13 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
       FILE_STORAGE_LOCAL_DIR: storageDir,
       ERP_JWKS_URL: jwksServer.url.href,
       STAFF_TOKEN_ISSUER: TEST_ISSUER,
+      INTEGRATION_EVENTS_SECRET: EVENTS_SECRET,
     });
     // Import dinámico: ConfigModule.forRoot valida el entorno al cargar AppModule,
     // así que debe ocurrir después de apuntar DATABASE_URL al contenedor.
     const { AppModule } = await import('../src/app.module.js');
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
-    app = moduleRef.createNestApplication({ bufferLogs: true });
+    app = moduleRef.createNestApplication({ bufferLogs: true, rawBody: true });
     configureApp(app, 'Commerce E-commerce API');
     await app.init();
   });
@@ -149,6 +162,182 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
 
     it('health sigue siendo público', async () => {
       await http().get('/api/v1/health').expect(200);
+    });
+  });
+  describe('integration (eventos del ERP firmados → catálogo)', () => {
+    const prisma = () => app.get(PrismaService);
+
+    async function deliver(
+      event: object,
+      status: number,
+      options: { secret?: string; tamper?: boolean } = {},
+    ) {
+      const body = JSON.stringify(event);
+      const headers = await integrationWebhookHeaders({
+        id: (event as { eventId: string }).eventId,
+        timestamp: Math.floor(Date.now() / 1000),
+        body,
+        secret: options.secret ?? EVENTS_SECRET,
+      });
+      return http()
+        .post('/api/v1/integration/erp-events')
+        .set(headers)
+        .set('Content-Type', 'application/json')
+        .send(options.tamper ? body.replace('Polo', 'Pol0') : body)
+        .expect(status);
+    }
+
+    it('rechaza envíos sin firma o con firma inválida', async () => {
+      const event = productCreated();
+      const unsigned = await http()
+        .post('/api/v1/integration/erp-events')
+        .set('Content-Type', 'application/json')
+        .send(JSON.stringify(event))
+        .expect(401);
+      expect(unsigned.body.detail).toContain('missing_headers');
+      await deliver(event, 401, { secret: 'otro-secreto-de-32-caracteres-xxxxxx' });
+      await deliver(event, 401, { tamper: true });
+      expect(await prisma().product.count({ where: { id: PRODUCT_ID } })).toBe(0);
+    });
+
+    it('un precio que llega antes que su producto pide reintento (409) sin registrarse', async () => {
+      const early = priceChanged();
+      const res = await deliver(early, 409);
+      expect(res.body.code).toBe('catalog.variant_not_synced');
+      expect(await prisma().processedEvent.count({ where: { eventId: early.eventId } })).toBe(0);
+    });
+
+    it('ProductCreated crea la ficha en borrador con variantes y opciones; repetido = duplicate', async () => {
+      const created = productCreated();
+      expect((await deliver(created, 200)).body).toEqual({
+        eventId: created.eventId,
+        eventType: 'ProductCreated',
+        outcome: 'applied',
+      });
+      expect((await deliver(created, 200)).body).toEqual({
+        eventId: created.eventId,
+        eventType: 'ProductCreated',
+        outcome: 'duplicate',
+      });
+
+      const product = await prisma().product.findUniqueOrThrow({
+        where: { id: PRODUCT_ID },
+        include: {
+          options: { include: { values: true }, orderBy: { position: 'asc' } },
+          variants: {
+            include: { optionValues: { include: { optionValue: { include: { option: true } } } } },
+            orderBy: { position: 'asc' },
+          },
+        },
+      });
+      expect(product).toMatchObject({
+        title: 'Polo Niño Algodón',
+        slug: 'polo-nino-algodon',
+        kind: 'variant',
+        publicationStatus: 'draft',
+        erpStatus: 'active',
+        isSellable: true,
+        sourceVersion: 0n,
+      });
+      expect(
+        product.options.map((option) => [option.name, option.values.map((v) => v.value).sort()]),
+      ).toEqual([
+        ['Talla', ['L', 'M']],
+        ['Color', ['Rojo']],
+      ]);
+      expect(product.variants.map((variant) => [variant.id, variant.sku, variant.weightGrams])).toEqual([
+        [VARIANT_M, 'POLO-NINO-M', 180],
+        [VARIANT_L, 'POLO-NINO-L', 200],
+      ]);
+      const optionsOfM = Object.fromEntries(
+        product.variants[0]!.optionValues.map((link) => [
+          link.optionValue.option.name,
+          link.optionValue.value,
+        ]),
+      );
+      expect(optionsOfM).toEqual({ Talla: 'M', Color: 'Rojo' });
+    });
+
+    it('PriceChanged guarda el precio con IGV; una versión atrasada se ignora', async () => {
+      await deliver(priceChanged({ version: 2, priceCents: 4590 }), 200);
+      const stale = await deliver(priceChanged({ version: 1, priceCents: 9990 }), 200);
+      expect(stale.body.outcome).toBe('stale');
+
+      const price = await prisma().variantPrice.findUniqueOrThrow({
+        where: { variantId_priceListCode: { variantId: VARIANT_M, priceListCode: 'DEFAULT' } },
+      });
+      expect(price).toMatchObject({
+        priceCents: 4590n,
+        compareAtPriceCents: 5990n,
+        currency: 'PEN',
+        taxCategory: 'gravado',
+        sourceVersion: 2n,
+      });
+    });
+
+    it('ProductUpdated actualiza lo que es del ERP y respeta lo que es de la tienda; archivar oculta', async () => {
+      await prisma().product.update({
+        where: { id: PRODUCT_ID },
+        data: { title: 'Polo para niño 100% algodón', publicationStatus: 'published' },
+      });
+      const variants = productUpdated().payload.variants;
+      const renamed = productUpdated({
+        version: 1,
+        name: 'Polo Niño (nuevo nombre ERP)',
+        variants: [{ ...variants[0]!, isSellable: false }, variants[1]!],
+      });
+      await deliver(renamed, 200);
+      let product = await prisma().product.findUniqueOrThrow({ where: { id: PRODUCT_ID } });
+      expect(product).toMatchObject({
+        title: 'Polo para niño 100% algodón',
+        publicationStatus: 'published',
+        sourceVersion: 1n,
+      });
+      expect(await prisma().variant.findUniqueOrThrow({ where: { id: VARIANT_M } })).toMatchObject({
+        isSellable: false,
+      });
+
+      const archived = productUpdated({
+        version: 3,
+        status: 'archived',
+        variants: variants.map((variant) => ({ ...variant, status: 'archived' as const })),
+      });
+      await deliver(archived, 200);
+      // Llega tarde una versión intermedia: se descarta.
+      const late = await deliver(productUpdated({ version: 2 }), 200);
+      expect(late.body.outcome).toBe('stale');
+
+      product = await prisma().product.findUniqueOrThrow({ where: { id: PRODUCT_ID } });
+      expect(product).toMatchObject({
+        erpStatus: 'archived',
+        publicationStatus: 'hidden',
+        isSellable: false,
+        sourceVersion: 3n,
+      });
+    });
+
+    it('rechaza eventos sin consumidor o que no cumplen el contrato (422)', async () => {
+      const unsupported = await deliver(settingsChanged(), 422);
+      expect(unsupported.body.code).toBe('integration.unsupported_event');
+      const invalid = await deliver({ ...productCreated(), payload: { productId: 'x' } }, 422);
+      expect(invalid.body.code).toBe('integration.invalid_event');
+    });
+
+    it('otro producto con el mismo nombre recibe un slug distinto', async () => {
+      const otherId = '0193a1b2-c3d4-7e5f-8a6b-00000000a002';
+      const twin = productCreated({
+        productId: otherId,
+        variants: [
+          {
+            ...productCreated().payload.variants[0]!,
+            variantId: '0193a1b2-c3d4-7e5f-8a6b-00000000b003',
+            sku: 'POLO-NINO-M-2',
+          },
+        ],
+      });
+      await deliver(twin, 200);
+      const product = await prisma().product.findUniqueOrThrow({ where: { id: otherId } });
+      expect(product.slug).toBe('polo-nino-algodon-0000a002');
     });
   });
 });

@@ -2,7 +2,7 @@
 
 API REST en **NestJS + TypeScript** que da servicio a `front-ecommerce` (a través de su BFF). Arquitectura **hexagonal + DDD**. Stack, reglas comunes, despliegue en Vercel y requisitos de Perú en `../CLAUDE.md` (se carga automáticamente).
 
-**Estado:** capa de base de datos (`prisma/`: 119 tablas, migraciones, semillas, verificación) y **aplicación NestJS base** (fase 0): módulos `health` (`GET /api/v1/health`, público), `files` (casos de uso cableados, sin endpoints aún) y `backoffice` (`GET /api/v1/backoffice/me`). **Fase 1:** verificación de los JWT del personal lista (ver «Auth»); falta la identidad de clientes. Guía de BD en `../docs/database.md`.
+**Estado:** capa de base de datos (`prisma/`: 119 tablas, migraciones, semillas, verificación) y **aplicación NestJS base** (fase 0): módulos `health` (`GET /api/v1/health`, público), `files` (casos de uso cableados, sin endpoints aún) y `backoffice` (`GET /api/v1/backoffice/me`). **Fase 1:** verificación de los JWT del personal lista (ver «Auth»), recepción de eventos del ERP y proyección del catálogo (ver «Integración con el ERP»); falta la identidad de clientes y la ficha editable/publicación. Guía de BD en `../docs/database.md`.
 
 ## Datos de ejecución
 
@@ -40,9 +40,11 @@ Agregados clave: `Customer`, `Product`, `Cart`, `Promotion`, `Order`, `Payment`,
 
 ## Integración con el ERP
 
-- **Publica:** `OrderPlaced`, `OrderPaid` (con datos del cargo Culqi), `OrderCancelled`, `ReturnRequested`, `RefundCompleted`, `ChargeDisputed`/`DisputeResolved`, `ComplaintFiled` (Outbox → Vercel Queues; esquemas en `packages/contracts`). Lista completa en `../docs/domain/12-modelo-de-datos-conceptual.md` §4.
+- **Publica:** `OrderPlaced`, `OrderPaid` (con datos del cargo Culqi), `OrderCancelled`, `ReturnRequested`, `RefundCompleted`, `ChargeDisputed`/`DisputeResolved`, `ComplaintFiled` (Outbox → POST firmado al ERP, ADR 0003; esquemas en `packages/contracts`). Lista completa en `../docs/domain/12-modelo-de-datos-conceptual.md` §4.
 - **Consume:** `ProductUpdated`, `PriceChanged`, `StockUpdated`, `ShipmentDispatched`/`ShipmentDelivered`, `InvoiceIssued` (para enviar el comprobante al cliente), `ReturnInspected`/`RefundApproved`.
 - El ERP se trata como un sistema externo: solo a través de un puerto + adaptador, nunca su BD.
+- **Recepción** (módulo `integration`, ADR 0003): `POST /api/v1/integration/erp-events` (`@Public()`, fuera de Swagger) verifica la firma HMAC sobre el cuerpo crudo (`rawBody: true` en `main.ts` y en los e2e) con `INTEGRATION_EVENTS_SECRET` (+ `INTEGRATION_EVENTS_PREVIOUS_SECRET` al rotar), valida el contrato y reparte a cada `ErpEventHandler` (`src/shared/application/erp-events.ts`). Respuestas: 200 `applied`/`duplicate`/`stale`, 401 firma, 409 reintentar, 422 inválido o sin consumidor, 503 sin secreto. Nuevo consumidor = implementar `ErpEventHandler` y sumarlo en `IntegrationModule`.
+- **Catálogo** (`catalog`): `ProductCreated`/`ProductUpdated` (foto completa) crean o actualizan producto, variantes (SKU solo al crear), opciones y vendibilidad; la ficha nace en `draft` con título = nombre del ERP y slug único, y **después el título no se sobrescribe** (es de merchandising). Si el ERP archiva, lo publicado pasa a `hidden`. `PriceChanged` actualiza `variant_prices`. Se ignoran versiones ≤ `source_version` y eventos repetidos (`processed_events`, consumidor `catalog`).
 
 ## Auth
 

@@ -106,6 +106,8 @@ model Product {
   createdAt         DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt         DateTime          @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
   version           Int               @default(0)
+  /// Versión del producto en el ERP (último ProductCreated/ProductUpdated aplicado).
+  sourceVersion     BigInt            @default(0) @map("source_version")
 
   brand           Brand?              @relation(fields: [brandId], references: [id])
   primaryCategory Category?           @relation("ProductPrimaryCategory", fields: [primaryCategoryId], references: [id])

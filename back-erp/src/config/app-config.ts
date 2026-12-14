@@ -4,31 +4,52 @@ import { z } from 'zod';
  * Variables de entorno validadas al arrancar: si falta o es inválida alguna,
  * la aplicación NO inicia (mejor fallar rápido que a mitad de una venta).
  */
-export const envSchema = z.object({
-  NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
-  PORT: z.coerce.number().int().min(1).max(65_535).default(3002),
-  DATABASE_URL: z.url({ protocol: /^postgres(ql)?$/ }),
-  /** Orígenes permitidos para CORS, separados por coma. Vacío = ninguno. */
-  CORS_ORIGINS: z.string().default(''),
-  LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
-  SWAGGER_ENABLED: z.stringbool().default(true),
-  FILE_STORAGE_DRIVER: z.enum(['local']).default('local'),
-  FILE_STORAGE_LOCAL_DIR: z.string().min(1).default('.storage'),
-  /** `iss` de los JWT del personal (lo verifican back-erp y back-ecommerce). */
-  IAM_ISSUER: z.string().min(1).default('commerce-erp'),
-  /**
-   * Clave maestra AES-256 en base64 (32 bytes) que cifra las claves de firma y los
-   * secretos TOTP en la BD. Generar con:
-   * node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
-   */
-  IAM_ENCRYPTION_KEY: z
-    .base64()
-    .refine((value) => Buffer.from(value, 'base64').length === 32, 'debe ser de 32 bytes en base64'),
-  IAM_ACCESS_TOKEN_TTL_SECONDS: z.coerce.number().int().min(60).max(3600).default(900),
-  IAM_REFRESH_TOKEN_TTL_DAYS: z.coerce.number().int().min(1).max(30).default(7),
-  /** Cookies `Secure` (solo HTTPS). Desactivar solo en desarrollo local sin HTTPS. */
-  IAM_COOKIE_SECURE: z.stringbool().default(true),
-});
+export const envSchema = z
+  .object({
+    NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+    PORT: z.coerce.number().int().min(1).max(65_535).default(3002),
+    DATABASE_URL: z.url({ protocol: /^postgres(ql)?$/ }),
+    /** Orígenes permitidos para CORS, separados por coma. Vacío = ninguno. */
+    CORS_ORIGINS: z.string().default(''),
+    LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
+    SWAGGER_ENABLED: z.stringbool().default(true),
+    FILE_STORAGE_DRIVER: z.enum(['local']).default('local'),
+    FILE_STORAGE_LOCAL_DIR: z.string().min(1).default('.storage'),
+    /** `iss` de los JWT del personal (lo verifican back-erp y back-ecommerce). */
+    IAM_ISSUER: z.string().min(1).default('commerce-erp'),
+    /**
+     * Clave maestra AES-256 en base64 (32 bytes) que cifra las claves de firma y los
+     * secretos TOTP en la BD. Generar con:
+     * node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
+     */
+    IAM_ENCRYPTION_KEY: z
+      .base64()
+      .refine((value) => Buffer.from(value, 'base64').length === 32, 'debe ser de 32 bytes en base64'),
+    IAM_ACCESS_TOKEN_TTL_SECONDS: z.coerce.number().int().min(60).max(3600).default(900),
+    IAM_REFRESH_TOKEN_TTL_DAYS: z.coerce.number().int().min(1).max(30).default(7),
+    /** Cookies `Secure` (solo HTTPS). Desactivar solo en desarrollo local sin HTTPS. */
+    IAM_COOKIE_SECURE: z.stringbool().default(true),
+    /**
+     * Relay del outbox (ADR 0003): URL del endpoint de eventos de back-ecommerce
+     * (`…/api/v1/integration/erp-events`). Sin ella, los eventos quedan en el outbox.
+     */
+    ECOMMERCE_EVENTS_URL: z.url({ protocol: /^https?$/ }).optional(),
+    /** Secreto HMAC compartido con back-ecommerce (≥ 32 caracteres aleatorios). */
+    INTEGRATION_EVENTS_SECRET: z.string().min(32).optional(),
+    /** Publicar justo después de cada escritura (además del Cron). */
+    OUTBOX_RELAY_AFTER_REQUEST: z.stringbool().default(true),
+    /** Lo envía Vercel Cron en `Authorization: Bearer …` (≥ 16 caracteres). */
+    CRON_SECRET: z.string().min(16).optional(),
+  })
+  .superRefine((env, ctx) => {
+    if (env.ECOMMERCE_EVENTS_URL !== undefined && env.INTEGRATION_EVENTS_SECRET === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['INTEGRATION_EVENTS_SECRET'],
+        message: 'es obligatorio si se define ECOMMERCE_EVENTS_URL',
+      });
+    }
+  });
 
 export type Env = z.infer<typeof envSchema>;
 
@@ -57,6 +78,12 @@ export class AppConfig {
     readonly refreshTokenTtlMs: number;
     readonly cookieSecure: boolean;
   };
+  readonly integration: {
+    /** null = relay deshabilitado (los eventos esperan en el outbox). */
+    readonly delivery: { readonly url: URL; readonly secret: string } | null;
+    readonly relayAfterRequest: boolean;
+    readonly cronSecret: string | null;
+  };
 
   constructor(env: Env) {
     this.nodeEnv = env.NODE_ENV;
@@ -74,6 +101,14 @@ export class AppConfig {
       accessTokenTtlSeconds: env.IAM_ACCESS_TOKEN_TTL_SECONDS,
       refreshTokenTtlMs: env.IAM_REFRESH_TOKEN_TTL_DAYS * 24 * 3_600_000,
       cookieSecure: env.IAM_COOKIE_SECURE,
+    };
+    this.integration = {
+      delivery:
+        env.ECOMMERCE_EVENTS_URL !== undefined && env.INTEGRATION_EVENTS_SECRET !== undefined
+          ? { url: new URL(env.ECOMMERCE_EVENTS_URL), secret: env.INTEGRATION_EVENTS_SECRET }
+          : null,
+      relayAfterRequest: env.OUTBOX_RELAY_AFTER_REQUEST,
+      cronSecret: env.CRON_SECRET ?? null,
     };
   }
 

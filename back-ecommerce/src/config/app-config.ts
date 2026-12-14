@@ -21,6 +21,13 @@ export const envSchema = z.object({
   ERP_JWKS_URL: z.url({ protocol: /^https?$/ }).default('http://localhost:3002/api/v1/.well-known/jwks.json'),
   /** `iss` esperado en los JWT del personal (igual a IAM_ISSUER de back-erp). */
   STAFF_TOKEN_ISSUER: z.string().min(1).default('commerce-erp'),
+  /**
+   * Secreto HMAC compartido con back-erp para los eventos de integración (ADR 0003). Sin él,
+   * `POST /integration/erp-events` responde 503 y los eventos esperan en el outbox del ERP.
+   */
+  INTEGRATION_EVENTS_SECRET: z.string().min(32).optional(),
+  /** Secreto anterior, aceptado durante una rotación. */
+  INTEGRATION_EVENTS_PREVIOUS_SECRET: z.string().min(32).optional(),
 });
 
 export type Env = z.infer<typeof envSchema>;
@@ -44,6 +51,8 @@ export class AppConfig {
   readonly swaggerEnabled: boolean;
   readonly fileStorage: { driver: Env['FILE_STORAGE_DRIVER']; localDir: string };
   readonly staffAuth: { readonly jwksUrl: URL; readonly issuer: string };
+  /** Secretos aceptados para eventos del ERP (vacío = integración deshabilitada). */
+  readonly integrationSecrets: readonly string[];
 
   constructor(env: Env) {
     this.nodeEnv = env.NODE_ENV;
@@ -56,6 +65,12 @@ export class AppConfig {
     this.swaggerEnabled = env.SWAGGER_ENABLED;
     this.fileStorage = { driver: env.FILE_STORAGE_DRIVER, localDir: env.FILE_STORAGE_LOCAL_DIR };
     this.staffAuth = { jwksUrl: new URL(env.ERP_JWKS_URL), issuer: env.STAFF_TOKEN_ISSUER };
+    this.integrationSecrets =
+      env.INTEGRATION_EVENTS_SECRET === undefined
+        ? []
+        : [env.INTEGRATION_EVENTS_SECRET, env.INTEGRATION_EVENTS_PREVIOUS_SECRET].filter(
+            (secret): secret is string => secret !== undefined,
+          );
   }
 
   get isProduction(): boolean {

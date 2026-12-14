@@ -21,9 +21,9 @@ Los paquetes se compilan a `dist/` (`pnpm turbo run build --filter="./packages/*
 
 Infra local (`docker compose` en la raíz): PostgreSQL 17 en el puerto **`5433`** del host (el 5432 lo usa otro PostgreSQL local, `postgresql-local`), Redis `6379`, Mailpit `8025`.
 
-**Estado actual (2026-12-13):** fase 0 completa; **fase 1** en curso: `iam` del ERP listo (login, refresh rotado, 2FA, JWKS, usuarios y roles; ADR 0002) y `back-ecommerce` ya verifica los JWT del personal con ese JWKS; `products` del ERP listo (variantes, precio con IGV e historial, eventos al outbox; falta el relay). Existen la capa de base de datos de ambos backends (Prisma 7.10.1; guía en `docs/database.md`), los paquetes compartidos y las **aplicaciones NestJS base** de `back-erp` (módulos `health`, `settings`, `files`) y `back-ecommerce` (`health`, `files`), con Swagger, Problem Details, logs Pino con correlation id, Jest (unitarias + e2e con Testcontainers), dependency-cruiser, Husky/commitlint y CI. Todavía **no hay aplicaciones Next.js**: no crear `front-*` hasta que el usuario lo pida. Conservar siempre `prisma/`, `prisma.config.ts` y los scripts `db:*`.
+**Estado actual (2026-12-13):** fase 0 completa; **fase 1** en curso: `iam` del ERP listo (login, refresh rotado, 2FA, JWKS, usuarios y roles; ADR 0002) y `back-ecommerce` ya verifica los JWT del personal con ese JWKS; `products` del ERP listo (variantes, precio con IGV e historial, eventos al outbox) y la **integración ERP → e-commerce** por HTTP firmado desde el outbox (ADR 0003): el `catalog` del e-commerce ya proyecta productos y precios (ficha en `draft`). Existen la capa de base de datos de ambos backends (Prisma 7.10.1; guía en `docs/database.md`), los paquetes compartidos y las **aplicaciones NestJS base** de `back-erp` (módulos `health`, `settings`, `files`) y `back-ecommerce` (`health`, `files`), con Swagger, Problem Details, logs Pino con correlation id, Jest (unitarias + e2e con Testcontainers), dependency-cruiser, Husky/commitlint y CI. Todavía **no hay aplicaciones Next.js**: no crear `front-*` hasta que el usuario lo pida. Conservar siempre `prisma/`, `prisma.config.ts` y los scripts `db:*`.
 
-Versiones fijadas y motivo en `docs/adr/0001-typescript-6-jest-swc-nestjs-esm.md`; identidad del personal en `docs/adr/0002-iam-jwt-es256-jose-guard-propio.md` (`jose` + guard propio en lugar de passport/`@nestjs/jwt`). **TypeScript 6.0.3** (no 7, por typescript-eslint/Nest CLI), NestJS 12 (solo ESM) compilado a CommonJS, Jest 30 con **SWC** lanzado con `--experimental-vm-modules`.
+Versiones fijadas y motivo en `docs/adr/0001-typescript-6-jest-swc-nestjs-esm.md`; identidad del personal en `docs/adr/0002-iam-jwt-es256-jose-guard-propio.md` (`jose` + guard propio en lugar de passport/`@nestjs/jwt`); eventos entre sistemas en `docs/adr/0003-eventos-erp-ecommerce-por-webhook-firmado.md`. **TypeScript 6.0.3** (no 7, por typescript-eslint/Nest CLI), NestJS 12 (solo ESM) compilado a CommonJS, Jest 30 con **SWC** lanzado con `--experimental-vm-modules`.
 
 **Documentación de dominio:** `docs/domain/` (índice en `docs/domain/README.md`) describe el negocio: catálogo, carrito, promociones/cupones/regalos, checkout, pedidos, postventa, reseñas/NPS, fidelización, comunicaciones, requisitos legales/tributarios de Perú, métricas y el **modelo de datos conceptual** (`12-modelo-de-datos-conceptual.md`). **Leer el documento correspondiente antes de diseñar tablas o casos de uso**; si una decisión de código contradice esos documentos, actualizar el documento o preguntar.
 
@@ -47,7 +47,7 @@ Cada subcarpeta tiene su propio `CLAUDE.md` con lo específico. Este archivo con
 
 **Integración E-commerce ↔ ERP**
 - Cada back es un **bounded context** con su **propia base de datos** (`ecommerce_db`, `erp_db`). Nunca compartir tablas.
-- Eventos de integración con **patrón Outbox**; esquemas en `packages/contracts`; consumidores **idempotentes**.
+- Eventos de integración con **patrón Outbox**, entregados por **POST firmado (HMAC)** al otro back (ADR 0003); esquemas y firma en `packages/contracts`; consumidores **idempotentes** (`processed_events`) que descartan versiones atrasadas.
 - **Saga / process manager** del pedido: reservar stock → pagar → confirmar → emitir comprobante, o compensar (liberar stock) si falla.
 - **El ERP es la fuente de verdad** de SKU, costo, precio y stock. **El e-commerce** es dueño de la presentación (descripciones, imágenes, SEO).
 
@@ -75,8 +75,8 @@ Cada subcarpeta tiene su propio `CLAUDE.md` con lo específico. Este archivo con
 
 - **4 proyectos de Vercel** desde el mismo repo, cada uno con su *Root Directory*. Deploy por Git: **preview por PR**, producción desde `main`.
 - **Backends NestJS en Vercel Functions** (soporte sin configuración con Fluid compute). Implicancias:
-  - Sin procesos permanentes: **no usar BullMQ workers**. Colas y eventos con **Vercel Queues** (`@vercel/queue`) detrás de un puerto `MessageBus`; en local, adaptador en memoria o Redis.
-  - **Outbox relay**: publicar tras el commit + **Vercel Cron** como barrido de seguridad de eventos pendientes.
+  - Sin procesos permanentes: **no usar BullMQ workers**. Trabajo interno diferido con **Vercel Queues** (`@vercel/queue`) detrás de un puerto `MessageBus`; en local, adaptador en memoria o Redis.
+  - **Eventos entre los dos backs: HTTP firmado (HMAC) desde el outbox** (ADR 0003; los topics de Vercel Queues no cruzan proyectos). **Outbox relay**: publicar tras la escritura (`waitUntil`) + **Vercel Cron** como barrido de seguridad, con reintentos exponenciales en el propio outbox.
   - Trabajos cortos; nada que dependa de estado en memoria entre requests.
 - **Región de funciones: `gru1` (São Paulo)**, la más cercana a Perú (por defecto Vercel usa `iad1`). Base de datos y Redis en la **misma región**.
 - **PostgreSQL: Neon** (Vercel Marketplace), usando la **URL con pooling** para Prisma (serverless abre muchas conexiones). Branches de Neon para previews.

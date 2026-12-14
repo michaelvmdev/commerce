@@ -2,8 +2,10 @@ import { Module } from '@nestjs/common';
 import { LoggerModule } from 'nestjs-pino';
 import { AppConfig } from './config/app-config';
 import { BackofficeModule } from './modules/backoffice/backoffice.module';
+import { CatalogModule } from './modules/catalog/catalog.module';
 import { FilesModule } from './modules/files/files.module';
 import { HealthModule } from './modules/health/health.module';
+import { IntegrationModule } from './modules/integration/integration.module';
 import { loggerParams } from './shared/infrastructure/http/logger.config';
 import { SharedModule } from './shared/shared.module';
 
@@ -14,6 +16,8 @@ import { SharedModule } from './shared/shared.module';
     HealthModule,
     FilesModule,
     BackofficeModule,
+    CatalogModule,
+    IntegrationModule,
   ],
 })
 export class AppModule {}

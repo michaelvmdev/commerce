@@ -20,6 +20,35 @@ describe('validateEnv / AppConfig', () => {
       refreshTokenTtlMs: 7 * 86_400_000,
       cookieSecure: true,
     });
+    expect(config.integration).toEqual({ delivery: null, relayAfterRequest: true, cronSecret: null });
+  });
+
+  it('configura el relay del outbox hacia back-ecommerce', () => {
+    const secret = 's'.repeat(32);
+    const config = new AppConfig(
+      validateEnv({
+        ...required,
+        ECOMMERCE_EVENTS_URL: 'https://api.tienda.pe/api/v1/integration/erp-events',
+        INTEGRATION_EVENTS_SECRET: secret,
+        OUTBOX_RELAY_AFTER_REQUEST: 'false',
+        CRON_SECRET: 'c'.repeat(16),
+      }),
+    );
+    expect(config.integration).toEqual({
+      delivery: { url: new URL('https://api.tienda.pe/api/v1/integration/erp-events'), secret },
+      relayAfterRequest: false,
+      cronSecret: 'c'.repeat(16),
+    });
+    expect(() =>
+      validateEnv({
+        ...required,
+        ECOMMERCE_EVENTS_URL: 'https://api.tienda.pe/api/v1/integration/erp-events',
+      }),
+    ).toThrow(/INTEGRATION_EVENTS_SECRET: es obligatorio/);
+    expect(() => validateEnv({ ...required, INTEGRATION_EVENTS_SECRET: 'corto' })).toThrow(
+      /INTEGRATION_EVENTS_SECRET/,
+    );
+    expect(() => validateEnv({ ...required, CRON_SECRET: 'corto' })).toThrow(/CRON_SECRET/);
   });
 
   it('interpreta tipos desde texto', () => {

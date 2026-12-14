@@ -103,7 +103,7 @@ No hay teoría para: home y banners, menús, páginas estáticas (quiénes somos
 - Blog: fuera del MVP. Un CMS externo (headless) solo si marketing lo necesita más adelante.
 
 ### 3.4 Reserva de stock: ¿síncrona o por eventos? — **inconsistencia de diseño**
-El doc 13 dice "reservar al iniciar el pago", pero la integración entre sistemas es por **eventos asíncronos** (Vercel Queues). Si la reserva viaja como evento, Culqi puede **cobrar antes** de que el ERP confirme stock → vender sin stock y reembolsar.
+El doc 13 dice "reservar al iniciar el pago", pero la integración entre sistemas es por **eventos asíncronos** (outbox + POST firmado, ADR 0003). Si la reserva viaja como evento, Culqi puede **cobrar antes** de que el ERP confirme stock → vender sin stock y reembolsar.
 
 **Recomendación:**
 - La **reserva** es la única operación **síncrona**: `back-ecommerce` llama a la API del ERP (`POST /reservations`, timeout corto, idempotente) **antes de cobrar**. Ambos están en la misma región (`gru1`), la latencia es baja.

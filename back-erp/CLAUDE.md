@@ -2,7 +2,7 @@
 
 API REST en **NestJS + TypeScript** que da servicio a `front-erp` (a través de su BFF). ERP **pequeño** para gestionar la operación del e-commerce en Perú. Arquitectura **hexagonal + DDD**. Stack, reglas comunes, despliegue en Vercel y requisitos de Perú en `../CLAUDE.md` (se carga automáticamente).
 
-**Estado:** capa de base de datos (`prisma/`: 143 tablas, migraciones con CHECK y triggers — partida doble, ledger inmutable, comprobantes inmutables, separación de funciones —, semillas, verificación) y **aplicación NestJS base** (fase 0): módulos `health` (`GET /api/v1/health`, público), `settings` (`GET /api/v1/settings/effective`, `GET /api/v1/settings/:kind/:key`, parámetros con vigencia) y `files` (casos de uso cableados, sin endpoints aún). **Fase 1 en curso:** `iam` listo (ver «Auth») y `products` listo (ver «Productos y precios»). Guía de BD en `../docs/database.md`.
+**Estado:** capa de base de datos (`prisma/`: 143 tablas, migraciones con CHECK y triggers — partida doble, ledger inmutable, comprobantes inmutables, separación de funciones —, semillas, verificación) y **aplicación NestJS base** (fase 0): módulos `health` (`GET /api/v1/health`, público), `settings` (`GET /api/v1/settings/effective`, `GET /api/v1/settings/:kind/:key`, parámetros con vigencia) y `files` (casos de uso cableados, sin endpoints aún). **Fase 1 en curso:** `iam` listo (ver «Auth»), `products` listo (ver «Productos y precios») e `integration` listo (relay del outbox, ver «Integración con el e-commerce»). Guía de BD en `../docs/database.md`.
 
 ## Datos de ejecución
 
@@ -59,14 +59,16 @@ Invariantes importantes:
 - Ediciones con concurrencia optimista: el front envía `version` y recibe 409 `products.version_mismatch` si otro cambió el producto.
 - **Precio** = lista `DEFAULT` (con IGV, desde 1 unidad, sin vigencia), agregado `VariantPrice` serializado por `variants.version`. Cada cambio cierra el tramo vigente de `price_history` y abre otro con autor y motivo. **Precio tachado** solo si no supera el mayor precio vigente en los últimos **30 días** (`COMPARE_AT_LOOKBACK_DAYS`). Precio mínimo ≤ precio.
 - Endpoints: `GET/POST /products`, `GET/PATCH /products/:id`, `POST /products/:id/variants`, `PATCH /products/:id/variants/:variantId`, `PUT /products/:id/status`, `PUT /products/:id/variants/:variantId/status` (`erp:products.read` / `erp:products.write`); `PUT /variants/:variantId/price` (`erp:prices.write`), `GET /variants/:variantId/price-history`; `GET/POST /product-categories` y `/brands`. Búsqueda por nombre, SKU o código de barras con paginación estándar (`page`, `pageSize` ≤ 100).
-- Cada cambio escribe `ProductCreated` / `ProductUpdated` / `PriceChanged` en `outbox_events` **en la misma transacción** (`src/shared/infrastructure/persistence/outbox.ts`). **Pendiente:** el relay que publica el outbox (Vercel Queues + Cron) y el consumidor del e-commerce.
+- Cada cambio escribe `ProductCreated` / `ProductUpdated` / `PriceChanged` en `outbox_events` **en la misma transacción** (`src/shared/infrastructure/persistence/outbox.ts`). El relay (módulo `integration`) los entrega a back-ecommerce.
 - El costo no vive aquí: sale de la valorización del inventario (promedio ponderado, fase 3; stock inicial valorizado vía `imports`).
 
 ## Integración con el e-commerce
 
-- **Publica:** `ProductCreated`, `ProductUpdated`, `PriceChanged`, `StockUpdated`, `SettingsChanged`, `ShipmentDispatched`/`ShipmentDelivered`, `InvoiceIssued`, `ReturnInspected`/`RefundApproved` (Outbox → Vercel Queues; esquemas en `packages/contracts`). Lista completa en `../docs/domain/12-modelo-de-datos-conceptual.md` §4.
+- **Publica:** `ProductCreated`, `ProductUpdated`, `PriceChanged`, `StockUpdated`, `SettingsChanged`, `ShipmentDispatched`/`ShipmentDelivered`, `InvoiceIssued`, `ReturnInspected`/`RefundApproved` (Outbox → POST firmado, ADR 0003; esquemas en `packages/contracts`). Lista completa en `../docs/domain/12-modelo-de-datos-conceptual.md` §4.
 - **Consume:** `OrderPlaced` (reserva stock), `OrderPaid` (confirma reserva, emite comprobante, crea cuenta por cobrar a Culqi), `OrderCancelled` (libera stock / nota de crédito), `ReturnRequested`, `RefundCompleted` (nota de crédito), `ChargeDisputed`/`DisputeResolved`, `ComplaintFiled`, `CustomerAnonymized` (conserva lo fiscal, anonimiza lo demás).
 - Consumidores **idempotentes** (guardar ids de eventos procesados).
+- **Relay del outbox** (módulo `integration`, ADR 0003): toma lotes con `FOR UPDATE SKIP LOCKED` (lease en `next_attempt_at`), arma el sobre, lo valida con el contrato y hace un **POST firmado** (HMAC, cabeceras `webhook-*`) a `ECOMMERCE_EVENTS_URL` con `INTEGRATION_EVENTS_SECRET`. 2xx → `published_at`; otro resultado → reintento exponencial (30 s … 1 h); a los **10 intentos** o si el evento es inválido queda **estacionado** (`attempts = 10`, `last_error`). Reenviar a mano: `UPDATE outbox_events SET attempts = 0, next_attempt_at = now() WHERE id = …`.
+- Se dispara tras cada escritura HTTP exitosa (interceptor + `waitUntil`; desactivable con `OUTBOX_RELAY_AFTER_REQUEST=false`) y por **Vercel Cron** cada 5 min (`vercel.json` → `GET /api/v1/internal/outbox/relay` con `Authorization: Bearer $CRON_SECRET`; en el plan Hobby el Cron solo corre una vez al día). Sin `ECOMMERCE_EVENTS_URL`, los eventos esperan en el outbox.
 
 ## Auth
 
