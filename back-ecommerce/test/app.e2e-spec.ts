@@ -24,6 +24,7 @@ import { startJwksServer, TEST_ISSUER, TestStaffTokenIssuer } from './support/st
 
 const EVENTS_SECRET = 'e2e-integration-secret-0123456789abcdef';
 const CUSTOMER_TOKEN_SECRET = 'e2e-customer-token-secret-0123456789abcdef';
+const CRON_SECRET = 'e2e-cron-secret-0123456789';
 
 describe('E-commerce API (e2e con PostgreSQL real)', () => {
   let app: INestApplication;
@@ -52,6 +53,7 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
       CUSTOMER_COOKIE_SECURE: 'false',
       STOREFRONT_URL: 'https://tienda.test',
       EMAIL_TRANSPORT: 'log',
+      CRON_SECRET,
     });
     // Import dinámico: ConfigModule.forRoot valida el entorno al cargar AppModule,
     // así que debe ocurrir después de apuntar DATABASE_URL al contenedor.
@@ -1370,6 +1372,280 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
         await http().get(ids.mainUrl!).expect(404);
         expect(await prisma().productMedia.count({ where: { productId: JACKET } })).toBe(1);
       });
+    });
+  });
+
+  describe('carrito: invitado, cliente, fusión y purga', () => {
+    const prisma = () => app.get(PrismaService);
+    const MUG = '0193a1b2-c3d4-7e5f-8a6b-00000000c001';
+    const MUG_BLUE = '0193a1b2-c3d4-7e5f-8a6b-00000000d001';
+    const MUG_RED = '0193a1b2-c3d4-7e5f-8a6b-00000000d002';
+    const BOOK = '0193a1b2-c3d4-7e5f-8a6b-00000000c002';
+    const BOOK_V = '0193a1b2-c3d4-7e5f-8a6b-00000000d003';
+    let guestToken: string;
+    let customerToken: string;
+
+    async function deliver(event: { eventId: string }) {
+      const body = JSON.stringify(event);
+      const headers = await integrationWebhookHeaders({
+        id: event.eventId,
+        timestamp: Math.floor(Date.now() / 1000),
+        body,
+        secret: EVENTS_SECRET,
+      });
+      await http()
+        .post('/api/v1/integration/erp-events')
+        .set(headers)
+        .set('Content-Type', 'application/json')
+        .send(body)
+        .expect(200);
+    }
+
+    const cart = (token?: string) => {
+      const withToken = (req: request.Test) => (token === undefined ? req : req.set('X-Cart-Token', token));
+      return {
+        get: () => withToken(http().get('/api/v1/store/cart')),
+        add: (variantId: string, quantity: number) =>
+          withToken(http().post('/api/v1/store/cart/items')).send({ variantId, quantity }),
+        patch: (lineId: string, quantity: number) =>
+          withToken(http().patch(`/api/v1/store/cart/lines/${lineId}`)).send({ quantity }),
+        post: (path: string) => withToken(http().post(`/api/v1/store/cart${path}`)),
+        delete: (path = '') => withToken(http().delete(`/api/v1/store/cart${path}`)),
+      };
+    };
+    const asCustomer = (req: request.Test) => req.set('Authorization', `Bearer ${customerToken}`);
+
+    beforeAll(async () => {
+      const base = productCreated().payload.variants[0]!;
+      await deliver(
+        productCreated({
+          productId: MUG,
+          name: 'Taza de cerámica',
+          variants: [
+            {
+              ...base,
+              variantId: MUG_BLUE,
+              sku: 'TAZA-AZUL',
+              name: 'Taza azul',
+              optionValues: { Color: 'Azul' },
+            },
+            {
+              ...base,
+              variantId: MUG_RED,
+              sku: 'TAZA-ROJA',
+              name: 'Taza roja',
+              optionValues: { Color: 'Rojo' },
+            },
+          ],
+        }),
+      );
+      await deliver(
+        productCreated({
+          productId: BOOK,
+          name: 'Libro de cocina peruana',
+          kind: 'simple',
+          variants: [
+            {
+              ...base,
+              variantId: BOOK_V,
+              sku: 'LIBRO-COCINA',
+              name: 'Libro',
+              optionValues: {},
+              taxCategory: 'exonerado',
+            },
+          ],
+        }),
+      );
+      await deliver(priceChanged({ variantId: MUG_BLUE, priceCents: 2950, compareAtPriceCents: null }));
+      await deliver(priceChanged({ variantId: MUG_RED, priceCents: 2950, compareAtPriceCents: null }));
+      await deliver(
+        priceChanged({
+          variantId: BOOK_V,
+          priceCents: 8000,
+          compareAtPriceCents: null,
+          taxCategory: 'exonerado',
+        }),
+      );
+      // La publicación tiene su propia prueba: aquí se publica directo.
+      await prisma().product.updateMany({
+        where: { id: { in: [MUG, BOOK] } },
+        data: { publicationStatus: 'published' },
+      });
+      await prisma().variant.update({ where: { id: MUG_RED }, data: { maxPerOrder: 3 } });
+
+      const registered = await http()
+        .post('/api/v1/customers/auth/register')
+        .send({
+          email: 'rosa.quispe@correo.pe',
+          password: 'cafe con leche en barranco',
+          firstName: 'Rosa',
+          lastName: 'Quispe',
+          acceptTerms: true,
+          acceptPrivacy: true,
+        })
+        .expect(201);
+      customerToken = registered.body.accessToken;
+    });
+
+    it('sin carrito responde vacío; el primer producto crea el carrito del invitado con su token', async () => {
+      const empty = await cart().get().expect(200);
+      expect(empty.headers['cache-control']).toBe('no-store');
+      expect(empty.body).toMatchObject({
+        id: null,
+        lines: [],
+        checkoutReady: false,
+        igvRateBasisPoints: 1800,
+      });
+
+      const created = await cart('token-inventado').add(MUG_BLUE, 2).expect(200);
+      guestToken = created.body.cartToken;
+      expect(guestToken).toMatch(/^[\w-]{43}$/);
+      expect(created.body.cart).toMatchObject({
+        id: expect.stringMatching(UUID_PATTERN),
+        lines: [
+          {
+            variantId: MUG_BLUE,
+            sku: 'TAZA-AZUL',
+            title: 'Taza de cerámica',
+            slug: 'taza-de-ceramica',
+            options: [{ name: 'Color', value: 'Azul' }],
+            quantity: 2,
+            unitPriceCents: 2950,
+            lineTotalCents: 5900,
+            taxCategory: 'gravado',
+            issues: [],
+          },
+        ],
+        totals: { itemCount: 2, subtotalCents: 5900, totalCents: 5900, taxableCents: 5000, igvCents: 900 },
+        checkoutReady: true,
+      });
+      // En la BD solo queda el hash del token.
+      const row = await prisma().cart.findUniqueOrThrow({ where: { id: created.body.cart.id } });
+      expect(row.tokenHash).toMatch(/^[0-9a-f]{64}$/);
+      expect(row.tokenHash).not.toBe(guestToken);
+      expect(row.customerId).toBeNull();
+
+      const again = await cart(guestToken).add(MUG_BLUE, 1).expect(200);
+      expect(again.body.cartToken).toBeNull();
+      expect(again.body.cart.lines[0].quantity).toBe(3);
+
+      const book = await cart(guestToken).add(BOOK_V, 1).expect(200);
+      expect(book.body.cart.totals).toMatchObject({
+        itemCount: 4,
+        subtotalCents: 16850,
+        taxableCents: 7500,
+        igvCents: 1350,
+        exoneratedCents: 8000,
+      });
+    });
+
+    it('valida la cantidad, la disponibilidad y el cuerpo', async () => {
+      const tooMany = await cart(guestToken).add(MUG_RED, 4).expect(422);
+      expect(tooMany.body).toMatchObject({ code: 'cart.quantity_above_max', details: { max: 3 } });
+      const unknown = await cart(guestToken).add('0193a1b2-c3d4-7e5f-8a6b-00000000dfff', 1).expect(422);
+      expect(unknown.body.code).toBe('cart.variant_unavailable');
+      await cart(guestToken).add(MUG_RED, 0).expect(422);
+      await cart(guestToken).add('no-es-uuid', 1).expect(422);
+      await cart(guestToken).patch('no-es-uuid', 1).expect(422);
+      const missing = await cart(guestToken).patch('0193a1b2-c3d4-7e5f-8a6b-00000000dfff', 1).expect(404);
+      expect(missing.body.code).toBe('cart.line_not_found');
+    });
+
+    it('cambia cantidades, guarda para después, devuelve y quita', async () => {
+      const current = (await cart(guestToken).get().expect(200)).body;
+      const mugLine = current.lines.find((line: { variantId: string }) => line.variantId === MUG_BLUE).id;
+      const bookLine = current.lines.find((line: { variantId: string }) => line.variantId === BOOK_V).id;
+
+      expect((await cart(guestToken).patch(mugLine, 1).expect(200)).body.cart.lines[0].quantity).toBe(1);
+      const saved = await cart(guestToken).post(`/lines/${bookLine}/save-for-later`).expect(200);
+      expect(saved.body.cart.lines).toHaveLength(1);
+      expect(saved.body.cart.savedForLater).toEqual([expect.objectContaining({ variantId: BOOK_V })]);
+      expect(saved.body.cart.totals.subtotalCents).toBe(2950);
+
+      const back = await cart(guestToken).post(`/lines/${bookLine}/move-to-cart`).expect(200);
+      expect(back.body.cart.savedForLater).toEqual([]);
+      const removed = await cart(guestToken).delete(`/lines/${bookLine}`).expect(200);
+      expect(removed.body.cart.lines.map((line: { variantId: string }) => line.variantId)).toEqual([
+        MUG_BLUE,
+      ]);
+    });
+
+    it('avisa si el precio cambió o el producto dejó de venderse', async () => {
+      await deliver(
+        priceChanged({ variantId: MUG_BLUE, priceCents: 2500, compareAtPriceCents: 2950, version: 2 }),
+      );
+      const changed = (await cart(guestToken).get().expect(200)).body;
+      expect(changed.lines[0]).toMatchObject({
+        unitPriceCents: 2500,
+        compareAtPriceCents: 2950,
+        issues: [{ code: 'price_changed', previousCents: 2950, currentCents: 2500 }],
+      });
+      expect(changed.checkoutReady).toBe(true);
+
+      await prisma().product.update({ where: { id: MUG }, data: { publicationStatus: 'hidden' } });
+      const hidden = (await cart(guestToken).get().expect(200)).body;
+      expect(hidden.lines[0]).toMatchObject({ unitPriceCents: null, issues: [{ code: 'unavailable' }] });
+      expect(hidden.totals.subtotalCents).toBe(0);
+      expect(hidden.checkoutReady).toBe(false);
+      expect((await cart(guestToken).add(MUG_BLUE, 1).expect(422)).body.code).toBe(
+        'cart.variant_unavailable',
+      );
+      await prisma().product.update({ where: { id: MUG }, data: { publicationStatus: 'published' } });
+    });
+
+    it('el cliente usa su JWT; al iniciar sesión fusiona el carrito del invitado', async () => {
+      await asCustomer(cart().get()).set('Authorization', 'Bearer no-es-un-jwt').expect(401);
+      const own = await asCustomer(cart().add(MUG_RED, 2)).expect(200);
+      expect(own.body.cartToken).toBeNull();
+      await cart(guestToken).add(MUG_RED, 2).expect(200);
+
+      await cart(guestToken).post('/merge').expect(401);
+      expect((await asCustomer(cart().post('/merge')).expect(422)).body.code).toBe('cart.missing_token');
+
+      const merged = await asCustomer(cart(guestToken).post('/merge')).expect(200);
+      expect(merged.body.merge).toEqual({ cappedVariantIds: [MUG_RED], skippedVariantIds: [] });
+      expect(
+        merged.body.cart.lines.map((line: { variantId: string; quantity: number }) => [
+          line.variantId,
+          line.quantity,
+        ]),
+      ).toEqual([
+        [MUG_RED, 3],
+        [MUG_BLUE, 1],
+      ]);
+      // El carrito del invitado quedó fusionado: su token ya no trae nada y repetir no duplica.
+      expect((await cart(guestToken).get().expect(200)).body.id).toBeNull();
+      const repeated = await asCustomer(cart(guestToken).post('/merge')).expect(200);
+      expect(repeated.body.cart.lines).toHaveLength(2);
+      // Con JWT, el token del invitado se ignora en el resto de endpoints.
+      expect((await asCustomer(cart('otro').get()).expect(200)).body.id).toBe(own.body.cart.id);
+
+      const cleared = await asCustomer(cart().delete()).expect(200);
+      expect(cleared.body.cart.lines).toEqual([]);
+    });
+
+    it('la purga del Cron borra los carritos de invitados sin actividad hace más de 30 días', async () => {
+      const stale = await cart().add(BOOK_V, 1).expect(200);
+      await prisma().cart.update({
+        where: { id: stale.body.cart.id },
+        data: { lastActivityAt: new Date(Date.now() - 31 * 86_400_000) },
+      });
+      // Vencido: ya no se muestra aunque siga en la BD.
+      expect((await cart(stale.body.cartToken).get().expect(200)).body.id).toBeNull();
+
+      await http().get('/api/v1/internal/carts/purge').expect(401);
+      await http()
+        .get('/api/v1/internal/carts/purge')
+        .set('Authorization', 'Bearer otro-token-cualquiera')
+        .expect(401);
+      const purged = await http()
+        .get('/api/v1/internal/carts/purge')
+        .set('Authorization', `Bearer ${CRON_SECRET}`)
+        .expect(200);
+      expect(purged.body).toEqual({ deleted: 1 });
+      expect(await prisma().cart.count({ where: { id: stale.body.cart.id } })).toBe(0);
+      // El carrito fusionado del invitado sigue (tiene actividad reciente).
+      expect(await prisma().cart.count({ where: { status: 'merged' } })).toBe(1);
     });
   });
 });

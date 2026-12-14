@@ -42,19 +42,40 @@ export class CustomerAuthGuard implements CanActivate {
   constructor(@Inject(CUSTOMER_TOKENS) private readonly tokens: HmacCustomerTokens | null) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
-    if (this.tokens === null) {
-      throw new ServiceUnavailableException('Cuentas de clientes no configuradas (CUSTOMER_TOKEN_SECRET)');
-    }
     const request = context.switchToHttp().getRequest<CustomerRequest>();
-    const [scheme, token] = (request.headers.authorization ?? '').split(' ');
-    if (scheme !== 'Bearer' || !token) {
-      throw deny('customers.missing_token', 'Falta el token de acceso (Authorization: Bearer)');
-    }
-    const customer = await this.tokens.verify(token);
-    if (customer === null) throw deny('customers.invalid_token', 'El token de acceso no es válido o expiró');
-    request.customer = customer;
+    request.customer = await verifyBearer(this.tokens, request);
     return true;
   }
+}
+
+/**
+ * Cliente OPCIONAL (p. ej. el carrito): sin `Authorization` la petición sigue como invitado;
+ * si la trae, debe ser un JWT de cliente válido (401 si no, para no tratar como invitado a
+ * quien creía tener sesión).
+ */
+@Injectable()
+export class OptionalCustomerAuthGuard implements CanActivate {
+  constructor(@Inject(CUSTOMER_TOKENS) private readonly tokens: HmacCustomerTokens | null) {}
+
+  async canActivate(context: ExecutionContext): Promise<boolean> {
+    const request = context.switchToHttp().getRequest<CustomerRequest>();
+    if (request.headers.authorization === undefined) return true;
+    request.customer = await verifyBearer(this.tokens, request);
+    return true;
+  }
+}
+
+async function verifyBearer(tokens: HmacCustomerTokens | null, request: Request): Promise<VerifiedCustomer> {
+  if (tokens === null) {
+    throw new ServiceUnavailableException('Cuentas de clientes no configuradas (CUSTOMER_TOKEN_SECRET)');
+  }
+  const [scheme, token] = (request.headers.authorization ?? '').split(' ');
+  if (scheme !== 'Bearer' || !token) {
+    throw deny('customers.missing_token', 'Falta el token de acceso (Authorization: Bearer)');
+  }
+  const customer = await tokens.verify(token);
+  if (customer === null) throw deny('customers.invalid_token', 'El token de acceso no es válido o expiró');
+  return customer;
 }
 
 function deny(code: string, message: string): DomainErrorException {
@@ -80,6 +101,24 @@ export const CurrentCustomer = createParamDecorator((_data: unknown, context: Ex
   if (customer === undefined) throw new Error('CurrentCustomer usado sin @CustomerAuth()');
   return customer;
 });
+
+/**
+ * Endpoint de la tienda para invitados y clientes: salta el guard del personal y, si llega
+ * `Authorization`, exige el JWT del cliente.
+ */
+export const OptionalCustomerAuth = () =>
+  applyDecorators(
+    Public(),
+    UseGuards(OptionalCustomerAuthGuard),
+    ApiBearerAuth(),
+    ApiUnauthorizedResponse({ description: 'El token del cliente no es válido' }),
+  );
+
+/** Cliente de la request o null si es un invitado (con `@OptionalCustomerAuth()`). */
+export const MaybeCustomer = createParamDecorator(
+  (_data: unknown, context: ExecutionContext): VerifiedCustomer | null =>
+    context.switchToHttp().getRequest<CustomerRequest>().customer ?? null,
+);
 
 // ─── Cookies de sesión ────────────────────────────────────────────────────────
 

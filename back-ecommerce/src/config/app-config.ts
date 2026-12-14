@@ -42,6 +42,11 @@ export const envSchema = z.object({
   EMAIL_FROM: z.string().min(3).default('Tienda <no-reply@localhost>'),
   MAILPIT_URL: z.url({ protocol: /^https?$/ }).default('http://localhost:8025'),
   RESEND_API_KEY: z.string().min(1).optional(),
+  /**
+   * Token de Vercel Cron (`Authorization: Bearer $CRON_SECRET`) para los barridos internos
+   * (`/internal/*`). Sin él, esos endpoints responden 401.
+   */
+  CRON_SECRET: z.string().min(16).optional(),
 });
 
 export type Env = z.infer<typeof envSchema>;
@@ -93,6 +98,8 @@ export class AppConfig {
     | { readonly transport: 'mailpit'; readonly from: string; readonly mailpitUrl: string }
     | { readonly transport: 'resend'; readonly from: string; readonly resendApiKey: string }
     | { readonly transport: 'log'; readonly from: string };
+  /** null = barridos de Vercel Cron deshabilitados (401). */
+  readonly cronSecret: string | null;
 
   constructor(env: Env) {
     this.nodeEnv = env.NODE_ENV;
@@ -117,6 +124,7 @@ export class AppConfig {
       storefrontUrl: env.STOREFRONT_URL,
     };
     this.email = emailConfig(env);
+    this.cronSecret = env.CRON_SECRET ?? null;
   }
 
   get isProduction(): boolean {

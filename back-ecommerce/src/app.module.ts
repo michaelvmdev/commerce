@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { LoggerModule } from 'nestjs-pino';
 import { AppConfig } from './config/app-config';
 import { BackofficeModule } from './modules/backoffice/backoffice.module';
+import { CartModule } from './modules/cart/cart.module';
 import { CatalogModule } from './modules/catalog/catalog.module';
 import { ContentModule } from './modules/content/content.module';
 import { CustomersModule } from './modules/customers/customers.module';
@@ -21,6 +22,7 @@ import { SharedModule } from './shared/shared.module';
     CatalogModule,
     ContentModule,
     CustomersModule,
+    CartModule,
     IntegrationModule,
   ],
 })

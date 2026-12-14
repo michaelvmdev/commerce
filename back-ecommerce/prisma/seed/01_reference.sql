@@ -39,6 +39,13 @@ INSERT INTO holidays (date, name) VALUES
   ('2027-12-25', 'Navidad')
 ON CONFLICT (date) DO NOTHING;
 
+-- ─── IGV vigente (hasta que el ERP lo envíe con SettingsChanged) ─────────────
+-- Igual que tax_parameters.igv_rate de erp_db: IGV 16 % + IPM 2 %. source_version 0 para que
+-- cualquier evento del ERP lo reemplace.
+INSERT INTO synced_parameters (key, valid_from, value) VALUES
+  ('igv_rate', '2011-03-01', '0.18'::jsonb)
+ON CONFLICT (key, valid_from) DO NOTHING;
+
 -- ─── Motivos de devolución (doc 06 §3.2, decisión doc 12 §6) ────────────────
 INSERT INTO return_reasons (code, name, store_pays_shipping, restockable, is_defect, sort_order) VALUES
   ('defective',          'Producto defectuoso',                         true,  false, true,  10),

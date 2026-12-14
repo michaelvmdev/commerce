@@ -40,6 +40,7 @@ import {
   CUSTOMER_TOKENS,
   CustomerAuthGuard,
   CustomerIdentityEnabledGuard,
+  OptionalCustomerAuthGuard,
 } from './infrastructure/http/customer-auth';
 import {
   CustomerAccountController,
@@ -104,6 +105,7 @@ import {
     },
     CustomerIdentityEnabledGuard,
     CustomerAuthGuard,
+    OptionalCustomerAuthGuard,
     CustomerSessions,
     AccountLinks,
     RegisterCustomerHandler,
@@ -119,5 +121,7 @@ import {
     SetConsentHandler,
     GetProfileHandler,
   ],
+  // El carrito (y luego el checkout) identifica al cliente con el mismo JWT.
+  exports: [CUSTOMER_TOKENS, CustomerAuthGuard, OptionalCustomerAuthGuard],
 })
 export class CustomersModule {}

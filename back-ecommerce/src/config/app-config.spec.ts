@@ -24,6 +24,14 @@ describe('validateEnv / AppConfig', () => {
       from: 'Tienda <no-reply@localhost>',
       mailpitUrl: 'http://localhost:8025',
     });
+    expect(config.cronSecret).toBeNull();
+  });
+
+  it('acepta el token de Vercel Cron solo si es largo', () => {
+    expect(new AppConfig(validateEnv({ DATABASE_URL, CRON_SECRET: 'c'.repeat(16) })).cronSecret).toBe(
+      'c'.repeat(16),
+    );
+    expect(() => validateEnv({ DATABASE_URL, CRON_SECRET: 'corto' })).toThrow(/CRON_SECRET/);
   });
 
   it('configura las cuentas de clientes y el transporte de correo', () => {
