@@ -3,6 +3,7 @@ import { LoggerModule } from 'nestjs-pino';
 import { AppConfig } from './config/app-config';
 import { BackofficeModule } from './modules/backoffice/backoffice.module';
 import { CatalogModule } from './modules/catalog/catalog.module';
+import { CustomersModule } from './modules/customers/customers.module';
 import { FilesModule } from './modules/files/files.module';
 import { HealthModule } from './modules/health/health.module';
 import { IntegrationModule } from './modules/integration/integration.module';
@@ -17,6 +18,7 @@ import { SharedModule } from './shared/shared.module';
     FilesModule,
     BackofficeModule,
     CatalogModule,
+    CustomersModule,
     IntegrationModule,
   ],
 })

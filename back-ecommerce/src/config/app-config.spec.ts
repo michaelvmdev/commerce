@@ -14,6 +14,52 @@ describe('validateEnv / AppConfig', () => {
     expect(config.staffAuth.jwksUrl.href).toBe('http://localhost:3002/api/v1/.well-known/jwks.json');
     expect(config.staffAuth.issuer).toBe('commerce-erp');
     expect(config.integrationSecrets).toEqual([]);
+    expect(config.customerAuth).toEqual({
+      tokenSecret: null,
+      cookieSecure: true,
+      storefrontUrl: 'http://localhost:3000',
+    });
+    expect(config.email).toEqual({
+      transport: 'mailpit',
+      from: 'Tienda <no-reply@localhost>',
+      mailpitUrl: 'http://localhost:8025',
+    });
+  });
+
+  it('configura las cuentas de clientes y el transporte de correo', () => {
+    const secret = 's'.repeat(32);
+    const config = new AppConfig(
+      validateEnv({
+        DATABASE_URL,
+        CUSTOMER_TOKEN_SECRET: secret,
+        CUSTOMER_COOKIE_SECURE: 'false',
+        STOREFRONT_URL: 'https://tienda.pe',
+        EMAIL_TRANSPORT: 'resend',
+        EMAIL_FROM: 'Tienda <hola@tienda.pe>',
+        RESEND_API_KEY: 're_test',
+      }),
+    );
+    expect(config.customerAuth).toEqual({
+      tokenSecret: secret,
+      cookieSecure: false,
+      storefrontUrl: 'https://tienda.pe',
+    });
+    expect(config.email).toEqual({
+      transport: 'resend',
+      from: 'Tienda <hola@tienda.pe>',
+      resendApiKey: 're_test',
+    });
+    expect(new AppConfig(validateEnv({ DATABASE_URL, EMAIL_TRANSPORT: 'log' })).email).toEqual({
+      transport: 'log',
+      from: 'Tienda <no-reply@localhost>',
+    });
+    expect(() => new AppConfig(validateEnv({ DATABASE_URL, EMAIL_TRANSPORT: 'resend' }))).toThrow(
+      /RESEND_API_KEY/,
+    );
+    expect(() => validateEnv({ DATABASE_URL, CUSTOMER_TOKEN_SECRET: 'corto' })).toThrow(
+      /CUSTOMER_TOKEN_SECRET/,
+    );
+    expect(() => validateEnv({ DATABASE_URL, EMAIL_TRANSPORT: 'smtp' })).toThrow(/EMAIL_TRANSPORT/);
   });
 
   it('acepta el secreto de eventos del ERP y el anterior durante una rotación', () => {

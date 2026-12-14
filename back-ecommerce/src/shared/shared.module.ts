@@ -4,12 +4,14 @@ import { ConfigModule, ConfigService } from '@nestjs/config';
 import { SystemClock, UuidV7Generator, type Clock } from '@commerce/kernel';
 import { AppConfig, envSchema, validateEnv, type Env } from '../config/app-config';
 import { ACCESS_TOKEN_VERIFIER } from './application/auth';
+import { EMAIL_SENDER, type EmailSender } from './application/email';
 import { CLOCK, ID_GENERATOR } from './application/tokens';
 import { RemoteJwksStaffTokenVerifier } from './infrastructure/auth/remote-jwks-staff-token.verifier';
 import { StaffAuthGuard } from './infrastructure/auth/staff-auth';
+import { LogEmailSender, MailpitEmailSender, ResendEmailSender } from './infrastructure/email/email-senders';
 import { PrismaService } from './infrastructure/prisma/prisma.service';
 
-/** Infraestructura compartida por todos los módulos: configuración, reloj, ids y Prisma. */
+/** Infraestructura compartida por todos los módulos: configuración, reloj, ids, Prisma y correo. */
 @Global()
 @Module({
   imports: [ConfigModule.forRoot({ isGlobal: true, cache: true, validate: validateEnv })],
@@ -43,9 +45,24 @@ import { PrismaService } from './infrastructure/prisma/prisma.service';
           clock,
         ),
     },
+    // Correo transaccional: Mailpit (local), Resend (Vercel) o solo log.
+    {
+      provide: EMAIL_SENDER,
+      inject: [AppConfig],
+      useFactory: ({ email }: AppConfig): EmailSender => {
+        switch (email.transport) {
+          case 'mailpit':
+            return new MailpitEmailSender(email.mailpitUrl, email.from);
+          case 'resend':
+            return new ResendEmailSender(email.resendApiKey, email.from);
+          case 'log':
+            return new LogEmailSender();
+        }
+      },
+    },
     // Todo endpoint exige JWT del personal salvo @Public() (tienda pública, health, webhooks).
     { provide: APP_GUARD, useClass: StaffAuthGuard },
   ],
-  exports: [AppConfig, CLOCK, ID_GENERATOR, PrismaService, ACCESS_TOKEN_VERIFIER],
+  exports: [AppConfig, CLOCK, ID_GENERATOR, PrismaService, ACCESS_TOKEN_VERIFIER, EMAIL_SENDER],
 })
 export class SharedModule {}

@@ -8,6 +8,7 @@ import { integrationWebhookHeaders } from '@commerce/contracts';
 import { DeleteFile, GetFileContent, UploadFile } from '@commerce/files';
 import { UUID_PATTERN, unwrap } from '@commerce/kernel';
 import { configureApp } from '../src/app.setup';
+import { EMAIL_SENDER, type EmailMessage } from '../src/shared/application/email';
 import { PrismaService } from '../src/shared/infrastructure/prisma/prisma.service';
 import { startTestDatabase, type TestDatabase } from './support/database';
 import {
@@ -22,6 +23,7 @@ import {
 import { startJwksServer, TEST_ISSUER, TestStaffTokenIssuer } from './support/staff-tokens';
 
 const EVENTS_SECRET = 'e2e-integration-secret-0123456789abcdef';
+const CUSTOMER_TOKEN_SECRET = 'e2e-customer-token-secret-0123456789abcdef';
 
 describe('E-commerce API (e2e con PostgreSQL real)', () => {
   let app: INestApplication;
@@ -29,6 +31,8 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
   let storageDir: string;
   let issuer: TestStaffTokenIssuer;
   let jwksServer: Awaited<ReturnType<typeof startJwksServer>>;
+  /** Correos que la API habría enviado (el proveedor real se reemplaza en las pruebas). */
+  const sentEmails: EmailMessage[] = [];
 
   beforeAll(async () => {
     db = await startTestDatabase();
@@ -44,11 +48,18 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
       ERP_JWKS_URL: jwksServer.url.href,
       STAFF_TOKEN_ISSUER: TEST_ISSUER,
       INTEGRATION_EVENTS_SECRET: EVENTS_SECRET,
+      CUSTOMER_TOKEN_SECRET,
+      CUSTOMER_COOKIE_SECURE: 'false',
+      STOREFRONT_URL: 'https://tienda.test',
+      EMAIL_TRANSPORT: 'log',
     });
     // Import dinámico: ConfigModule.forRoot valida el entorno al cargar AppModule,
     // así que debe ocurrir después de apuntar DATABASE_URL al contenedor.
     const { AppModule } = await import('../src/app.module.js');
-    const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
+    const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
+      .overrideProvider(EMAIL_SENDER)
+      .useValue({ send: async (message: EmailMessage) => void sentEmails.push(message) })
+      .compile();
     app = moduleRef.createNestApplication({ bufferLogs: true, rawBody: true });
     configureApp(app, 'Commerce E-commerce API');
     await app.init();
@@ -164,6 +175,329 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
       await http().get('/api/v1/health').expect(200);
     });
   });
+  describe('clientes: cuenta, sesión y consentimientos', () => {
+    const prisma = () => app.get(PrismaService);
+    const PASSWORD = 'lluvia en miraflores';
+    const registration = {
+      email: 'Ana.Torres@Correo.pe',
+      password: PASSWORD,
+      firstName: 'Ana',
+      lastName: 'Torres',
+      phone: '987654321',
+      acceptTerms: true,
+      acceptPrivacy: true,
+    };
+    let privacyVersionId: string;
+    let accessToken: string;
+    let cookies: Record<string, string>;
+    let customerId: string;
+
+    /** Cookies `nombre=valor` de las cabeceras Set-Cookie. */
+    function cookiesFrom(res: request.Response): Record<string, string> {
+      const raw = res.headers['set-cookie'] as unknown as string[] | undefined;
+      return Object.fromEntries(
+        (raw ?? []).map((cookie) => cookie.split(';')[0]!.split('=') as [string, string]),
+      );
+    }
+    const cookieHeader = (jar: Record<string, string>) =>
+      Object.entries(jar)
+        .map(([name, value]) => `${name}=${value}`)
+        .join('; ');
+    const linkToken = (message: EmailMessage) =>
+      new URL(/https:\/\/\S+/.exec(message.text)![0]).searchParams.get('token')!;
+    const login = (password = PASSWORD) =>
+      http().post('/api/v1/customers/auth/login').send({ email: 'ana.torres@correo.pe', password });
+
+    beforeAll(async () => {
+      const privacy = await prisma().legalDocument.findUniqueOrThrow({ where: { code: 'privacy' } });
+      privacyVersionId = (
+        await prisma().legalDocumentVersion.create({
+          data: {
+            legalDocumentId: privacy.id,
+            versionNumber: 1,
+            body: 'Política de privacidad v1',
+            effectiveFrom: new Date('2026-01-01T00:00:00Z'),
+            publishedAt: new Date('2026-01-01T00:00:00Z'),
+          },
+        })
+      ).id;
+    });
+
+    it('registra con consentimientos versionados, envía la verificación y abre sesión con cookies', async () => {
+      const res = await http()
+        .post('/api/v1/customers/auth/register')
+        .set('User-Agent', 'e2e')
+        .send(registration)
+        .expect(201);
+      expect(res.body).toMatchObject({
+        tokenType: 'Bearer',
+        customerId: expect.stringMatching(UUID_PATTERN),
+      });
+      ({ accessToken, customerId } = res.body);
+      cookies = cookiesFrom(res);
+      expect(Object.keys(cookies).sort()).toEqual(['shop_csrf', 'shop_refresh']);
+      const refreshCookie = (res.headers['set-cookie'] as unknown as string[]).find((c) =>
+        c.startsWith('shop_refresh='),
+      );
+      expect(refreshCookie).toMatch(/HttpOnly/);
+      expect(refreshCookie).toMatch(/Path=\/api\/v1\/customers\/auth/);
+      expect(refreshCookie).toMatch(/SameSite=Strict/);
+
+      const row = await prisma().customer.findUniqueOrThrow({
+        where: { id: customerId },
+        include: { credential: true },
+      });
+      expect(row).toMatchObject({
+        email: 'ana.torres@correo.pe',
+        emailNormalized: 'ana.torres@correo.pe',
+        phone: '+51987654321',
+        emailVerifiedAt: null,
+      });
+      expect(row.credential?.passwordHash).toMatch(/^\$argon2id\$/);
+      const consents = await prisma().consent.findMany({
+        where: { customerId },
+        orderBy: { purpose: 'asc' },
+      });
+      expect(
+        consents.map((c) => [c.purpose, c.action, c.legalDocumentVersionId, c.channel, c.userAgent]),
+      ).toEqual([
+        ['terms', 'granted', null, 'web_registration', 'e2e'],
+        ['privacy', 'granted', privacyVersionId, 'web_registration', 'e2e'],
+      ]);
+      expect(sentEmails.at(-1)).toMatchObject({ to: 'ana.torres@correo.pe', subject: 'Confirma tu correo' });
+      expect(sentEmails.at(-1)!.text).toContain('https://tienda.test/cuenta/verificar-correo?token=');
+    });
+
+    it('rechaza correos repetidos, sin consentimiento o con contraseñas débiles', async () => {
+      const duplicate = await http()
+        .post('/api/v1/customers/auth/register')
+        .send({ ...registration, email: 'ANA.TORRES@correo.pe' })
+        .expect(409);
+      expect(duplicate.body.code).toBe('customers.email_taken');
+      const noPrivacy = await http()
+        .post('/api/v1/customers/auth/register')
+        .send({ ...registration, email: 'otra@correo.pe', acceptPrivacy: false })
+        .expect(422);
+      expect(noPrivacy.body.code).toBe('request.validation');
+      const weak = await http()
+        .post('/api/v1/customers/auth/register')
+        .send({ ...registration, email: 'otra@correo.pe', password: 'torres1234' })
+        .expect(422);
+      expect(weak.body.code).toBe('customers.password_contains_personal_data');
+    });
+
+    it('el perfil exige el token del cliente (no sirve el del personal, ni al revés)', async () => {
+      expect((await http().get('/api/v1/customers/me').expect(401)).body.code).toBe(
+        'customers.missing_token',
+      );
+      const staff = await http()
+        .get('/api/v1/customers/me')
+        .set('Authorization', `Bearer ${await issuer.sign()}`)
+        .expect(401);
+      expect(staff.body.code).toBe('customers.invalid_token');
+      await http().get('/api/v1/backoffice/me').set('Authorization', `Bearer ${accessToken}`).expect(401);
+
+      const res = await http()
+        .get('/api/v1/customers/me')
+        .set('Authorization', `Bearer ${accessToken}`)
+        .expect(200);
+      expect(res.body).toMatchObject({
+        id: customerId,
+        email: 'ana.torres@correo.pe',
+        emailVerified: false,
+        firstName: 'Ana',
+        phone: '+51987654321',
+        document: null,
+        version: 0,
+      });
+      expect(
+        res.body.consents
+          .filter((c: { granted: boolean }) => c.granted)
+          .map((c: { purpose: string }) => c.purpose),
+      ).toEqual(['terms', 'privacy']);
+    });
+
+    it('verifica el correo con el enlace una sola vez', async () => {
+      const token = linkToken(sentEmails.at(-1)!);
+      await http().post('/api/v1/customers/auth/verify-email').send({ token }).expect(204);
+      const again = await http().post('/api/v1/customers/auth/verify-email').send({ token }).expect(422);
+      expect(again.body.code).toBe('customers.link_expired');
+      const row = await prisma().customer.findUniqueOrThrow({ where: { id: customerId } });
+      expect(row.emailVerifiedAt).not.toBeNull();
+      expect(row.version).toBe(0);
+    });
+
+    it('login: credenciales inválidas sin revelar si la cuenta existe, y registro de intentos', async () => {
+      expect((await login('equivocada').expect(401)).body.code).toBe('customers.invalid_credentials');
+      const unknown = await http()
+        .post('/api/v1/customers/auth/login')
+        .send({ email: 'nadie@correo.pe', password: PASSWORD })
+        .expect(401);
+      expect(unknown.body.code).toBe('customers.invalid_credentials');
+      const ok = await login().expect(200);
+      expect(ok.body.customerId).toBe(customerId);
+      const attempts = await prisma().customerLoginAttempt.findMany({ orderBy: { attemptedAt: 'asc' } });
+      expect(attempts.map((a) => [a.email, a.succeeded, a.reason])).toEqual([
+        ['ana.torres@correo.pe', false, 'invalid_password'],
+        ['nadie@correo.pe', false, 'unknown_email'],
+        ['ana.torres@correo.pe', true, null],
+      ]);
+      const credential = await prisma().customerCredential.findUniqueOrThrow({ where: { customerId } });
+      expect(credential).toMatchObject({ failedAttempts: 0, lockedUntil: null });
+    });
+
+    it('refresh exige CSRF, rota el token y detecta la reutilización', async () => {
+      const noCsrf = await http()
+        .post('/api/v1/customers/auth/refresh')
+        .set('Cookie', cookieHeader(cookies))
+        .expect(403);
+      expect(noCsrf.body.code).toBe('customers.csrf_mismatch');
+
+      const rotated = await http()
+        .post('/api/v1/customers/auth/refresh')
+        .set('Cookie', cookieHeader(cookies))
+        .set('X-CSRF-Token', cookies.shop_csrf!)
+        .expect(200);
+      const next = cookiesFrom(rotated);
+      expect(next.shop_refresh).not.toBe(cookies.shop_refresh);
+
+      const reused = await http()
+        .post('/api/v1/customers/auth/refresh')
+        .set('Cookie', cookieHeader(cookies))
+        .set('X-CSRF-Token', cookies.shop_csrf!)
+        .expect(401);
+      expect(reused.body.code).toBe('customers.session_reused');
+      // Toda la familia quedó revocada: el sucesor tampoco sirve.
+      const successor = await http()
+        .post('/api/v1/customers/auth/refresh')
+        .set('Cookie', cookieHeader(next))
+        .set('X-CSRF-Token', next.shop_csrf!)
+        .expect(401);
+      expect(successor.body.code).toBe('customers.invalid_session');
+
+      const fresh = await login().expect(200);
+      ({ accessToken } = fresh.body);
+      cookies = cookiesFrom(fresh);
+    });
+
+    it('actualiza el perfil (DNI/RUC) con control de versión', async () => {
+      const res = await http()
+        .patch('/api/v1/customers/me')
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send({ version: 0, lastName: 'Torres Díaz', document: { type: 'ruc', number: '20131312955' } })
+        .expect(200);
+      expect(res.body).toMatchObject({
+        lastName: 'Torres Díaz',
+        document: { type: 'ruc', number: '20131312955' },
+        version: 1,
+      });
+      const row = await prisma().customer.findUniqueOrThrow({ where: { id: customerId } });
+      expect(row).toMatchObject({
+        documentType: 'ruc',
+        documentNumber: '20131312955',
+        customerType: 'company',
+      });
+
+      const stale = await http()
+        .patch('/api/v1/customers/me')
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send({ version: 0, firstName: 'Anita' })
+        .expect(409);
+      expect(stale.body.code).toBe('customers.version_mismatch');
+      const invalid = await http()
+        .patch('/api/v1/customers/me')
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send({ version: 1, document: { type: 'dni', number: '123' } })
+        .expect(422);
+      expect(invalid.body.code).toBe('dni.invalid_format');
+      await http()
+        .patch('/api/v1/customers/me')
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send({ version: 1, document: null, phone: null })
+        .expect(200);
+    });
+
+    it('da y retira el consentimiento de marketing como hechos nuevos', async () => {
+      const auth = { Authorization: `Bearer ${accessToken}` };
+      const granted = await http()
+        .put('/api/v1/customers/me/consents/marketing_email')
+        .set(auth)
+        .send({ granted: true })
+        .expect(200);
+      expect(granted.body.find((c: { purpose: string }) => c.purpose === 'marketing_email')).toMatchObject({
+        granted: true,
+      });
+      await http()
+        .put('/api/v1/customers/me/consents/marketing_email')
+        .set(auth)
+        .send({ granted: false })
+        .expect(200);
+      await http().put('/api/v1/customers/me/consents/terms').set(auth).send({ granted: false }).expect(422);
+      const facts = await prisma().consent.findMany({
+        where: { customerId, purpose: 'marketing_email' },
+        orderBy: { occurredAt: 'asc' },
+      });
+      expect(facts.map((f) => [f.action, f.channel, f.legalDocumentVersionId])).toEqual([
+        ['granted', 'web_account', privacyVersionId],
+        ['revoked', 'web_account', privacyVersionId],
+      ]);
+      const list = await http().get('/api/v1/customers/me/consents').set(auth).expect(200);
+      expect(list.body.find((c: { purpose: string }) => c.purpose === 'marketing_email').granted).toBe(false);
+    });
+
+    it('recupera la contraseña: 202 siempre, enlace de un solo uso y cierre de todas las sesiones', async () => {
+      const before = sentEmails.length;
+      await http()
+        .post('/api/v1/customers/auth/password/forgot')
+        .send({ email: 'nadie@correo.pe' })
+        .expect(202);
+      await http()
+        .post('/api/v1/customers/auth/password/forgot')
+        .send({ email: 'ana.torres@correo.pe' })
+        .expect(202);
+      expect(sentEmails.slice(before).map((m) => [m.to, m.subject])).toEqual([
+        ['ana.torres@correo.pe', 'Restablece tu contraseña'],
+      ]);
+      const token = linkToken(sentEmails.at(-1)!);
+      await http()
+        .post('/api/v1/customers/auth/password/reset')
+        .send({ token, newPassword: 'nueva clave segura' })
+        .expect(204);
+      await http()
+        .post('/api/v1/customers/auth/password/reset')
+        .send({ token, newPassword: 'otra clave segura' })
+        .expect(422);
+      expect(await prisma().customerRefreshToken.count({ where: { customerId, revokedAt: null } })).toBe(0);
+      await login().expect(401);
+      const fresh = await login('nueva clave segura').expect(200);
+      ({ accessToken } = fresh.body);
+      cookies = cookiesFrom(fresh);
+    });
+
+    it('cambia la contraseña autenticado y cierra sesión (idempotente)', async () => {
+      const changed = await http()
+        .post('/api/v1/customers/me/password')
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send({ currentPassword: 'nueva clave segura', newPassword: PASSWORD })
+        .expect(200);
+      cookies = cookiesFrom(changed);
+      expect(await prisma().customerRefreshToken.count({ where: { customerId, revokedAt: null } })).toBe(1);
+
+      const logout = await http()
+        .post('/api/v1/customers/auth/logout')
+        .set('Cookie', cookieHeader(cookies))
+        .set('X-CSRF-Token', cookies.shop_csrf!)
+        .expect(204);
+      expect(cookiesFrom(logout)).toEqual({ shop_refresh: '', shop_csrf: '' });
+      expect(await prisma().customerRefreshToken.count({ where: { customerId, revokedAt: null } })).toBe(0);
+      await http()
+        .post('/api/v1/customers/auth/logout')
+        .set('Cookie', cookieHeader(cookies))
+        .set('X-CSRF-Token', cookies.shop_csrf!)
+        .expect(204);
+    });
+  });
+
   describe('integration (eventos del ERP firmados → catálogo)', () => {
     const prisma = () => app.get(PrismaService);
 

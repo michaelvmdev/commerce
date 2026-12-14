@@ -9,7 +9,7 @@ module.exports = {
   maxWorkers: 1,
   coverageThreshold: {
     global: { branches: 80, functions: 80, lines: 80, statements: 80 },
-    // Al crear el primer módulo con domain/ y application/, agregar los umbrales de 90 %
-    // como en back-erp/jest.cov.config.cjs (Jest falla si un patrón no encuentra archivos).
+    './src/modules/**/domain/**': { branches: 90, functions: 90, lines: 90, statements: 90 },
+    './src/modules/**/application/**': { branches: 90, functions: 90, lines: 90, statements: 90 },
   },
 };

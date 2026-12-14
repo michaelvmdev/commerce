@@ -1,0 +1,123 @@
+import { Module, ServiceUnavailableException } from '@nestjs/common';
+import { CqrsModule } from '@nestjs/cqrs';
+import { type Clock } from '@commerce/kernel';
+import { AppConfig } from '../../config/app-config';
+import { CLOCK } from '../../shared/application/tokens';
+import {
+  ChangePasswordHandler,
+  GetProfileHandler,
+  RequestPasswordResetHandler,
+  ResendVerificationHandler,
+  ResetPasswordHandler,
+  SetConsentHandler,
+  UpdateProfileHandler,
+  VerifyEmailHandler,
+} from './application/account';
+import {
+  LoginCustomerHandler,
+  LogoutCustomerHandler,
+  RefreshCustomerSessionHandler,
+  RegisterCustomerHandler,
+} from './application/authentication';
+import {
+  CUSTOMER_AUTH_SETTINGS,
+  CUSTOMER_TOKEN_ISSUER,
+  type CustomerAuthSettings,
+  type CustomerTokenIssuer,
+  PASSWORD_HASHER,
+  SECURE_RANDOM,
+} from './application/ports';
+import { AccountLinks, CustomerSessions } from './application/session.service';
+import { DEFAULT_LOCKOUT_POLICY } from './domain/customer';
+import {
+  CONSENT_REPOSITORY,
+  CUSTOMER_REPOSITORY,
+  LOGIN_ATTEMPT_LOG,
+  ONE_TIME_TOKEN_REPOSITORY,
+  REFRESH_TOKEN_REPOSITORY,
+} from './domain/repositories';
+import {
+  CUSTOMER_TOKENS,
+  CustomerAuthGuard,
+  CustomerIdentityEnabledGuard,
+} from './infrastructure/http/customer-auth';
+import {
+  CustomerAccountController,
+  CustomerAuthController,
+} from './infrastructure/http/customers.controllers';
+import {
+  PrismaConsentRepository,
+  PrismaCustomerRefreshTokenRepository,
+  PrismaCustomerRepository,
+  PrismaLoginAttemptLog,
+  PrismaOneTimeTokenRepository,
+} from './infrastructure/persistence/prisma-customers.repositories';
+import {
+  Argon2PasswordHasher,
+  HmacCustomerTokens,
+  NodeSecureRandom,
+} from './infrastructure/security/customer-security';
+
+/**
+ * Clientes de la tienda (doc 08): identidad propia (registro, login, refresh rotado,
+ * verificación de correo, recuperación de contraseña), perfil y consentimientos (Ley 29733).
+ */
+@Module({
+  imports: [CqrsModule],
+  controllers: [CustomerAuthController, CustomerAccountController],
+  providers: [
+    { provide: CUSTOMER_REPOSITORY, useClass: PrismaCustomerRepository },
+    { provide: REFRESH_TOKEN_REPOSITORY, useClass: PrismaCustomerRefreshTokenRepository },
+    { provide: ONE_TIME_TOKEN_REPOSITORY, useClass: PrismaOneTimeTokenRepository },
+    { provide: CONSENT_REPOSITORY, useClass: PrismaConsentRepository },
+    { provide: LOGIN_ATTEMPT_LOG, useClass: PrismaLoginAttemptLog },
+    { provide: PASSWORD_HASHER, useClass: Argon2PasswordHasher },
+    { provide: SECURE_RANDOM, useClass: NodeSecureRandom },
+    {
+      provide: CUSTOMER_TOKENS,
+      inject: [AppConfig, CLOCK],
+      useFactory: (config: AppConfig, clock: Clock) =>
+        config.customerAuth.tokenSecret === null
+          ? null
+          : new HmacCustomerTokens(config.customerAuth.tokenSecret, clock),
+    },
+    {
+      provide: CUSTOMER_TOKEN_ISSUER,
+      inject: [CUSTOMER_TOKENS],
+      // Los guards cortan antes con 503; esto solo protege de un uso sin configurar.
+      useFactory: (tokens: HmacCustomerTokens | null): CustomerTokenIssuer =>
+        tokens ?? {
+          issue: () => Promise.reject(new ServiceUnavailableException('Cuentas de clientes no configuradas')),
+        },
+    },
+    {
+      provide: CUSTOMER_AUTH_SETTINGS,
+      inject: [AppConfig],
+      useFactory: (config: AppConfig): CustomerAuthSettings => ({
+        refreshTokenTtlMs: 30 * 86_400_000,
+        emailVerificationTtlMs: 24 * 3_600_000,
+        passwordResetTtlMs: 60 * 60_000,
+        emailCooldownMs: 60_000,
+        lockout: DEFAULT_LOCKOUT_POLICY,
+        storefrontUrl: config.customerAuth.storefrontUrl,
+      }),
+    },
+    CustomerIdentityEnabledGuard,
+    CustomerAuthGuard,
+    CustomerSessions,
+    AccountLinks,
+    RegisterCustomerHandler,
+    LoginCustomerHandler,
+    RefreshCustomerSessionHandler,
+    LogoutCustomerHandler,
+    VerifyEmailHandler,
+    ResendVerificationHandler,
+    RequestPasswordResetHandler,
+    ResetPasswordHandler,
+    ChangePasswordHandler,
+    UpdateProfileHandler,
+    SetConsentHandler,
+    GetProfileHandler,
+  ],
+})
+export class CustomersModule {}

@@ -28,6 +28,20 @@ export const envSchema = z.object({
   INTEGRATION_EVENTS_SECRET: z.string().min(32).optional(),
   /** Secreto anterior, aceptado durante una rotación. */
   INTEGRATION_EVENTS_PREVIOUS_SECRET: z.string().min(32).optional(),
+  /**
+   * Secreto HS256 de los JWT de acceso de los CLIENTES (solo este back los firma y verifica).
+   * Sin él, los endpoints de clientes responden 503.
+   */
+  CUSTOMER_TOKEN_SECRET: z.string().min(32).optional(),
+  /** Cookies de sesión del cliente con `Secure` (false solo en local sin HTTPS). */
+  CUSTOMER_COOKIE_SECURE: z.stringbool().default(true),
+  /** Base de los enlaces de los correos (verificar correo, restablecer contraseña). */
+  STOREFRONT_URL: z.url({ protocol: /^https?$/ }).default('http://localhost:3000'),
+  /** Envío de correo: Mailpit en local, Resend en Vercel, `log` solo registra (sin enviar). */
+  EMAIL_TRANSPORT: z.enum(['mailpit', 'resend', 'log']).default('mailpit'),
+  EMAIL_FROM: z.string().min(3).default('Tienda <no-reply@localhost>'),
+  MAILPIT_URL: z.url({ protocol: /^https?$/ }).default('http://localhost:8025'),
+  RESEND_API_KEY: z.string().min(1).optional(),
 });
 
 export type Env = z.infer<typeof envSchema>;
@@ -39,6 +53,22 @@ export function validateEnv(raw: Record<string, unknown>): Env {
     throw new Error(`Configuración de entorno inválida:\n${problems}`);
   }
   return parsed.data;
+}
+
+function emailConfig(env: Env): AppConfig['email'] {
+  switch (env.EMAIL_TRANSPORT) {
+    case 'resend':
+      if (env.RESEND_API_KEY === undefined) {
+        throw new Error(
+          'Configuración de entorno inválida:\n  - RESEND_API_KEY: requerido con EMAIL_TRANSPORT=resend',
+        );
+      }
+      return { transport: 'resend', from: env.EMAIL_FROM, resendApiKey: env.RESEND_API_KEY };
+    case 'mailpit':
+      return { transport: 'mailpit', from: env.EMAIL_FROM, mailpitUrl: env.MAILPIT_URL };
+    case 'log':
+      return { transport: 'log', from: env.EMAIL_FROM };
+  }
 }
 
 /** Configuración tipada para inyectar en lugar de leer process.env. */
@@ -53,6 +83,16 @@ export class AppConfig {
   readonly staffAuth: { readonly jwksUrl: URL; readonly issuer: string };
   /** Secretos aceptados para eventos del ERP (vacío = integración deshabilitada). */
   readonly integrationSecrets: readonly string[];
+  readonly customerAuth: {
+    /** null = identidad de clientes deshabilitada (503). */
+    readonly tokenSecret: string | null;
+    readonly cookieSecure: boolean;
+    readonly storefrontUrl: string;
+  };
+  readonly email:
+    | { readonly transport: 'mailpit'; readonly from: string; readonly mailpitUrl: string }
+    | { readonly transport: 'resend'; readonly from: string; readonly resendApiKey: string }
+    | { readonly transport: 'log'; readonly from: string };
 
   constructor(env: Env) {
     this.nodeEnv = env.NODE_ENV;
@@ -71,6 +111,12 @@ export class AppConfig {
         : [env.INTEGRATION_EVENTS_SECRET, env.INTEGRATION_EVENTS_PREVIOUS_SECRET].filter(
             (secret): secret is string => secret !== undefined,
           );
+    this.customerAuth = {
+      tokenSecret: env.CUSTOMER_TOKEN_SECRET ?? null,
+      cookieSecure: env.CUSTOMER_COOKIE_SECURE,
+      storefrontUrl: env.STOREFRONT_URL,
+    };
+    this.email = emailConfig(env);
   }
 
   get isProduction(): boolean {

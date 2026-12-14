@@ -2,7 +2,7 @@
 
 API REST en **NestJS + TypeScript** que da servicio a `front-ecommerce` (a través de su BFF). Arquitectura **hexagonal + DDD**. Stack, reglas comunes, despliegue en Vercel y requisitos de Perú en `../CLAUDE.md` (se carga automáticamente).
 
-**Estado:** capa de base de datos (`prisma/`: 119 tablas, migraciones, semillas, verificación) y **aplicación NestJS base** (fase 0): módulos `health` (`GET /api/v1/health`, público), `files` (casos de uso cableados; `GET /api/v1/files/:id` público solo para archivos `public`) y `backoffice` (`GET /api/v1/backoffice/me`). **Fase 1:** verificación de los JWT del personal lista (ver «Auth»), recepción de eventos del ERP y proyección del catálogo (ver «Integración con el ERP»), ficha editable, publicación y catálogo de la tienda (ver «Catálogo: ficha y tienda»); falta la identidad de clientes. Guía de BD en `../docs/database.md`.
+**Estado:** capa de base de datos (`prisma/`: 119 tablas, migraciones, semillas, verificación) y **aplicación NestJS base** (fase 0): módulos `health` (`GET /api/v1/health`, público), `files` (casos de uso cableados; `GET /api/v1/files/:id` público solo para archivos `public`) y `backoffice` (`GET /api/v1/backoffice/me`). **Fase 1:** verificación de los JWT del personal lista (ver «Auth»), recepción de eventos del ERP y proyección del catálogo (ver «Integración con el ERP»), ficha editable, publicación y catálogo de la tienda (ver «Catálogo: ficha y tienda»), y cuentas de clientes con sesión, perfil y consentimientos (ver «Clientes: cuenta y sesión»). Guía de BD en `../docs/database.md`.
 
 ## Datos de ejecución
 
@@ -15,8 +15,7 @@ API REST en **NestJS + TypeScript** que da servicio a `front-ecommerce` (a trav�
 
 | Módulo          | Responsabilidad | Doc |
 |-----------------|-----------------|-----|
-| `identity`      | Registro y login de clientes, JWT + refresh token, recuperación de contraseña | — |
-| `customers`     | Perfil (DNI/RUC opcional para factura), direcciones con Ubigeo, consentimientos (Ley 29733), ARCO, segmentos, métricas | 08 |
+| `customers`     | Identidad del cliente (registro, login, JWT + refresh token, verificación de correo, recuperación de contraseña), perfil (DNI/RUC opcional para factura), direcciones con Ubigeo, consentimientos (Ley 29733), ARCO, segmentos, métricas | 08 |
 | `catalog`       | Presentación de productos (descripciones, imágenes en Vercel Blob, SEO), categorías, colecciones, búsqueda. Precio y stock son **proyecciones** del ERP | 01 |
 | `cart`          | Carrito (invitado y autenticado), fusión, recálculo, wishlist, carrito abandonado | 02 |
 | `promotions`    | Motor de promociones, cupones, regalos, combinabilidad, prorrateo, canjes | 03 |
@@ -57,11 +56,21 @@ Agregados clave: `Customer`, `Product`, `Cart`, `Promotion`, `Order`, `Payment`,
 - **Tienda** `/api/v1/store/*` (`@Public()`, `Cache-Control: s-maxage=60`): `GET products?category=<slug>` (solo publicados; la categoría incluye subcategorías y asignaciones secundarias), `GET products/:slug` (variantes activas, `purchasable` = vendible + precio vigente, opciones usadas, imágenes, migas de pan, SEO con respaldo, garantía; 301 si el slug cambió), `GET categories` (publicadas y sin ancestros ocultos). Precios en céntimos **con IGV incluido**. Pendiente: búsqueda por texto, filtros por atributo, colecciones, disponibilidad por stock (fase 3) y mover categorías de padre.
 - Lecturas por el puerto `CatalogReadModel` (`PrismaCatalogReadModel`); escrituras por `ProductListingRepository` y `TaxonomyRepository`.
 
+## Clientes: cuenta y sesión
+
+- Módulo `customers` (identidad y perfil juntos: un solo bounded context). Agregado `Customer` (`customers/domain/customer.ts`) con su credencial 1:1 (`customer_credentials`); value objects `EmailAddress` (minúsculas; `normalized` quita `+alias` y los puntos de Gmail para detectar duplicados) y `PhoneNumber` (`9XXXXXXXX` → `+51…`, E.164). Contraseña: 8–128 caracteres, sin contraseñas comunes ni datos personales (nombre, parte local del correo).
+- **Sesión** (mismo diseño que el `iam` del ERP): JWT de acceso **HS256** de 15 min (`iss=commerce-ecommerce`, `aud=customer`, `role=customer`, secreto `CUSTOMER_TOKEN_SECRET` que solo vive aquí) + refresh token opaco de 30 días (solo su SHA-256 en BD) **rotado en cada uso**; reusar uno rotado revoca toda la familia (`customers.session_reused`). Cookies `shop_refresh` (`httpOnly`, `SameSite=Strict`, path `/api/v1/customers/auth`) y `shop_csrf` (doble envío con `X-CSRF-Token` en refresh y logout). `CUSTOMER_COOKIE_SECURE=false` solo en local. **Sin `CUSTOMER_TOKEN_SECRET` todo `/customers/*` responde 503.**
+- Login: argon2id, no revela si el correo existe (hash ficticio para igualar tiempos), bloqueo 15 min tras 5 fallos, cada intento en `customer_login_attempts`.
+- **Endpoints** `/api/v1/customers/auth/*` (`@Public()` + 503 sin secreto): `POST register` (201 + sesión; 409 `customers.email_taken`), `login`, `refresh`, `logout` (idempotente), `verify-email` (`{token}`, un solo uso, 24 h), `password/forgot` (**siempre 202**), `password/reset` (`{token,newPassword}`, 1 h; cierra todas las sesiones, levanta el bloqueo y da el correo por verificado). `/api/v1/customers/me*` con `@CustomerAuth()` + `@CurrentCustomer()`: `GET`/`PATCH` (con `version`; nombres, teléfono, documento DNI/CE/RUC/pasaporte validado con `@commerce/peru`; RUC ⇒ `customer_type=company`), `POST password` (con la actual; cierra las demás sesiones), `POST email-verification` (reenvío, espera mínima 60 s), `GET consents`, `PUT consents/:purpose` (`{granted}`; solo finalidades opcionales).
+- **Consentimientos** (Ley 29733): hechos solo-inserción en `consents`; estado = último hecho por finalidad. Al registrarse, términos y privacidad son obligatorios y el marketing (`marketingEmail`) va aparte y no premarcado; cada hecho guarda canal, IP, user agent y la **versión publicada y vigente** del texto legal (`legal_document_versions`; null mientras no haya una publicada — publicarla es tarea del módulo `content`).
+- **Correo**: puerto `EMAIL_SENDER` (`src/shared/application/email.ts`, global en `SharedModule`); `EMAIL_TRANSPORT` = `mailpit` (local, `MAILPIT_URL`), `resend` (`RESEND_API_KEY`) o `log`. Los enlaces apuntan a `STOREFRONT_URL` (`/cuenta/verificar-correo?token=`, `/cuenta/restablecer-contrasena?token=`). Si el envío falla se registra y la operación sigue (se puede reenviar). Plantillas mínimas en `application/account-emails.ts` hasta el módulo `notifications`.
+- Pendiente: **rate limiting por IP** en login/registro/forgot (requiere Redis/Upstash + `@nestjs/throttler`), direcciones con Ubigeo, cambio de correo, vincular pedidos de invitado, ARCO y anonimización, evento `CustomerRegistered` al outbox.
+
 ## Auth
 
 - Access token JWT corto (~15 min). Refresh token en cookie `httpOnly`, rotado en cada uso, hasheado, con CSRF.
 - Las cookies las gestiona el BFF de `front-ecommerce` en su dominio.
-- **Clientes**: identidad propia de este back, rol `customer`.
+- **Clientes**: identidad propia de este back, rol `customer` (detalle en «Clientes: cuenta y sesión»). Sus endpoints usan `@CustomerAuth()` (que ya incluye `@Public()` para saltar el guard del personal); un token de cliente no sirve en el backoffice ni al revés.
 - **Personal** (desde el backoffice `front-erp`): no tiene usuarios aquí. Se aceptan JWT emitidos por el `iam` del ERP, **verificados con su JWKS** (clave pública, sin secretos compartidos), con `aud` de este back y permisos con prefijo `ecommerce:` (ej. `ecommerce:promotions.write`). Roles típicos: `marketing`, `customer_service`, `merchandising`, `admin`.
   - Implementado: **guard global** `StaffAuthGuard` (copia del de back-erp, en `src/shared/infrastructure/auth/staff-auth.ts`): todo endpoint exige el JWT del personal salvo `@Public()`; permisos con `@RequirePermissions('ecommerce:…')`, actor con `@CurrentStaff()`. **Los endpoints de la tienda y de clientes deben marcarse `@Public()`** (o usar el guard de clientes cuando exista).
   - `RemoteJwksStaffTokenVerifier` descarga el JWKS de `ERP_JWKS_URL` (caché 5 min, recarga por `kid` desconocido cada 30 s como máximo) y exige `iss = STAFF_TOKEN_ISSUER` y `aud = ecommerce`. Si el JWKS no responde → **503** (no 401, para no cerrar la sesión del backoffice).
