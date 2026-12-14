@@ -56,11 +56,39 @@ export function uuidv7(timestampMs: number = Date.now(), random: Uint8Array = ra
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
+/** Máximo del contador de 12 bits (`rand_a`) por milisegundo. */
+const MAX_COUNTER = 0xfff;
+
+/**
+ * Generador **monótono** (RFC 9562 §6.2, método 1): dentro del mismo milisegundo usa un contador
+ * de 12 bits en lugar de bits aleatorios, así los ids de una misma operación (variantes de un
+ * producto, líneas de un pedido) quedan en el orden en que se crearon al ordenar por id.
+ * Si el reloj retrocede o el contador se agota, sigue desde el último instante usado.
+ */
 export class UuidV7Generator implements IdGenerator {
+  private lastMs = -1;
+  private counter = 0;
+
   constructor(private readonly clock: Clock = new SystemClock()) {}
 
   next(): string {
-    return uuidv7(this.clock.now().getTime());
+    let ms = this.clock.now().getTime();
+    if (ms > this.lastMs) {
+      // Arranque aleatorio en la mitad baja: deja margen para incrementar sin agotarse.
+      this.counter = randomBytes(2).reduce((acc, byte) => (acc << 8) | byte, 0) & 0x7ff;
+    } else {
+      ms = this.lastMs;
+      this.counter += 1;
+      if (this.counter > MAX_COUNTER) {
+        ms += 1;
+        this.counter = 0;
+      }
+    }
+    this.lastMs = ms;
+    const random = randomBytes(10);
+    random[0] = this.counter >> 8;
+    random[1] = this.counter & 0xff;
+    return uuidv7(ms, random);
   }
 }
 

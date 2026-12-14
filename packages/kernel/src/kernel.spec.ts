@@ -172,4 +172,20 @@ describe('uuidv7', () => {
     expect(id.startsWith('01895e3a-1b2c-7')).toBe(true);
     expect(new UuidV7Generator().next()).toMatch(UUID_PATTERN);
   });
+
+  it('UuidV7Generator es monótono dentro del mismo milisegundo y si el reloj retrocede', () => {
+    const clock = new FixedClock(new Date(0x0189_5e3a_1b2c));
+    const generator = new UuidV7Generator(clock);
+    const sameMs = Array.from({ length: 5000 }, () => generator.next());
+    expect([...sameMs].sort()).toEqual(sameMs);
+    expect(new Set(sameMs).size).toBe(sameMs.length);
+    // Más de 4096 ids en el mismo ms: avanza el timestamp en lugar de repetir o desordenar.
+    expect(sameMs.at(-1)!.startsWith('01895e3a-1b2d')).toBe(true);
+
+    clock.set(new Date(0x0189_5e3a_0000)); // el reloj retrocede
+    const afterRewind = generator.next();
+    expect(afterRewind > sameMs.at(-1)!).toBe(true);
+    clock.set(new Date(0x0189_5e3b_0000));
+    expect(generator.next().startsWith('01895e3b-0000-7')).toBe(true);
+  });
 });

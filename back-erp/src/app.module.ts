@@ -5,6 +5,7 @@ import { FilesModule } from './modules/files/files.module';
 import { HealthModule } from './modules/health/health.module';
 import { IamModule } from './modules/iam/iam.module';
 import { SettingsModule } from './modules/settings/settings.module';
+import { ProductsModule } from './modules/products/products.module';
 import { loggerParams } from './shared/infrastructure/http/logger.config';
 import { SharedModule } from './shared/shared.module';
 
@@ -15,6 +16,7 @@ import { SharedModule } from './shared/shared.module';
     HealthModule,
     IamModule,
     SettingsModule,
+    ProductsModule,
     FilesModule,
   ],
 })

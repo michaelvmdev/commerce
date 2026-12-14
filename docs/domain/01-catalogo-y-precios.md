@@ -81,6 +81,8 @@ Resolución del precio: la lista **más específica y vigente** gana (prioridad 
 Regla práctica: si el descuento **no tiene condiciones**, es una rebaja de precio; si tiene condiciones, es una promoción.
 
 ### 5.4 Historial de precios
+> **Implementado (back-erp, `products`):** el precio tachado se acepta solo si no supera el mayor precio vigente en los **últimos 30 días** según este historial (Indecopi no fija un plazo; es una política prudente, movible a `business_policies`).
+
 Guardar **historial de precios por SKU** (`PriceHistory`: precio, desde, hasta, motivo). Sirve para:
 - Demostrar ante Indecopi que el precio tachado fue real.
 - Analítica de elasticidad.

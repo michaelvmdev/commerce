@@ -72,6 +72,8 @@ describe('ERP API (e2e con PostgreSQL real)', () => {
   };
 
   let adminToken = '';
+  /** Usuario con roles sales + billing: lee productos pero no los edita. */
+  let salesToken = '';
   const ADMIN_PASSWORD = 'caballo correcto bateria grapa';
   let totpSecret = '';
   const totpNow = () => totpAt(base32Decode(totpSecret), new Date());
@@ -273,6 +275,7 @@ describe('ERP API (e2e con PostgreSQL real)', () => {
         .set({ Authorization: `Bearer ${login.body.accessToken}` })
         .send({ currentPassword: created.body.temporaryPassword, newPassword: 'la llama sube al nevado' })
         .expect(200);
+      salesToken = changed.body.accessToken;
       const forbidden = await http()
         .post('/api/v1/users')
         .set({ Authorization: `Bearer ${changed.body.accessToken}` })
@@ -384,8 +387,262 @@ describe('ERP API (e2e con PostgreSQL real)', () => {
         '/api/v1/auth/refresh',
         '/api/v1/users',
         '/api/v1/.well-known/jwks.json',
+        '/api/v1/products',
+        '/api/v1/products/{id}',
+        '/api/v1/variants/{variantId}/price',
       ]),
     );
+  });
+
+  describe('products (maestro, precios con historial y outbox)', () => {
+    const admin = () => ({ Authorization: `Bearer ${adminToken}` });
+    let productId = '';
+    let variantIds: string[] = [];
+
+    const outboxOf = (aggregateId: string) =>
+      app.get(PrismaService).outboxEvent.findMany({ where: { aggregateId }, orderBy: { occurredAt: 'asc' } });
+
+    it('crea categoría, marca y un producto con variantes; escribe ProductCreated en el outbox', async () => {
+      const category = await http()
+        .post('/api/v1/product-categories')
+        .set(admin())
+        .send({ code: 'ropa', name: 'Ropa' })
+        .expect(201);
+      const brand = await http().post('/api/v1/brands').set(admin()).send({ name: 'Marca Perú' }).expect(201);
+      await http().post('/api/v1/brands').set(admin()).send({ name: 'MARCA PERÚ' }).expect(409);
+      const categories = await http().get('/api/v1/product-categories').set(admin()).expect(200);
+      expect(categories.body).toEqual([
+        expect.objectContaining({ code: 'ROPA', name: 'Ropa', parentId: null }),
+      ]);
+
+      const res = await http()
+        .post('/api/v1/products')
+        .set(admin())
+        .send({
+          name: 'Polo básico',
+          kind: 'variant',
+          categoryId: category.body.id,
+          brandId: brand.body.id,
+          variants: [
+            { sku: 'polo-roj-s', optionValues: { Color: 'Rojo', Talla: 'S' }, barcode: '7751271002141' },
+            { sku: 'POLO-ROJ-M', optionValues: { Color: 'Rojo', Talla: 'M' }, weightGrams: 180 },
+          ],
+        })
+        .expect(201);
+      expect(res.body).toMatchObject({ id: expect.stringMatching(UUID_PATTERN), version: 0 });
+      expect(res.headers.location).toBe(`/api/v1/products/${res.body.id}`);
+      productId = res.body.id;
+      variantIds = res.body.variantIds;
+
+      const [event] = await outboxOf(productId);
+      expect(event).toMatchObject({
+        eventType: 'ProductCreated',
+        eventVersion: 1,
+        aggregateType: 'Product',
+        publishedAt: null,
+      });
+      expect(event!.payload).toMatchObject({
+        productId,
+        version: 0,
+        variants: [{ sku: 'POLO-ROJ-S' }, { sku: 'POLO-ROJ-M' }],
+      });
+
+      const variants = await app
+        .get(PrismaService)
+        .variant.findMany({ where: { productId }, orderBy: { sku: 'asc' } });
+      expect(variants.map((v) => [v.sku, v.taxCategory, v.igvAffectationCode, v.baseUomCode])).toEqual([
+        ['POLO-ROJ-M', 'gravado', '10', 'NIU'],
+        ['POLO-ROJ-S', 'gravado', '10', 'NIU'],
+      ]);
+    });
+
+    it('rechaza SKUs repetidos, datos inválidos y tipos no soportados', async () => {
+      const duplicated = await http()
+        .post('/api/v1/products')
+        .set(admin())
+        .send({ name: 'Otro', kind: 'simple', variants: [{ sku: 'POLO-ROJ-M' }] })
+        .expect(409);
+      expect(duplicated.body).toMatchObject({
+        code: 'products.sku_taken',
+        details: { skus: ['POLO-ROJ-M'] },
+      });
+
+      const badBarcode = await http()
+        .post('/api/v1/products')
+        .set(admin())
+        .send({ name: 'Taza', kind: 'simple', variants: [{ sku: 'TAZA-1', barcode: '7751271002142' }] })
+        .expect(422);
+      expect(badBarcode.body.code).toBe('products.invalid_barcode');
+
+      await http()
+        .post('/api/v1/products')
+        .set(admin())
+        .send({ name: 'Pack', kind: 'bundle', variants: [{ sku: 'PACK-1' }] })
+        .expect(422);
+    });
+
+    it('lee, busca y edita con concurrencia optimista', async () => {
+      const detail = await http().get(`/api/v1/products/${productId}`).set(admin()).expect(200);
+      expect(detail.body).toMatchObject({
+        name: 'Polo básico',
+        kind: 'variant',
+        category: { code: 'ROPA' },
+        brand: { name: 'Marca Perú' },
+        version: 0,
+        variants: [
+          { sku: 'POLO-ROJ-S', name: 'Polo básico - Rojo / S', barcode: '7751271002141', price: null },
+          { sku: 'POLO-ROJ-M', weightGrams: 180, price: null },
+        ],
+      });
+
+      for (const q of ['polo-roj', '7751271002141', 'básico']) {
+        const found = await http().get('/api/v1/products').query({ q, pageSize: 5 }).set(admin()).expect(200);
+        expect(found.body).toMatchObject({ page: 1, pageSize: 5, total: 1, items: [{ id: productId }] });
+      }
+      const none = await http()
+        .get('/api/v1/products')
+        .query({ q: 'no-existe', status: 'active' })
+        .set(admin())
+        .expect(200);
+      expect(none.body).toMatchObject({ total: 0, items: [] });
+
+      const updated = await http()
+        .patch(`/api/v1/products/${productId}`)
+        .set(admin())
+        .send({ name: 'Polo pima', version: 0 })
+        .expect(200);
+      expect(updated.body.version).toBe(1);
+      const stale = await http()
+        .patch(`/api/v1/products/${productId}`)
+        .set(admin())
+        .send({ name: 'Polo viejo', version: 0 })
+        .expect(409);
+      expect(stale.body.code).toBe('products.version_mismatch');
+
+      const added = await http()
+        .post(`/api/v1/products/${productId}/variants`)
+        .set(admin())
+        .send({ sku: 'POLO-AZU-M', optionValues: { color: 'Azul', talla: 'M' } })
+        .expect(201);
+      expect(added.body).toMatchObject({ version: 2 });
+      variantIds = added.body.variantIds;
+      await http()
+        .patch(`/api/v1/products/${productId}/variants/${variantIds[2]}`)
+        .set(admin())
+        .send({ isSellable: false })
+        .expect(200);
+
+      const events = await outboxOf(productId);
+      expect(events.map((e) => [e.eventType, (e.payload as { version: number }).version])).toEqual([
+        ['ProductCreated', 0],
+        ['ProductUpdated', 1],
+        ['ProductUpdated', 2],
+        ['ProductUpdated', 3],
+      ]);
+    });
+
+    it('fija precios con IGV, guarda el historial con el autor y publica PriceChanged', async () => {
+      const variantId = variantIds[0]!;
+      const set = (body: object) => http().put(`/api/v1/variants/${variantId}/price`).set(admin()).send(body);
+
+      expect((await set({ priceCents: 5990, reason: 'Precio de lanzamiento' }).expect(200)).body).toEqual({
+        variantId,
+        changed: true,
+      });
+      expect((await set({ priceCents: 5990 }).expect(200)).body.changed).toBe(false);
+
+      const fake = await set({ priceCents: 4990, compareAtPriceCents: 7990 }).expect(422);
+      expect(fake.body).toMatchObject({
+        code: 'products.compare_at_not_charged',
+        details: { highestRecentPriceCents: 5990 },
+      });
+      await set({ priceCents: 4990, compareAtPriceCents: 5990, minimumPriceCents: 3990 }).expect(200);
+
+      const me = await http().get('/api/v1/auth/me').set(admin()).expect(200);
+      const history = await http()
+        .get(`/api/v1/variants/${variantId}/price-history`)
+        .set(admin())
+        .expect(200);
+      expect(history.body).toEqual([
+        expect.objectContaining({
+          priceCents: 4990,
+          compareAtPriceCents: 5990,
+          validTo: null,
+          changedByUserId: me.body.id,
+        }),
+        expect.objectContaining({
+          priceCents: 5990,
+          reason: 'Precio de lanzamiento',
+          validTo: expect.any(String),
+        }),
+      ]);
+
+      const detail = await http().get(`/api/v1/products/${productId}`).set(admin()).expect(200);
+      expect(detail.body.variants[0].price).toEqual({
+        priceCents: 4990,
+        compareAtPriceCents: 5990,
+        minimumPriceCents: 3990,
+        currency: 'PEN',
+      });
+      const prices = await outboxOf(variantId);
+      expect(
+        prices.map((e) => [e.eventType, (e.payload as { version: number; priceCents: number }).priceCents]),
+      ).toEqual([
+        ['PriceChanged', 5990],
+        ['PriceChanged', 4990],
+      ]);
+
+      await http()
+        .put('/api/v1/variants/0193a1b2-c3d4-7e5f-8a6b-00000000dead/price')
+        .set(admin())
+        .send({ priceCents: 100 })
+        .expect(404);
+    });
+
+    it('respeta los permisos: ventas lee pero no edita productos ni precios', async () => {
+      const sales = { Authorization: `Bearer ${salesToken}` };
+      await http().get('/api/v1/products').set(sales).expect(200);
+      const write = await http()
+        .patch(`/api/v1/products/${productId}`)
+        .set(sales)
+        .send({ name: 'X' })
+        .expect(403);
+      expect(write.body.details.missing).toEqual(['erp:products.write']);
+      const price = await http()
+        .put(`/api/v1/variants/${variantIds[0]}/price`)
+        .set(sales)
+        .send({ priceCents: 1 })
+        .expect(403);
+      expect(price.body.details.missing).toEqual(['erp:prices.write']);
+      await http().get('/api/v1/products').expect(401);
+    });
+
+    it('archivar es definitivo', async () => {
+      await http()
+        .put(`/api/v1/products/${productId}/variants/${variantIds[1]}/status`)
+        .set(admin())
+        .send({ status: 'inactive' })
+        .expect(200);
+      await http()
+        .put(`/api/v1/products/${productId}/status`)
+        .set(admin())
+        .send({ status: 'archived' })
+        .expect(200);
+      const locked = await http()
+        .patch(`/api/v1/products/${productId}`)
+        .set(admin())
+        .send({ name: 'Otra' })
+        .expect(422);
+      expect(locked.body.code).toBe('products.archived');
+      const archived = await http()
+        .get('/api/v1/products')
+        .query({ status: 'archived' })
+        .set(admin())
+        .expect(200);
+      expect(archived.body.items[0].variants.every((v: { status: string }) => v.status === 'archived')).toBe(
+        true,
+      );
+    });
   });
 
   describe('files (adaptador Prisma + disco local)', () => {

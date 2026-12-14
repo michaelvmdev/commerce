@@ -2,7 +2,7 @@
 
 API REST en **NestJS + TypeScript** que da servicio a `front-erp` (a través de su BFF). ERP **pequeño** para gestionar la operación del e-commerce en Perú. Arquitectura **hexagonal + DDD**. Stack, reglas comunes, despliegue en Vercel y requisitos de Perú en `../CLAUDE.md` (se carga automáticamente).
 
-**Estado:** capa de base de datos (`prisma/`: 143 tablas, migraciones con CHECK y triggers — partida doble, ledger inmutable, comprobantes inmutables, separación de funciones —, semillas, verificación) y **aplicación NestJS base** (fase 0): módulos `health` (`GET /api/v1/health`, público), `settings` (`GET /api/v1/settings/effective`, `GET /api/v1/settings/:kind/:key`, parámetros con vigencia) y `files` (casos de uso cableados, sin endpoints aún). **Fase 1 en curso:** `iam` listo (ver «Auth»). Guía de BD en `../docs/database.md`.
+**Estado:** capa de base de datos (`prisma/`: 143 tablas, migraciones con CHECK y triggers — partida doble, ledger inmutable, comprobantes inmutables, separación de funciones —, semillas, verificación) y **aplicación NestJS base** (fase 0): módulos `health` (`GET /api/v1/health`, público), `settings` (`GET /api/v1/settings/effective`, `GET /api/v1/settings/:kind/:key`, parámetros con vigencia) y `files` (casos de uso cableados, sin endpoints aún). **Fase 1 en curso:** `iam` listo (ver «Auth») y `products` listo (ver «Productos y precios»). Guía de BD en `../docs/database.md`.
 
 ## Datos de ejecución
 
@@ -50,6 +50,17 @@ Invariantes importantes:
 - El stock disponible nunca es negativo; todo cambio de stock queda como `StockMovement` (auditable, nunca se edita ni borra).
 - Un comprobante emitido nunca se modifica ni se borra; se corrige con nota de crédito.
 - Correlativos de comprobantes sin huecos ni duplicados por serie.
+
+## Productos y precios (módulo `products`)
+
+- Agregado `Product` con sus variantes (SKU). Tipos soportados: `simple` (1 variante sin opciones) y `variant` (1 a 3 opciones, combinaciones únicas, hasta 100 variantes). Kits, digitales y gift cards llegan con su lógica.
+- SKU en mayúsculas, **único en la empresa e inmutable**; código de barras GTIN con dígito verificador. `igv_affectation_code` se deriva de la categoría tributaria (gravado 10, exonerado 20, inafecto 30).
+- Estados `active` / `inactive` / `archived` (**archivar es definitivo** y archiva las variantes; nunca se borra). No se puede archivar la última variante.
+- Ediciones con concurrencia optimista: el front envía `version` y recibe 409 `products.version_mismatch` si otro cambió el producto.
+- **Precio** = lista `DEFAULT` (con IGV, desde 1 unidad, sin vigencia), agregado `VariantPrice` serializado por `variants.version`. Cada cambio cierra el tramo vigente de `price_history` y abre otro con autor y motivo. **Precio tachado** solo si no supera el mayor precio vigente en los últimos **30 días** (`COMPARE_AT_LOOKBACK_DAYS`). Precio mínimo ≤ precio.
+- Endpoints: `GET/POST /products`, `GET/PATCH /products/:id`, `POST /products/:id/variants`, `PATCH /products/:id/variants/:variantId`, `PUT /products/:id/status`, `PUT /products/:id/variants/:variantId/status` (`erp:products.read` / `erp:products.write`); `PUT /variants/:variantId/price` (`erp:prices.write`), `GET /variants/:variantId/price-history`; `GET/POST /product-categories` y `/brands`. Búsqueda por nombre, SKU o código de barras con paginación estándar (`page`, `pageSize` ≤ 100).
+- Cada cambio escribe `ProductCreated` / `ProductUpdated` / `PriceChanged` en `outbox_events` **en la misma transacción** (`src/shared/infrastructure/persistence/outbox.ts`). **Pendiente:** el relay que publica el outbox (Vercel Queues + Cron) y el consumidor del e-commerce.
+- El costo no vive aquí: sale de la valorización del inventario (promedio ponderado, fase 3; stock inicial valorizado vía `imports`).
 
 ## Integración con el e-commerce
 
