@@ -11,7 +11,7 @@ Revisión de toda la documentación (`CLAUDE.md` de las 5 carpetas y docs 01–1
 |--------|-----|---------------------|
 | `identity` | CLAUDE.md | ✅ |
 | `customers` (perfil, consentimientos, ARCO, segmentos) | 08 | ✅ |
-| `catalog` (presentación, búsqueda, SEO) | 01 | ✅ — falta el ciclo de alta entre sistemas (§3.5) |
+| `catalog` (presentación, búsqueda, SEO) | 01 | ✅ — ciclo de alta entre sistemas implementado (§3.5) |
 | `cart` (+ wishlist, abandono) | 02 | ✅ |
 | `promotions` | 03 | ✅ |
 | `shipping` (cotización) | 05 | ✅ — courier pendiente (§3.12) |
@@ -122,6 +122,8 @@ E-commerce: crea ficha en `draft` ──► merchandising completa descripción,
     + descripción + categoría principal  ──► `published` (visible si hay stock o permite preventa)
 ```
 Agregar el evento `ProductCreated` y el estado de publicación propio del e-commerce (`draft/published/hidden`), independiente del estado del ERP. Si el ERP archiva el SKU, el e-commerce lo oculta automáticamente.
+
+> **Implementado (2026-12-13):** `ProductCreated`/`ProductUpdated`/`PriceChanged` por webhook firmado (ADR 0003), ficha en `draft`, edición y publicación con estas condiciones (la categoría principal además debe estar publicada) y ocultamiento automático al archivar en el ERP. Publicar exige el permiso `ecommerce:catalog.publish`. La condición «visible si hay stock o permite preventa» queda para la fase 3 (proyección de stock). Detalle en `back-ecommerce/CLAUDE.md`.
 
 ### 3.6 Configuración de la empresa y parámetros
 Muchos documentos dicen "configuración con vigencia" (IGV, UIT, umbral de bancarización, tasas de detracción, días de devolución, minutos de reserva…) pero no existe el módulo que la guarde.

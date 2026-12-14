@@ -12,14 +12,17 @@ import {
 import { type Clock, type IdGenerator } from '@commerce/kernel';
 import { AppConfig } from '../../config/app-config';
 import { CLOCK, ID_GENERATOR } from '../../shared/application/tokens';
+import { PublicFilesController } from './infrastructure/http/public-files.controller';
 import { PrismaFileRepository } from './infrastructure/persistence/prisma-file.repository';
 
 /**
  * Archivos adjuntos (imágenes de productos, fotos de devoluciones y reseñas…). Dominio y casos de uso en
- * `@commerce/files`; aquí solo el cableado. Sin endpoints HTTP hasta la fase 1
- * (requieren autenticación del personal o del cliente). Vercel Blob se agrega como otro FileStorage.
+ * `@commerce/files`; aquí solo el cableado. Endpoint público `GET /files/:id` solo para archivos
+ * `public` (imágenes del catálogo en disco local). Las subidas van por cada módulo dueño (p. ej. la
+ * ficha de producto). Vercel Blob se agrega como otro FileStorage.
  */
 @Module({
+  controllers: [PublicFilesController],
   providers: [
     {
       provide: FILE_STORAGE,
