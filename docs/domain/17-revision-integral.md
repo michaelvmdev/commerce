@@ -23,7 +23,7 @@ Revisión de toda la documentación (`CLAUDE.md` de las 5 carpetas y docs 01–1
 | `feedback` (NPS/CSAT/CES) | 07 | ✅ |
 | `loyalty` (puntos, gift cards, saldo a favor, referidos) | 08 | ✅ |
 | `notifications` | 09 | ✅ |
-| **`content`** (páginas, banners, menús, textos legales) | — | ❌ **Falta** (§3.3) |
+| **`content`** (páginas, banners, menús, textos legales) | — | ✅ Implementado en `back-ecommerce` (§3.3) |
 
 ### 1.2 back-erp (`erp_db`)
 | Módulo | Doc | Estado de la teoría |

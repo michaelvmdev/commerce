@@ -498,6 +498,390 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
     });
   });
 
+  describe('contenido: textos legales, páginas, banners, menús y datos de la tienda', () => {
+    const prisma = () => app.get(PrismaService);
+    const BASE = '/api/v1/backoffice/content';
+    let writer: string;
+    let publisher: string;
+    const as = (token: string) => ({ Authorization: `Bearer ${token}` });
+
+    beforeAll(async () => {
+      writer = await issuer.sign({ permissions: ['ecommerce:content.write'] });
+      publisher = await issuer.sign({ permissions: ['ecommerce:content.write', 'ecommerce:legal.publish'] });
+    });
+
+    it('exige el JWT del personal y los permisos de contenido', async () => {
+      await http().get(`${BASE}/legal-documents`).expect(401);
+      const outsider = await issuer.sign({ permissions: ['ecommerce:catalog.write'] });
+      await http().get(`${BASE}/legal-documents`).set(as(outsider)).expect(403);
+      const list = await http().get(`${BASE}/legal-documents`).set(as(writer)).expect(200);
+      expect(list.body.map((d: { code: string }) => d.code)).toEqual(
+        expect.arrayContaining(['terms', 'privacy', 'returns_policy', 'complaints_book_info']),
+      );
+    });
+
+    it('redacta y publica textos legales inmutables; los consentimientos guardan la versión vigente', async () => {
+      await http().get('/api/v1/store/legal/terms').expect(404);
+      const draft = await http()
+        .post(`${BASE}/legal-documents/terms/versions`)
+        .set(as(writer))
+        .send({ body: '# Términos v1', effectiveFrom: '2026-01-01T00:00:00Z' })
+        .expect(201);
+      expect(draft.body).toMatchObject({ versionNumber: 1, publishedAt: null });
+      const second = await http()
+        .post(`${BASE}/legal-documents/terms/versions`)
+        .set(as(writer))
+        .send({ body: 'otro' })
+        .expect(409);
+      expect(second.body.code).toBe('content.legal_draft_exists');
+
+      const v1 = draft.body.id as string;
+      await http().post(`${BASE}/legal-documents/terms/versions/${v1}/publish`).set(as(writer)).expect(403);
+      const published = await http()
+        .post(`${BASE}/legal-documents/terms/versions/${v1}/publish`)
+        .set(as(publisher))
+        .expect(200);
+      // Su vigencia ya había pasado: rige desde la publicación, nunca con efecto retroactivo.
+      expect(new Date(published.body.effectiveFrom).getTime()).toBeGreaterThan(
+        Date.parse('2026-01-01T00:00:00Z'),
+      );
+      const edit = await http()
+        .patch(`${BASE}/legal-documents/terms/versions/${v1}`)
+        .set(as(writer))
+        .send({ body: 'cambio' })
+        .expect(404);
+      expect(edit.body.code).toBe('content.legal_draft_not_found');
+      // El trigger de la BD protege la versión publicada aunque alguien salte la aplicación.
+      await expect(
+        prisma().$executeRaw`UPDATE legal_document_versions SET body = 'manipulado' WHERE id = ${v1}::uuid`,
+      ).rejects.toThrow();
+      expect((await prisma().legalDocumentVersion.findUniqueOrThrow({ where: { id: v1 } })).body).toBe(
+        '# Términos v1',
+      );
+
+      const future = new Date(Date.now() + 30 * 86_400_000).toISOString();
+      const v2 = await http()
+        .post(`${BASE}/legal-documents/terms/versions`)
+        .set(as(writer))
+        .send({ body: '# Términos v2', summaryOfChanges: 'Nuevos plazos', effectiveFrom: future })
+        .expect(201);
+      await http()
+        .post(`${BASE}/legal-documents/terms/versions/${v2.body.id}/publish`)
+        .set(as(publisher))
+        .expect(200);
+
+      const current = await http().get('/api/v1/store/legal/terms').expect(200);
+      expect(current.body).toMatchObject({
+        code: 'terms',
+        versionId: v1,
+        versionNumber: 1,
+        body: '# Términos v1',
+        upcoming: { versionNumber: 2, effectiveFrom: future },
+      });
+      await http().get('/api/v1/store/legal/terms/versions/1').expect(200);
+      await http().get('/api/v1/store/legal/terms/versions/2').expect(404);
+      const summary = (await http().get(`${BASE}/legal-documents`).set(as(writer)).expect(200)).body.find(
+        (d: { code: string }) => d.code === 'terms',
+      );
+      expect(summary).toMatchObject({
+        current: { versionNumber: 1 },
+        scheduled: { versionNumber: 2 },
+        draft: null,
+      });
+
+      const registered = await http()
+        .post('/api/v1/customers/auth/register')
+        .send({
+          email: 'luis@correo.pe',
+          password: 'lluvia en miraflores',
+          firstName: 'Luis',
+          lastName: 'Quispe',
+          acceptTerms: true,
+          acceptPrivacy: true,
+        })
+        .expect(201);
+      const consent = await prisma().consent.findFirstOrThrow({
+        where: { customerId: registered.body.customerId, purpose: 'terms' },
+      });
+      expect(consent.legalDocumentVersionId).toBe(v1);
+
+      const created = await http()
+        .post(`${BASE}/legal-documents`)
+        .set(as(publisher))
+        .send({ code: 'promo_cyber', type: 'promotion_terms', title: 'T&C Cyber' })
+        .expect(201);
+      expect(created.body).toEqual({ code: 'promo_cyber' });
+      await http()
+        .post(`${BASE}/legal-documents`)
+        .set(as(publisher))
+        .send({ code: 'promo_cyber', type: 'promotion_terms', title: 'x' })
+        .expect(409);
+      const discard = await http()
+        .post(`${BASE}/legal-documents/promo_cyber/versions`)
+        .set(as(writer))
+        .send({ body: 'borrador' })
+        .expect(201);
+      await http()
+        .delete(`${BASE}/legal-documents/promo_cyber/versions/${discard.body.id}`)
+        .set(as(writer))
+        .expect(204);
+      expect(
+        (await http().get(`${BASE}/legal-documents/promo_cyber`).set(as(writer)).expect(200)).body.versions,
+      ).toEqual([]);
+    });
+
+    it('páginas: bloques, publicación, versión y redirección 301 al cambiar el slug', async () => {
+      const created = await http()
+        .post(`${BASE}/pages`)
+        .set(as(writer))
+        .send({ slug: 'preguntas', title: 'Preguntas frecuentes' })
+        .expect(201);
+      const id = created.body.id as string;
+      const empty = await http()
+        .post(`${BASE}/pages/${id}/publish`)
+        .set(as(writer))
+        .send({ version: 0 })
+        .expect(422);
+      expect(empty.body.code).toBe('content.page_empty');
+      const invalid = await http()
+        .patch(`${BASE}/pages/${id}`)
+        .set(as(writer))
+        .send({ version: 0, blocks: [{ type: 'video' }] })
+        .expect(422);
+      expect(invalid.body.code).toBe('content.invalid_block');
+      await http()
+        .patch(`${BASE}/pages/${id}`)
+        .set(as(writer))
+        .send({
+          version: 0,
+          blocks: [
+            { type: 'text', markdown: '## Envíos' },
+            {
+              type: 'faq',
+              items: [{ question: '¿Hacen envíos a provincia?', answer: 'Sí, a todo el Perú.' }],
+            },
+          ],
+          seoDescription: 'Respuestas rápidas',
+        })
+        .expect(200);
+      await http().post(`${BASE}/pages/${id}/publish`).set(as(writer)).send({ version: 1 }).expect(200);
+
+      const page = await http().get('/api/v1/store/pages/preguntas').expect(200);
+      expect(page.headers['cache-control']).toContain('s-maxage=60');
+      expect(page.body).toMatchObject({
+        slug: 'preguntas',
+        title: 'Preguntas frecuentes',
+        seo: { title: 'Preguntas frecuentes', description: 'Respuestas rápidas' },
+      });
+      expect(page.body.blocks).toHaveLength(2);
+
+      const stale = await http()
+        .patch(`${BASE}/pages/${id}`)
+        .set(as(writer))
+        .send({ version: 1, title: 'x' })
+        .expect(409);
+      expect(stale.body.code).toBe('content.version_mismatch');
+      await http()
+        .patch(`${BASE}/pages/${id}`)
+        .set(as(writer))
+        .send({ version: 2, slug: 'preguntas-frecuentes' })
+        .expect(200);
+      const moved = await http().get('/api/v1/store/pages/preguntas').expect(301);
+      expect(moved.headers.location).toBe('/api/v1/store/pages/preguntas-frecuentes');
+
+      const other = await http()
+        .post(`${BASE}/pages`)
+        .set(as(writer))
+        .send({ slug: 'envios', title: 'Envíos' });
+      const taken = await http()
+        .patch(`${BASE}/pages/${other.body.id}`)
+        .set(as(writer))
+        .send({ version: 0, slug: 'preguntas-frecuentes' })
+        .expect(409);
+      expect(taken.body.code).toBe('content.slug_taken');
+
+      await http().post(`${BASE}/pages/${id}/hide`).set(as(writer)).send({ version: 3 }).expect(200);
+      await http().get('/api/v1/store/pages/preguntas-frecuentes').expect(404);
+      await http().get('/api/v1/store/pages/preguntas').expect(404);
+      const detail = await http().get(`${BASE}/pages/${id}`).set(as(writer)).expect(200);
+      expect(detail.body).toMatchObject({ status: 'hidden', version: 4 });
+      expect((await http().get(`${BASE}/pages`).set(as(writer)).expect(200)).body).toHaveLength(2);
+    });
+
+    it('banners con imagen subida, publicación y vigencia', async () => {
+      const image = await http()
+        .post(`${BASE}/images`)
+        .set(as(writer))
+        .attach('file', Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]), {
+          filename: 'cyber.png',
+          contentType: 'image/png',
+        })
+        .expect(201);
+      expect(image.body.url).toBe(`/api/v1/files/${image.body.fileId}`);
+      await http().get(image.body.url).expect(200);
+
+      const banner = await http()
+        .post(`${BASE}/banners`)
+        .set(as(writer))
+        .send({ placement: 'home_hero', imageUrl: image.body.url, altText: 'Cyber Wow', linkUrl: '/ofertas' })
+        .expect(201);
+      expect(banner.body.status).toBe('draft');
+      expect((await http().get('/api/v1/store/banners?placement=home_hero').expect(200)).body).toEqual([]);
+      await http().post(`${BASE}/banners/${banner.body.id}/publish`).set(as(writer)).expect(200);
+      expect((await http().get('/api/v1/store/banners?placement=home_hero').expect(200)).body).toEqual([
+        {
+          id: banner.body.id,
+          title: null,
+          imageUrl: image.body.url,
+          altText: 'Cyber Wow',
+          linkUrl: '/ofertas',
+        },
+      ]);
+      const unsafe = await http()
+        .put(`${BASE}/banners/${banner.body.id}`)
+        .set(as(writer))
+        .send({
+          placement: 'home_hero',
+          imageUrl: image.body.url,
+          altText: 'x',
+          linkUrl: 'javascript:alert(1)',
+        })
+        .expect(422);
+      expect(unsafe.body.code).toBe('content.invalid_link');
+      await http()
+        .put(`${BASE}/banners/${banner.body.id}`)
+        .set(as(writer))
+        .send({
+          placement: 'home_hero',
+          imageUrl: image.body.url,
+          altText: 'Cyber Wow',
+          startsAt: '2026-01-01T00:00:00Z',
+          endsAt: '2026-01-02T00:00:00Z',
+        })
+        .expect(200);
+      expect((await http().get('/api/v1/store/banners?placement=home_hero').expect(200)).body).toEqual([]);
+      await http().get('/api/v1/store/banners').expect(422);
+      expect(
+        (await http().get(`${BASE}/banners?placement=home_hero`).set(as(writer)).expect(200)).body,
+      ).toHaveLength(1);
+      await http().delete(`${BASE}/banners/${banner.body.id}`).set(as(writer)).expect(204);
+      await http().delete(`${BASE}/banners/${banner.body.id}`).set(as(writer)).expect(404);
+    });
+
+    it('menús: árbol con categorías, páginas y enlaces; la tienda omite lo oculto', async () => {
+      const visible = await prisma().category.create({
+        data: { name: 'Menú polos', slug: 'menu-polos', path: 'menu-polos' },
+      });
+      const hidden = await prisma().category.create({
+        data: { name: 'Menú oculta', slug: 'menu-oculta', path: 'menu-oculta', status: 'hidden' },
+      });
+      const page = await http()
+        .post(`${BASE}/pages`)
+        .set(as(writer))
+        .send({ slug: 'nosotros', title: 'Nosotros' });
+      await http()
+        .patch(`${BASE}/pages/${page.body.id}`)
+        .set(as(writer))
+        .send({ version: 0, blocks: [{ type: 'text', markdown: 'Somos una tienda peruana' }] });
+      await http()
+        .post(`${BASE}/pages/${page.body.id}/publish`)
+        .set(as(writer))
+        .send({ version: 1 })
+        .expect(200);
+
+      const items = [
+        {
+          label: 'Ropa',
+          children: [
+            { label: 'Polos', target: { type: 'category', categoryId: visible.id } },
+            { label: 'Oculta', target: { type: 'category', categoryId: hidden.id } },
+          ],
+        },
+        { label: 'Nosotros', target: { type: 'page', pageId: page.body.id } },
+        { label: 'Ofertas', target: { type: 'url', url: '/ofertas' } },
+      ];
+      const saved = await http()
+        .put(`${BASE}/menus/header/items`)
+        .set(as(writer))
+        .send({ items })
+        .expect(200);
+      expect(saved.body.items.map((i: { label: string }) => i.label)).toEqual([
+        'Ropa',
+        'Nosotros',
+        'Ofertas',
+      ]);
+
+      const store = await http().get('/api/v1/store/menus/header').expect(200);
+      expect(store.body).toEqual([
+        {
+          label: 'Ropa',
+          target: null,
+          children: [{ label: 'Polos', target: { type: 'category', slug: 'menu-polos' }, children: [] }],
+        },
+        { label: 'Nosotros', target: { type: 'page', slug: 'nosotros' }, children: [] },
+        { label: 'Ofertas', target: { type: 'url', url: '/ofertas' }, children: [] },
+      ]);
+
+      const missing = await http()
+        .put(`${BASE}/menus/header/items`)
+        .set(as(writer))
+        .send({
+          items: [{ label: 'X', target: { type: 'page', pageId: '0193a1b2-c3d4-7e5f-8a6b-00000000dead' } }],
+        })
+        .expect(422);
+      expect(missing.body.code).toBe('content.menu_target_not_found');
+      await http()
+        .put(`${BASE}/menus/header/items`)
+        .set(as(writer))
+        .send({ items: [{ label: 'X', target: { type: 'category' } }] })
+        .expect(422);
+      await http().get('/api/v1/store/menus/no-existe').expect(422);
+      await http().get('/api/v1/store/menus/sidebar').expect(404);
+      expect((await http().get(`${BASE}/menus/header`).set(as(writer)).expect(200)).body.items).toHaveLength(
+        3,
+      );
+    });
+
+    it('datos de la tienda: la identidad legal exige legal.publish y un RUC válido', async () => {
+      const identity = {
+        legalName: 'Comercial Andina S.A.C.',
+        ruc: '20131312955',
+        fiscalAddress: 'Av. Arequipa 123, Lima',
+      };
+      const denied = await http()
+        .put(`${BASE}/settings/legal_identity`)
+        .set(as(writer))
+        .send({ value: identity })
+        .expect(403);
+      expect(denied.body.code).toBe('auth.missing_permissions');
+      const badRuc = await http()
+        .put(`${BASE}/settings/legal_identity`)
+        .set(as(publisher))
+        .send({ value: { ...identity, ruc: '20131312956' } })
+        .expect(422);
+      expect(badRuc.body.code).toBe('ruc.invalid_check_digit');
+      await http()
+        .put(`${BASE}/settings/legal_identity`)
+        .set(as(publisher))
+        .send({ value: identity })
+        .expect(200);
+      await http()
+        .put(`${BASE}/settings/contact`)
+        .set(as(writer))
+        .send({ value: { email: 'hola@tienda.pe', whatsapp: '987654321' } })
+        .expect(200);
+      await http().put(`${BASE}/settings/otra`).set(as(writer)).send({ value: {} }).expect(422);
+
+      const settings = await http().get('/api/v1/store/settings').expect(200);
+      expect(settings.body).toEqual({
+        legal_identity: identity,
+        contact: { email: 'hola@tienda.pe', phone: null, whatsapp: '987654321', hours: null },
+      });
+      const row = await prisma().storeSetting.findUniqueOrThrow({ where: { key: 'legal_identity' } });
+      expect(row.updatedByStaffId).toBe('0193a1b2-c3d4-7e5f-8a6b-0000000000aa');
+    });
+  });
+
   describe('integration (eventos del ERP firmados → catálogo)', () => {
     const prisma = () => app.get(PrismaService);
 

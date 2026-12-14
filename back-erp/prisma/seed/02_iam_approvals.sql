@@ -60,6 +60,7 @@ INSERT INTO permissions (code, system, description) VALUES
   ('ecommerce:catalog.write',             'ecommerce', 'Fichas de producto, categorías, colecciones'),
   ('ecommerce:catalog.publish',           'ecommerce', 'Publicar y ocultar fichas en la tienda'),
   ('ecommerce:content.write',             'ecommerce', 'Páginas, banners, menús, textos legales'),
+  ('ecommerce:legal.publish',             'ecommerce', 'Publicar textos legales y datos legales de la empresa'),
   ('ecommerce:promotions.write',          'ecommerce', 'Crear promociones y cupones'),
   ('ecommerce:customers.read',            'ecommerce', 'Ver clientes'),
   ('ecommerce:customers.write',           'ecommerce', 'Editar clientes y notas'),
