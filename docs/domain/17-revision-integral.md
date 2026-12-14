@@ -45,7 +45,7 @@ Revisión de toda la documentación (`CLAUDE.md` de las 5 carpetas y docs 01–1
 | **`settings`** (empresa, parámetros tributarios con vigencia, políticas) | — | ❌ **Falta** (§3.6) |
 | **`approvals`** (motor común de aprobaciones) | — | ⚠️ Disperso en 4 documentos (§3.7) |
 | **`files`** (adjuntos) | — | ⚠️ Disperso (§3.8) |
-| **`imports`** (carga inicial y masiva) | — | ❌ **Falta** (§3.9) |
+| **`imports`** (carga inicial y masiva) | — | 🟡 Productos implementados en `back-erp`; faltan stock inicial valorizado, proveedores, clientes y saldos de apertura (§3.9) |
 
 ### 1.3 Fronts
 | App | Estado |

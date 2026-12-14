@@ -4,6 +4,7 @@ import { AppConfig } from './config/app-config';
 import { FilesModule } from './modules/files/files.module';
 import { HealthModule } from './modules/health/health.module';
 import { IamModule } from './modules/iam/iam.module';
+import { ImportsModule } from './modules/imports/imports.module';
 import { SettingsModule } from './modules/settings/settings.module';
 import { IntegrationModule } from './modules/integration/integration.module';
 import { ProductsModule } from './modules/products/products.module';
@@ -18,6 +19,7 @@ import { SharedModule } from './shared/shared.module';
     IamModule,
     SettingsModule,
     ProductsModule,
+    ImportsModule,
     IntegrationModule,
     FilesModule,
   ],

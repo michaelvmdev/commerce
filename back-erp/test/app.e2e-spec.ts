@@ -659,6 +659,161 @@ describe('ERP API (e2e con PostgreSQL real)', () => {
     });
   });
 
+  describe('imports (carga masiva de productos por CSV)', () => {
+    const admin = () => ({ Authorization: `Bearer ${adminToken}` });
+    const HEADER =
+      'grupo;nombre;descripcion;categoria;marca;sku;nombre_variante;opcion_1;valor_1;opcion_2;valor_2;opcion_3;valor_3;codigo_barras;afectacion_igv;vendible;peso_gramos;precio;precio_minimo';
+    const upload = (lines: string[], encoding: 'utf8' | 'latin1' = 'utf8', token = adminToken) =>
+      http()
+        .post('/api/v1/imports/products')
+        .set('Authorization', `Bearer ${token}`)
+        .attach('file', Buffer.from([HEADER, ...lines].join('\r\n'), encoding), {
+          filename: 'productos.csv',
+          contentType: 'application/vnd.ms-excel',
+        });
+
+    it('descarga la plantilla en UTF-8 con BOM y exige el permiso de importar', async () => {
+      const res = await http()
+        .get('/api/v1/imports/templates/products')
+        .set(admin())
+        .buffer(true)
+        .expect(200);
+      expect(res.headers['content-type']).toContain('text/csv');
+      expect(res.headers['content-disposition']).toContain('plantilla-productos.csv');
+      expect(res.text.charCodeAt(0)).toBe(0xfeff);
+      expect(res.text).toContain('grupo,nombre,descripcion');
+      await http().get('/api/v1/imports').set('Authorization', `Bearer ${salesToken}`).expect(403);
+      await upload([';Taza;;;;X-1;;;;;;;;;;;;;'], 'utf8', salesToken).expect(403);
+    });
+
+    it('rechaza un archivo con encabezados ajenos a la plantilla sin crear el trabajo', async () => {
+      const res = await http()
+        .post('/api/v1/imports/products')
+        .set(admin())
+        .attach('file', Buffer.from('codigo;descripcion\nA;B'), 'otro.csv')
+        .expect(422);
+      expect(res.body).toMatchObject({
+        code: 'imports.invalid_header',
+        details: { missing: ['nombre', 'sku'] },
+      });
+      expect(await app.get(PrismaService).importJob.count()).toBe(0);
+    });
+
+    it('simula con errores por fila y no deja ejecutar', async () => {
+      const res = await upload([
+        'CHOMPA;Chompa de alpaca;;ROPA;Marca Perú;CHOMPA-S;;Talla;S;;;;;;;;;189,90;',
+        'CHOMPA;Chompa de alpaca;;;;POLO-ROJ-S;;Talla;M;;;;;;;;;189,90;',
+        ';Gorro;;NOEXISTE;;GORRO-1;;;;;;;;;;;;abc;',
+      ]).expect(201);
+      expect(res.body).toMatchObject({
+        entity: 'products',
+        mode: 'dry_run',
+        status: 'validated',
+        totalRows: 3,
+        okRows: 0,
+        errorRows: 3,
+        file: { name: 'productos.csv' },
+      });
+      const rows = await http()
+        .get(`/api/v1/imports/${res.body.id}/rows?status=error`)
+        .set(admin())
+        .expect(200);
+      expect(
+        rows.body.items.map((r: { rowNumber: number; errors: { code: string }[] }) => [
+          r.rowNumber,
+          r.errors.map((e) => e.code),
+        ]),
+      ).toEqual([
+        [2, ['imports.group_has_errors']],
+        [3, ['imports.sku_taken']],
+        [4, ['imports.invalid_amount']],
+      ]);
+      const blocked = await http().post(`/api/v1/imports/${res.body.id}/execute`).set(admin()).expect(422);
+      expect(blocked.body.code).toBe('imports.has_errors');
+      const stored = await app
+        .get(PrismaService)
+        .fileObject.findUniqueOrThrow({ where: { id: res.body.file.id } });
+      expect(stored).toMatchObject({
+        classification: 'private',
+        ownerType: 'import_job',
+        contentType: 'text/csv',
+      });
+    });
+
+    it('simula y ejecuta: crea productos con variantes y precios y escribe sus eventos', async () => {
+      // Windows-1252 (el «CSV» clásico de Excel): las tildes deben llegar bien.
+      const simulated = await upload(
+        [
+          'CHOMPA;Chompa de alpaca;Tejida a mano;ROPA;marca perú;chompa-s;;Talla;S;;;;;;;;450;189,90;150',
+          'CHOMPA;;;;;chompa-m;;Talla;M;;;;;;;;480;189,90;',
+          ';Llavero Machu Picchu;;;;LLAV-01;;;;;;;;;exonerado;si;;S/ 12.00;',
+        ],
+        'latin1',
+      ).expect(201);
+      expect(simulated.body).toMatchObject({ okRows: 3, errorRows: 0 });
+      const prisma = app.get(PrismaService);
+      expect(
+        await prisma.variant.count({ where: { sku: { in: ['CHOMPA-S', 'CHOMPA-M', 'LLAV-01'] } } }),
+      ).toBe(0);
+
+      const id = simulated.body.id as string;
+      const executed = await http().post(`/api/v1/imports/${id}/execute`).set(admin()).expect(200);
+      expect(executed.body).toMatchObject({ mode: 'execute', status: 'completed', okRows: 3, errorRows: 0 });
+      expect(executed.body.startedAt).not.toBeNull();
+
+      const chompa = await prisma.product.findFirstOrThrow({
+        where: { name: 'Chompa de alpaca' },
+        include: { variants: { orderBy: { sku: 'asc' } }, category: true, brand: true },
+      });
+      expect(chompa).toMatchObject({
+        kind: 'variant',
+        description: 'Tejida a mano',
+        category: { code: 'ROPA' },
+        brand: { name: 'Marca Perú' },
+      });
+      expect(chompa.variants.map((v) => [v.sku, v.weightGrams])).toEqual([
+        ['CHOMPA-M', 480],
+        ['CHOMPA-S', 450],
+      ]);
+      const llavero = await prisma.variant.findUniqueOrThrow({ where: { sku: 'LLAV-01' } });
+      expect(llavero).toMatchObject({ taxCategory: 'exonerado', igvAffectationCode: '20' });
+
+      const price = await http().get(`/api/v1/products/${chompa.id}`).set(admin()).expect(200);
+      expect(
+        price.body.variants.map((v: { sku: string; price: { priceCents: number } | null }) => [
+          v.sku,
+          v.price?.priceCents,
+        ]),
+      ).toEqual(expect.arrayContaining([['CHOMPA-S', 18_990]]));
+      const events = await prisma.outboxEvent.findMany({
+        where: { aggregateId: { in: [chompa.id, ...chompa.variants.map((v) => v.id)] } },
+      });
+      expect(events.map((e) => e.eventType).sort()).toEqual([
+        'PriceChanged',
+        'PriceChanged',
+        'ProductCreated',
+      ]);
+
+      const rows = await http().get(`/api/v1/imports/${id}/rows`).set(admin()).expect(200);
+      expect(rows.body).toMatchObject({ total: 3, page: 1 });
+      expect(rows.body.items[0]).toMatchObject({
+        rowNumber: 2,
+        status: 'ok',
+        createdEntityType: 'variant',
+        data: { sku: 'chompa-s', marca: 'marca perú' },
+      });
+
+      const again = await http().post(`/api/v1/imports/${id}/execute`).set(admin()).expect(409);
+      expect(again.body.code).toBe('imports.already_executed');
+      const list = await http().get('/api/v1/imports?entity=products').set(admin()).expect(200);
+      expect(list.body).toMatchObject({
+        total: 2,
+        items: [{ id, status: 'completed' }, { status: 'validated' }],
+      });
+      await http().get('/api/v1/imports/0193a1b2-c3d4-7e5f-8a6b-00000000dead').set(admin()).expect(404);
+    });
+  });
+
   describe('integration (relay del outbox hacia back-ecommerce)', () => {
     const relay = (token?: string) => {
       const req = http().get('/api/v1/internal/outbox/relay');
