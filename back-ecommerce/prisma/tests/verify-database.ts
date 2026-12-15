@@ -60,6 +60,13 @@ const COMPLAINT = `INSERT INTO complaints (id, year, sequence, code, kind, consu
     '12345678', 'Av. Arequipa 123, Lima', 'ana@example.com', 'product', 'Polo básico', 'Llegó roto',
     'Cambio del producto', '2027-01-06');`;
 
+/** Un envío en curso (con plazo para retomarlo) de la plantilla `order_cancelled`. */
+const NOTIFICATION = `INSERT INTO notification_log
+    (id, idempotency_key, template_id, channel, category, recipient, status, attempts, next_attempt_at)
+  SELECT '00000000-0000-7000-8000-000000000080', 'order_cancelled:1', id, 'email', 'transactional',
+    'ana@example.com', 'queued', 0, now() + interval '10 minutes'
+  FROM notification_templates WHERE code = 'order_cancelled';`;
+
 const cases: Case[] = [
   {
     name: 'Semillas cargadas e idempotentes',
@@ -269,6 +276,63 @@ const cases: Case[] = [
     expect: /no puede borrarse/,
     run: async (db) => {
       await db.exec(`${COMPLAINT} DELETE FROM complaints WHERE code = '2026-000001';`);
+    },
+  },
+  {
+    name: 'Notificaciones: envío en curso, fallido con reintento y enviado',
+    expect: 'ok',
+    run: async (db) => {
+      await db.exec(`${NOTIFICATION}
+        UPDATE notification_log SET status = 'failed', attempts = 1, error = 'caído', next_attempt_at = now()
+          WHERE id = '00000000-0000-7000-8000-000000000080';
+        UPDATE notification_log SET status = 'sent', attempts = 2, sent_at = now(), next_attempt_at = NULL
+          WHERE id = '00000000-0000-7000-8000-000000000080';
+        UPDATE notification_log SET status = 'delivered', delivered_at = now()
+          WHERE id = '00000000-0000-7000-8000-000000000080';`);
+    },
+  },
+  {
+    name: 'Notificaciones: enviado sin fecha de envío → rechazado',
+    expect: /ck_notification_log_sent/,
+    run: async (db) => {
+      await db.exec(`${NOTIFICATION} UPDATE notification_log SET status = 'sent', next_attempt_at = NULL
+        WHERE id = '00000000-0000-7000-8000-000000000080';`);
+    },
+  },
+  {
+    name: 'Notificaciones: suprimido sin motivo → rechazado',
+    expect: /ck_notification_log_suppressed/,
+    run: async (db) => {
+      await db.exec(`${NOTIFICATION} UPDATE notification_log SET status = 'suppressed', next_attempt_at = NULL
+        WHERE id = '00000000-0000-7000-8000-000000000080';`);
+    },
+  },
+  {
+    name: 'Notificaciones: reintento programado en un envío ya enviado → rechazado',
+    expect: /ck_notification_log_retry/,
+    run: async (db) => {
+      await db.exec(`${NOTIFICATION} UPDATE notification_log SET status = 'sent', sent_at = now()
+        WHERE id = '00000000-0000-7000-8000-000000000080';`);
+    },
+  },
+  {
+    name: 'Supresión: dirección con mayúsculas o motivo desconocido → rechazado',
+    expect: /ck_suppression_list_address/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO suppression_list (id, channel, address, reason)
+        VALUES ('00000000-0000-7000-8000-000000000081', 'email', 'ana@example.com', 'hard_bounce');
+        INSERT INTO suppression_list (id, channel, address, reason)
+        VALUES ('00000000-0000-7000-8000-000000000082', 'email', 'Luis@Example.com', 'manual');`);
+    },
+  },
+  {
+    name: 'Plantillas: una versión no se edita (se crea otra)',
+    expect: /no puede modificarse/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO notification_template_versions (id, template_id, version_number, subject, body_html, body_text)
+        SELECT '00000000-0000-7000-8000-000000000083', id, 1, 'Asunto', '<p>x</p>', 'x'
+        FROM notification_templates WHERE code = 'order_cancelled';
+        UPDATE notification_template_versions SET subject = 'Otro' WHERE id = '00000000-0000-7000-8000-000000000083';`);
     },
   },
 ];

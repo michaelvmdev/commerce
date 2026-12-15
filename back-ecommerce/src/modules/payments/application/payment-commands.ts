@@ -591,6 +591,7 @@ export class SyncPaymentHandler implements ICommandHandler<
       version,
       { order, actor: { type: 'staff', id: staffId }, reason: refund.reason, cancel: false },
       now,
+      refundId,
     );
   }
 }

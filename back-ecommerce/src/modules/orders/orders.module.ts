@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { CqrsModule } from '@nestjs/cqrs';
 
+import { AppConfig } from '../../config/app-config';
 import { CartModule } from '../cart/cart.module';
 import { CustomersModule } from '../customers/customers.module';
 import { PlaceOrderHandler } from './application/checkout';
@@ -32,6 +33,11 @@ import {
   PrismaOrderQueries,
   PrismaOrderRepository,
 } from './infrastructure/persistence/prisma-orders';
+import {
+  ORDER_NOTIFICATION_SETTINGS,
+  type OrderNotificationSettings,
+  OrderNotifications,
+} from './application/order-notifications';
 
 /**
  * Checkout y pedidos (docs 04 y 05): pedido con snapshots y 3 estados, Idempotency-Key, reserva
@@ -53,13 +59,21 @@ import {
     { provide: CHECKOUT_DIRECTORY, useClass: PrismaCheckoutDirectory },
     { provide: CHECKOUT_CARTS, useClass: CartAccessCheckoutCarts },
     { provide: GUEST_ORDER_ACCESS, useClass: CartTokenGuestOrderAccess },
+    {
+      provide: ORDER_NOTIFICATION_SETTINGS,
+      inject: [AppConfig],
+      useFactory: (config: AppConfig): OrderNotificationSettings => ({
+        storefrontUrl: config.customerAuth.storefrontUrl,
+      }),
+    },
+    OrderNotifications,
     PlaceOrderHandler,
     GetOrderHandler,
     ListOrdersHandler,
     CancelOrderHandler,
     ExpireOrdersHandler,
   ],
-  // `payments` guarda el pedido en la misma transacción que el pago.
-  exports: [ORDER_REPOSITORY, GUEST_ORDER_ACCESS, PrismaOrderRepository],
+  // `payments` guarda el pedido en la misma transacción que el pago y avisa al cliente.
+  exports: [ORDER_REPOSITORY, GUEST_ORDER_ACCESS, PrismaOrderRepository, OrderNotifications],
 })
 export class OrdersModule {}

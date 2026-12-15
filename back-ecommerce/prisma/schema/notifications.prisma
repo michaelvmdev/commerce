@@ -95,7 +95,12 @@ model NotificationLog {
   provider          String?              @db.VarChar(30)
   providerMessageId String?              @map("provider_message_id") @db.VarChar(120)
   variables         Json?
+  /// Asunto renderizado que salió (o el del último intento).
+  subject           String?              @db.VarChar(250)
   error             String?
+  attempts          Int                  @default(0) @db.SmallInt
+  /// Siguiente intento (backoff) o plazo del envío en curso; null = nada pendiente.
+  nextAttemptAt     DateTime?            @map("next_attempt_at") @db.Timestamptz(6)
   queuedAt          DateTime             @default(now()) @map("queued_at") @db.Timestamptz(6)
   sentAt            DateTime?            @map("sent_at") @db.Timestamptz(6)
   deliveredAt       DateTime?            @map("delivered_at") @db.Timestamptz(6)
@@ -111,6 +116,7 @@ model NotificationLog {
   @@index([customerId, queuedAt])
   @@index([status, queuedAt])
   @@index([providerMessageId])
+  @@index([nextAttemptAt], where: raw("next_attempt_at IS NOT NULL"), map: "notification_log_retry_idx")
   @@map("notification_log")
 }
 
@@ -128,7 +134,9 @@ model NotificationPreference {
   @@map("notification_preferences")
 }
 
-/// Direcciones que no deben recibir marketing (rebote duro, queja, baja).
+/// Direcciones que no deben recibir marketing (rebote duro, queja, baja). El rebote duro bloquea
+/// también lo transaccional. `address` en minúsculas; `reason`: hard_bounce, spam_complaint,
+/// unsubscribed, manual (CHECK en la migración).
 model SuppressionEntry {
   id        String              @id @default(uuid(7)) @db.Uuid
   channel   NotificationChannel

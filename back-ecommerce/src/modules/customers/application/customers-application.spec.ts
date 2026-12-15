@@ -1,5 +1,5 @@
 import { FixedClock, type IdGenerator } from '@commerce/kernel';
-import { type EmailMessage, type EmailSender } from '../../../shared/application/email';
+import { type NotificationRequest, type Notifier } from '../../../shared/application/notifications';
 import { type ConsentEvent } from '../domain/consent';
 import { type EmailAddress } from '../domain/contact';
 import { Customer, type CustomerProps } from '../domain/customer';
@@ -35,7 +35,7 @@ import {
   VerifyEmailCommand,
   VerifyEmailHandler,
 } from './account';
-import { passwordResetEmail, storefrontLink, verificationEmail } from './account-emails';
+import { storefrontLink } from './account-emails';
 import {
   LoginCustomerCommand,
   LoginCustomerHandler,
@@ -188,12 +188,14 @@ function setup() {
   const links = new FakeLinks();
   const attempts: Parameters<LoginAttemptLog['record']>[0][] = [];
   const log: LoginAttemptLog = { record: async (attempt) => void attempts.push(attempt) };
-  const sent: EmailMessage[] = [];
+  const sent: NotificationRequest[] = [];
   let emailFails = false;
-  const email: EmailSender = {
-    send: async (message) => {
-      if (emailFails) throw new Error('proveedor caído');
-      sent.push(message);
+  // El Notifier nunca lanza: si el proveedor falla responde `failed`.
+  const email: Notifier = {
+    notify: async (request) => {
+      if (emailFails) return { status: 'failed', logId: null };
+      sent.push(request);
+      return { status: 'sent', logId: `log-${sent.length}` };
     },
   };
   const clock = new FixedClock(NOW);
@@ -246,8 +248,8 @@ async function registered(app: ReturnType<typeof setup>) {
   return result.value;
 }
 
-const tokenFrom = (message: EmailMessage) =>
-  new URL(/https:\/\/\S+/.exec(message.text)![0]).searchParams.get('token')!;
+const tokenFrom = (request: NotificationRequest) =>
+  new URL(String(request.variables.link)).searchParams.get('token')!;
 
 describe('registro', () => {
   it('crea la cuenta con consentimientos versionados, envía la verificación y abre sesión', async () => {
@@ -267,8 +269,18 @@ describe('registro', () => {
       ['privacy', 'granted', 'privacy-v1', 'web_registration', '190.0.0.1'],
     ]);
     expect(app.sent).toHaveLength(1);
-    expect(app.sent[0]).toMatchObject({ to: 'ana@correo.pe', subject: 'Confirma tu correo' });
-    expect(app.sent[0]!.text).toContain('https://tienda.pe/cuenta/verificar-correo?token=tok-1');
+    expect(app.sent[0]).toMatchObject({
+      template: 'email_verification',
+      to: 'ana@correo.pe',
+      customerId: session.customerId,
+      sensitive: ['link'],
+      variables: {
+        firstName: 'Ana',
+        link: 'https://tienda.pe/cuenta/verificar-correo?token=tok-1',
+        hours: 24,
+      },
+    });
+    expect(app.sent[0]!.idempotencyKey).toMatch(/^email_verification:/);
     expect(app.issuer.issue).toHaveBeenCalledWith({
       customerId: session.customerId,
       email: 'ana@correo.pe',
@@ -495,9 +507,9 @@ describe('contraseña', () => {
     await app.forgot.execute(new RequestPasswordResetCommand('ana@correo.pe', CLIENT));
     await app.forgot.execute(new RequestPasswordResetCommand('nadie@correo.pe', CLIENT));
     await app.forgot.execute(new RequestPasswordResetCommand('malo', CLIENT));
-    expect(app.sent.map((m) => m.subject)).toEqual(['Confirma tu correo', 'Restablece tu contraseña']);
+    expect(app.sent.map((m) => m.template)).toEqual(['email_verification', 'password_reset']);
     const token = tokenFrom(app.sent[1]!);
-    expect(app.sent[1]!.text).toContain('https://tienda.pe/cuenta/restablecer-contrasena?token=');
+    expect(app.sent[1]!.variables.link).toContain('https://tienda.pe/cuenta/restablecer-contrasena?token=');
 
     expect(await app.reset.execute(new ResetPasswordCommand(token, 'corta'))).toMatchObject({
       ok: false,
@@ -634,19 +646,8 @@ describe('perfil y consentimientos', () => {
   });
 });
 
-describe('correos', () => {
-  it('escapan HTML y arman enlaces a la tienda', () => {
-    const verify = verificationEmail({
-      to: 'a@b.pe',
-      firstName: '<b>Ana</b>',
-      link: 'https://t.pe/x?token=1&a=2',
-      hours: 24,
-    });
-    expect(verify.html).toContain('&lt;b&gt;Ana&lt;/b&gt;');
-    expect(verify.html).toContain('href="https://t.pe/x?token=1&amp;a=2"');
-    expect(
-      passwordResetEmail({ to: 'a@b.pe', firstName: "O'Neil", link: 'https://t.pe', minutes: 60 }).html,
-    ).toContain('O&#39;Neil');
+describe('enlaces de los correos', () => {
+  it('apuntan a la tienda con el token en la query', () => {
     expect(storefrontLink('https://tienda.pe/es', 'cuenta/x', 'abc')).toBe(
       'https://tienda.pe/es/cuenta/x?token=abc',
     );

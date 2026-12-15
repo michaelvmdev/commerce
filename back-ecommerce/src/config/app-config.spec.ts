@@ -70,6 +70,18 @@ describe('validateEnv / AppConfig', () => {
     expect(() => validateEnv({ DATABASE_URL, EMAIL_TRANSPORT: 'smtp' })).toThrow(/EMAIL_TRANSPORT/);
   });
 
+  it('webhook de Resend opcional y con formato whsec_', () => {
+    expect(new AppConfig(validateEnv({ DATABASE_URL })).resendWebhookSecret).toBeNull();
+    expect(
+      new AppConfig(
+        validateEnv({ DATABASE_URL, RESEND_WEBHOOK_SECRET: 'whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw' }),
+      ).resendWebhookSecret,
+    ).toBe('whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw');
+    expect(() => validateEnv({ DATABASE_URL, RESEND_WEBHOOK_SECRET: 'otro' })).toThrow(
+      /RESEND_WEBHOOK_SECRET/,
+    );
+  });
+
   it('acepta el secreto de eventos del ERP y el anterior durante una rotación', () => {
     const current = 'n'.repeat(32);
     const previous = 'p'.repeat(32);

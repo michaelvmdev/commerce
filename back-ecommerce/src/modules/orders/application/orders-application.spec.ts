@@ -1,4 +1,6 @@
 import { ConcurrencyConflictError, type DomainError, FixedClock, type Result } from '@commerce/kernel';
+import { type NotificationRequest, type Notifier } from '../../../shared/application/notifications';
+import { OrderNotifications, orderConfirmationVariables } from './order-notifications';
 
 import { type IdempotencyStore } from '../../../shared/application/idempotency';
 import { type UbigeoDirectory, type UbigeoPlace } from '../../../shared/application/geography';
@@ -269,6 +271,14 @@ function setup() {
       return Promise.resolve({ items: [], total: 0 });
     },
   };
+  const notified: NotificationRequest[] = [];
+  const notifier: Notifier = {
+    notify: async (request) => {
+      notified.push(request);
+      return { status: 'sent', logId: null };
+    },
+  };
+  const notifications = new OrderNotifications(notifier, { storefrontUrl: 'https://tienda.pe' });
   return {
     carts,
     directory,
@@ -278,8 +288,9 @@ function setup() {
     checkout: new PlaceOrderHandler(carts, directory, orders, ubigeos, clock, ids),
     get: new GetOrderHandler(orders, guests),
     list: new ListOrdersHandler(queries),
-    cancel: new CancelOrderHandler(orders, guests, clock),
-    expire: new ExpireOrdersHandler(orders, idempotency, clock),
+    notified,
+    cancel: new CancelOrderHandler(orders, guests, clock, notifications),
+    expire: new ExpireOrdersHandler(orders, idempotency, clock, notifications),
   };
 }
 
@@ -592,6 +603,18 @@ describe('ver, listar, cancelar y vencer pedidos', () => {
       type: 'order.cancelled',
       actor: { type: 'customer', id: 'customer-1' },
     });
+    expect(t.notified).toEqual([
+      expect.objectContaining({
+        template: 'order_cancelled',
+        idempotencyKey: `order_cancelled:${order.id}`,
+        source: { type: 'order.cancelled', id: order.id },
+        variables: expect.objectContaining({
+          expired: false,
+          reason: 'Cancelado por el cliente',
+          storeUrl: 'https://tienda.pe',
+        }),
+      }),
+    ]);
   });
 
   it('el invitado cancela con su token', async () => {
@@ -660,9 +683,75 @@ describe('ver, listar, cancelar y vencer pedidos', () => {
       purgedIdempotencyKeys: 3,
     });
     expect(t.orders.rows.get(order.id)).toMatchObject({ status: 'cancelled', cancelledBy: 'system' });
+    // Solo el que venció avisa (el que chocó se reintenta en la próxima pasada).
+    expect(t.notified).toEqual([
+      expect.objectContaining({
+        template: 'order_cancelled',
+        source: { type: 'order.expired', id: order.id },
+        variables: expect.objectContaining({ expired: true, reason: null }),
+      }),
+    ]);
 
     t.orders.save = () => Promise.reject(new Error('boom'));
     t.orders.dueForExpiry = () => Promise.resolve(['order-2']);
     await expect(t.expire.execute(new ExpireOrdersCommand())).rejects.toThrow('boom');
+  });
+});
+
+describe('variables del correo de confirmación', () => {
+  it('líneas, descuentos, envío, dirección, comprobante y enlace solo con cuenta', async () => {
+    const order = value(await setup().checkout.execute(new PlaceOrderCommand(customer, request, client)));
+    const vars = orderConfirmationVariables(order, 'https://tienda.pe/');
+    expect(vars).toMatchObject({
+      orderNumber: `#${order.number}`,
+      orderUrl: `https://tienda.pe/cuenta/pedidos/${order.id}`,
+      shippingMethod: order.shippingLine.methodName,
+    });
+    expect((vars.lines as unknown[]).length).toBe(order.lines.length);
+    expect(String(vars.address)).toContain(order.shippingAddress.district);
+    expect(String(vars.invoice)).toMatch(/^(Boleta|Factura) a nombre de /);
+
+    const variant = (over: Partial<OrderProps>) =>
+      orderConfirmationVariables({ ...order, ...over }, 'https://tienda.pe');
+    const guestVars = variant({
+      customerId: null,
+      totals: {
+        ...order.totals,
+        itemsDiscountCents: 0,
+        orderDiscountCents: 0,
+        shippingCents: 900,
+        shippingDiscountCents: 900,
+      },
+      shippingLine: { ...order.shippingLine, estimatedFrom: '2027-01-09', estimatedTo: '2027-01-09' },
+      shippingAddress: { ...order.shippingAddress, addressLine2: null, reference: 'Frente al parque' },
+      lines: order.lines.map((line) => ({
+        ...line,
+        isGift: true,
+        totalCents: 0,
+        variantTitle: null,
+        options: [{ name: 'Color', value: 'Rojo' }],
+      })),
+    });
+    expect(guestVars).toMatchObject({
+      orderUrl: null,
+      discount: null,
+      shipping: 'Gratis',
+      estimatedDelivery: 'el 09/01/2027',
+    });
+    expect(String(guestVars.address)).toContain('Referencia: Frente al parque');
+    expect((guestVars.lines as { title: string; details: string; total: string }[])[0]).toMatchObject({
+      details: 'Color: Rojo',
+      total: 'Gratis',
+    });
+    expect((guestVars.lines as { title: string }[])[0]!.title).toMatch(/\(regalo\)$/);
+    expect(
+      variant({
+        shippingLine: { ...order.shippingLine, estimatedFrom: '2027-01-09', estimatedTo: '2027-01-11' },
+      }).estimatedDelivery,
+    ).toBe('entre el 09/01/2027 y el 11/01/2027');
+    expect(
+      variant({ shippingLine: { ...order.shippingLine, estimatedFrom: null, estimatedTo: null } })
+        .estimatedDelivery,
+    ).toBeNull();
   });
 });

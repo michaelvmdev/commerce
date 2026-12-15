@@ -43,6 +43,14 @@ export const envSchema = z.object({
   MAILPIT_URL: z.url({ protocol: /^https?$/ }).default('http://localhost:8025'),
   RESEND_API_KEY: z.string().min(1).optional(),
   /**
+   * Secreto de firma del webhook de Resend (`whsec_…`, Svix): entregas, rebotes y quejas.
+   * Sin él, el webhook responde 503.
+   */
+  RESEND_WEBHOOK_SECRET: z
+    .string()
+    .regex(/^whsec_[A-Za-z0-9+/=]+$/, 'debe empezar con whsec_')
+    .optional(),
+  /**
    * Token de Vercel Cron (`Authorization: Bearer $CRON_SECRET`) para los barridos internos
    * (`/internal/*`). Sin él, esos endpoints responden 401.
    */
@@ -150,6 +158,8 @@ export class AppConfig {
     | { readonly transport: 'mailpit'; readonly from: string; readonly mailpitUrl: string }
     | { readonly transport: 'resend'; readonly from: string; readonly resendApiKey: string }
     | { readonly transport: 'log'; readonly from: string };
+  /** null = webhook de Resend deshabilitado (503). */
+  readonly resendWebhookSecret: string | null;
   /** null = barridos de Vercel Cron deshabilitados (401). */
   readonly cronSecret: string | null;
   readonly culqi: {
@@ -187,6 +197,7 @@ export class AppConfig {
       storefrontUrl: env.STOREFRONT_URL,
     };
     this.email = emailConfig(env);
+    this.resendWebhookSecret = env.RESEND_WEBHOOK_SECRET ?? null;
     this.cronSecret = env.CRON_SECRET ?? null;
     this.culqi = culqiConfig(env);
   }

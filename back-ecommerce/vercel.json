@@ -2,6 +2,7 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "crons": [
     { "path": "/api/v1/internal/carts/purge", "schedule": "0 8 * * *" },
-    { "path": "/api/v1/internal/orders/expire", "schedule": "*/10 * * * *" }
+    { "path": "/api/v1/internal/orders/expire", "schedule": "*/10 * * * *" },
+    { "path": "/api/v1/internal/notifications/retry", "schedule": "*/5 * * * *" }
   ]
 }

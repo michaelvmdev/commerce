@@ -5,6 +5,7 @@ import { type Clock, ConcurrencyConflictError, DomainError, err, ok, type Result
 import { IDEMPOTENCY_STORE, type IdempotencyStore } from '../../../shared/application/idempotency';
 import { CLOCK } from '../../../shared/application/tokens';
 import { type Actor, type Order, type OrderProps, type OrderStatus } from '../domain/order';
+import { OrderNotifications } from './order-notifications';
 import {
   GUEST_ORDER_ACCESS,
   type GuestOrderAccess,
@@ -136,6 +137,7 @@ export class CancelOrderHandler implements ICommandHandler<
     @Inject(ORDER_REPOSITORY) private readonly orders: OrderRepository,
     @Inject(GUEST_ORDER_ACCESS) private readonly guests: GuestOrderAccess,
     @Inject(CLOCK) private readonly clock: Clock,
+    private readonly notifications: OrderNotifications,
   ) {}
 
   async execute(cmd: CancelOrderCommand): Promise<Result<OrderProps, DomainError>> {
@@ -161,6 +163,7 @@ export class CancelOrderHandler implements ICommandHandler<
       }
       throw error;
     }
+    await this.notifications.cancelled(order);
     return ok({ ...order.snapshot(), version: version + 1 });
   }
 }
@@ -188,6 +191,7 @@ export class ExpireOrdersHandler implements ICommandHandler<ExpireOrdersCommand,
     @Inject(ORDER_REPOSITORY) private readonly orders: OrderRepository,
     @Inject(IDEMPOTENCY_STORE) private readonly idempotency: IdempotencyStore,
     @Inject(CLOCK) private readonly clock: Clock,
+    private readonly notifications: OrderNotifications,
   ) {}
 
   async execute({ limit }: ExpireOrdersCommand): Promise<ExpireOrdersResult> {
@@ -207,7 +211,9 @@ export class ExpireOrdersHandler implements ICommandHandler<ExpireOrdersCommand,
           { orderId: id },
           'Pedido modificado mientras vencía: se reintenta en la próxima pasada',
         );
+        continue;
       }
+      await this.notifications.cancelled(order);
     }
     return { expired, purgedIdempotencyKeys: await this.idempotency.purgeExpired(now) };
   }

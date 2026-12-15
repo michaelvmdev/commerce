@@ -17,6 +17,7 @@ import {
   type RefundResult,
 } from '../src/modules/payments/application/ports';
 import { EMAIL_SENDER, type EmailMessage } from '../src/shared/application/email';
+import { signSvix } from '../src/modules/notifications/infrastructure/http/resend-webhook';
 import { PrismaService } from '../src/shared/infrastructure/prisma/prisma.service';
 import { startTestDatabase, type TestDatabase } from './support/database';
 import {
@@ -33,6 +34,7 @@ import { startJwksServer, TEST_ISSUER, TestStaffTokenIssuer } from './support/st
 const EVENTS_SECRET = 'e2e-integration-secret-0123456789abcdef';
 const CUSTOMER_TOKEN_SECRET = 'e2e-customer-token-secret-0123456789abcdef';
 const CRON_SECRET = 'e2e-cron-secret-0123456789';
+const RESEND_WEBHOOK_SECRET = `whsec_${Buffer.from('e2e-resend-webhook-secret-01').toString('base64')}`;
 
 /** Culqi simulado: las pruebas dicen qué responde cada cargo (la API real nunca se llama). */
 class ScriptedCulqi implements PaymentGateway {
@@ -66,6 +68,8 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
   let jwksServer: Awaited<ReturnType<typeof startJwksServer>>;
   /** Correos que la API habría enviado (el proveedor real se reemplaza en las pruebas). */
   const sentEmails: EmailMessage[] = [];
+  /** Simula una caída del proveedor de correo. */
+  let failEmails = false;
   const culqi = new ScriptedCulqi();
 
   beforeAll(async () => {
@@ -86,6 +90,7 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
       CUSTOMER_COOKIE_SECURE: 'false',
       STOREFRONT_URL: 'https://tienda.test',
       EMAIL_TRANSPORT: 'log',
+      RESEND_WEBHOOK_SECRET,
       CRON_SECRET,
     });
     // Import dinámico: ConfigModule.forRoot valida el entorno al cargar AppModule,
@@ -93,7 +98,14 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
     const { AppModule } = await import('../src/app.module.js');
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(EMAIL_SENDER)
-      .useValue({ send: async (message: EmailMessage) => void sentEmails.push(message) })
+      .useValue({
+        provider: 'resend',
+        send: async (message: EmailMessage) => {
+          if (failEmails) throw new Error('Resend caído');
+          sentEmails.push(message);
+          return { messageId: `em_${sentEmails.length}_${message.idempotencyKey ?? 'x'}` };
+        },
+      })
       .overrideProvider(PAYMENT_GATEWAY)
       .useValue(culqi)
       .compile();
@@ -3316,6 +3328,206 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
       expect((await prisma().complaint.findUniqueOrThrow({ where: { id: claimId } })).detail).toBe(
         'Llegó con la costura rota.',
       );
+    });
+  });
+
+  describe('notificaciones: plantillas, registro, reenvío, rebotes y reintentos', () => {
+    const BASE = '/api/v1/backoffice/notifications';
+    const as = (token: string) => ({ Authorization: `Bearer ${token}` });
+    const prisma = () => app.get(PrismaService);
+    let agent: string;
+
+    beforeAll(async () => {
+      agent = await issuer.sign({ permissions: ['ecommerce:notifications.manage'] });
+    });
+
+    it('exige el permiso', async () => {
+      const other = await issuer.sign({ permissions: ['ecommerce:orders.read'] });
+      await http().get(`${BASE}/templates`).set(as(other)).expect(403);
+    });
+
+    it('el pago confirmado dejó su correo en el registro, una sola vez', async () => {
+      const rows = await prisma().notificationLog.findMany({
+        where: { idempotencyKey: { startsWith: 'order_confirmation:' } },
+      });
+      expect(rows.length).toBeGreaterThan(0);
+      expect(new Set(rows.map((r) => r.idempotencyKey)).size).toBe(rows.length);
+      const list = await http()
+        .get(`${BASE}/log`)
+        .query({ template: 'order_confirmation' })
+        .set(as(agent))
+        .expect(200);
+      expect(list.body.items[0]).toMatchObject({
+        template: 'order_confirmation',
+        status: 'sent',
+        provider: 'resend',
+        resendable: true,
+      });
+      // Los enlaces de un solo uso no se guardan: no se pueden reenviar.
+      const verification = await http()
+        .get(`${BASE}/log`)
+        .query({ template: 'email_verification' })
+        .set(as(agent))
+        .expect(200);
+      expect(verification.body.items[0]).toMatchObject({ resendable: false });
+      const detail = await http()
+        .get(`${BASE}/log/${verification.body.items[0].id}`)
+        .set(as(agent))
+        .expect(200);
+      expect(detail.body.variables).toBeNull();
+      const notResendable = await http()
+        .post(`${BASE}/log/${verification.body.items[0].id}/resend`)
+        .set(as(agent))
+        .expect(422);
+      expect(notResendable.body.code).toBe('notifications.not_resendable');
+    });
+
+    it('plantillas: integradas, versión nueva validada, vista previa, activar y desactivar', async () => {
+      const list = await http().get(`${BASE}/templates`).set(as(agent)).expect(200);
+      expect(list.body.map((t: { code: string }) => t.code)).toEqual(
+        expect.arrayContaining(['order_confirmation', 'order_cancelled', 'complaint_acknowledgment']),
+      );
+      const invalid = await http()
+        .post(`${BASE}/templates/order_cancelled/versions`)
+        .set(as(agent))
+        .send({ subject: 'Pedido cancelado', bodyHtml: '<p>Hola</p>', bodyText: 'Hola' })
+        .expect(422);
+      expect(invalid.body.code).toBe('notifications.missing_variables');
+
+      const content = {
+        subject: 'Tu pedido {{orderNumber}} fue cancelado',
+        bodyHtml: '<p>Hola {{customerName}}, cancelamos tu pedido {{orderNumber}}.</p>',
+        bodyText: 'Hola {{customerName}}, cancelamos tu pedido {{orderNumber}}.',
+      };
+      const created = await http()
+        .post(`${BASE}/templates/order_cancelled/versions`)
+        .set(as(agent))
+        .send(content)
+        .expect(201);
+      expect(created.body).toMatchObject({ contentSource: 'version', activeVersionNumber: 1 });
+      const preview = await http()
+        .post(`${BASE}/templates/order_cancelled/preview`)
+        .set(as(agent))
+        .send({ variables: { customerName: '<Ana>', orderNumber: '#10001' } })
+        .expect(200);
+      expect(preview.body.subject).toBe('Tu pedido #10001 fue cancelado');
+      expect(preview.body.html).toContain('&lt;Ana&gt;');
+
+      // Vuelve a la integrada; las versiones quedan para la historia.
+      const builtin = await http()
+        .post(`${BASE}/templates/order_cancelled/activate`)
+        .set(as(agent))
+        .send({ versionNumber: null })
+        .expect(200);
+      expect(builtin.body).toMatchObject({ contentSource: 'builtin', activeVersionNumber: null });
+      expect(builtin.body.versions).toHaveLength(1);
+
+      const mandatory = await http()
+        .post(`${BASE}/templates/order_confirmation/disable`)
+        .set(as(agent))
+        .expect(422);
+      expect(mandatory.body.code).toBe('notifications.template_mandatory');
+      await http().post(`${BASE}/templates/order_cancelled/disable`).set(as(agent)).expect(200);
+      await http().post(`${BASE}/templates/order_cancelled/enable`).set(as(agent)).expect(200);
+      await http().get(`${BASE}/templates/no-existe`).set(as(agent)).expect(404);
+    });
+
+    it('reenvía un correo con sus variables guardadas', async () => {
+      const row = await prisma().notificationLog.findFirstOrThrow({
+        where: { idempotencyKey: { startsWith: 'order_confirmation:' } },
+      });
+      sentEmails.length = 0;
+      const resent = await http().post(`${BASE}/log/${row.id}/resend`).set(as(agent)).expect(200);
+      expect(resent.body.status).toBe('sent');
+      expect(sentEmails).toHaveLength(1);
+      expect(sentEmails[0]!.to).toBe(row.recipient);
+    });
+
+    it('webhook de Resend: firma, rebote duro y lista de supresión', async () => {
+      const row = await prisma().notificationLog.findFirstOrThrow({
+        where: { idempotencyKey: { startsWith: 'order_confirmation:' }, providerMessageId: { not: null } },
+      });
+      const body = JSON.stringify({
+        type: 'email.bounced',
+        created_at: new Date().toISOString(),
+        data: {
+          email_id: row.providerMessageId,
+          to: [row.recipient],
+          bounce: { type: 'Permanent', subType: 'General', message: 'Mailbox does not exist' },
+        },
+      });
+      const ts = Math.floor(Date.now() / 1000);
+      const post = (signature: string) =>
+        http()
+          .post('/api/v1/notifications/resend/webhook')
+          .set('Content-Type', 'application/json')
+          .set('svix-id', 'msg_e2e_1')
+          .set('svix-timestamp', String(ts))
+          .set('svix-signature', signature)
+          .send(body);
+      await post('v1,firma-falsa').expect(401);
+      const applied = await post(signSvix(RESEND_WEBHOOK_SECRET, 'msg_e2e_1', ts, body)).expect(200);
+      expect(applied.body).toEqual({ result: 'applied' });
+      expect(await prisma().notificationLog.findUniqueOrThrow({ where: { id: row.id } })).toMatchObject({
+        status: 'bounced',
+      });
+      const suppressed = await http()
+        .get(`${BASE}/suppressions`)
+        .query({ q: row.recipient })
+        .set(as(agent))
+        .expect(200);
+      expect(suppressed.body.items[0]).toMatchObject({ address: row.recipient, reason: 'hard_bounce' });
+
+      // Mientras rebote, los transaccionales no salen; quitarla de la lista los vuelve a habilitar.
+      const blocked = await http().post(`${BASE}/log/${row.id}/resend`).set(as(agent)).expect(200);
+      expect(blocked.body.status).toBe('suppressed');
+      await http().delete(`${BASE}/suppressions/${suppressed.body.items[0].id}`).set(as(agent)).expect(204);
+      await http().delete(`${BASE}/suppressions/${suppressed.body.items[0].id}`).set(as(agent)).expect(404);
+    });
+
+    it('supresión manual: dirección válida y sin duplicados', async () => {
+      const added = await http()
+        .post(`${BASE}/suppressions`)
+        .set(as(agent))
+        .send({ address: ' Baja@Example.com ' })
+        .expect(201);
+      expect(added.body).toMatchObject({ address: 'baja@example.com', reason: 'manual' });
+      const again = await http()
+        .post(`${BASE}/suppressions`)
+        .set(as(agent))
+        .send({ address: 'baja@example.com' })
+        .expect(409);
+      expect(again.body.code).toBe('notifications.already_suppressed');
+      const invalid = await http()
+        .post(`${BASE}/suppressions`)
+        .set(as(agent))
+        .send({ address: 'no-es-correo' })
+        .expect(422);
+      expect(invalid.body.code).toBe('notifications.invalid_address');
+    });
+
+    it('un envío fallido se reintenta con el Cron', async () => {
+      const row = await prisma().notificationLog.findFirstOrThrow({
+        where: { idempotencyKey: { startsWith: 'order_confirmation:' } },
+      });
+      failEmails = true;
+      const failed = await http().post(`${BASE}/log/${row.id}/resend`).set(as(agent)).expect(200);
+      failEmails = false;
+      expect(failed.body.status).toBe('failed');
+      const retryId = failed.body.logId as string;
+      await prisma().notificationLog.update({ where: { id: retryId }, data: { nextAttemptAt: new Date(0) } });
+
+      await http().get('/api/v1/internal/notifications/retry').expect(401);
+      const retried = await http()
+        .get('/api/v1/internal/notifications/retry')
+        .set('Authorization', `Bearer ${CRON_SECRET}`)
+        .expect(200);
+      expect(retried.body).toMatchObject({ processed: 1, sent: 1 });
+      expect(await prisma().notificationLog.findUniqueOrThrow({ where: { id: retryId } })).toMatchObject({
+        status: 'sent',
+        attempts: 2,
+        nextAttemptAt: null,
+      });
     });
   });
 });

@@ -3,6 +3,7 @@ import { CqrsModule } from '@nestjs/cqrs';
 
 import {
   CloseComplaintHandler,
+  ComplaintNotificationSentLaterHandler,
   FileComplaintHandler,
   GetComplaintHandler,
   ListComplaintsHandler,
@@ -40,6 +41,7 @@ import {
     RespondToComplaintHandler,
     CloseComplaintHandler,
     ResendComplaintEmailHandler,
+    ComplaintNotificationSentLaterHandler,
   ],
 })
 export class ComplaintsModule {}

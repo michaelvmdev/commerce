@@ -2,12 +2,18 @@ import { Logger } from '@nestjs/common';
 import { ConcurrencyConflictError, FixedClock, uuidv7 } from '@commerce/kernel';
 import { type IsoDate } from '@commerce/peru';
 
-import { type EmailMessage, type EmailSender } from '../../../shared/application/email';
+import {
+  type NotificationOutcome,
+  type NotificationRequest,
+  NotificationSentLater,
+  type Notifier,
+} from '../../../shared/application/notifications';
 import { type HolidayCalendar } from '../../../shared/application/geography';
 import { type OutboxMessage } from '../../../shared/application/outbox';
 import { Complaint, type ComplaintSheet } from '../domain/complaint';
 import {
   CloseComplaintHandler,
+  ComplaintNotificationSentLaterHandler,
   CloseComplaintCommand,
   complaintFiledMessage,
   FileComplaintCommand,
@@ -25,7 +31,9 @@ import {
   StartComplaintReviewCommand,
   StartComplaintReviewHandler,
 } from './complaint-commands';
-import { acknowledgmentEmail, responseEmail } from './complaint-emails';
+import { builtinTemplate } from '../../notifications/domain/default-templates';
+import { renderContent, validateContent } from '../../notifications/domain/template';
+import { acknowledgmentVariables, responseVariables } from './complaint-notifications';
 import {
   type ComplaintListFilter,
   type ComplaintQueries,
@@ -101,14 +109,24 @@ class FakeQueries implements ComplaintQueries {
   }
 }
 
-class FakeEmail implements EmailSender {
-  readonly sent: EmailMessage[] = [];
+/** Renderiza con la plantilla de fábrica, como el módulo `notifications` sin versión activa. */
+function renderBuiltin(code: string, variables: Readonly<Record<string, unknown>>) {
+  const template = builtinTemplate(code)!;
+  const parsed = validateContent(template.content, template.required);
+  if (!parsed.ok) throw parsed.error;
+  return renderContent(parsed.value, variables);
+}
+
+class FakeNotifier implements Notifier {
+  readonly requests: NotificationRequest[] = [];
+  readonly sent: { to: string; subject: string; text: string; html: string }[] = [];
   failing = false;
 
-  send(message: EmailMessage): Promise<void> {
-    if (this.failing) return Promise.reject(new Error('Resend caído'));
-    this.sent.push(message);
-    return Promise.resolve();
+  notify(request: NotificationRequest): Promise<NotificationOutcome> {
+    this.requests.push(request);
+    if (this.failing) return Promise.resolve({ status: 'failed', logId: null });
+    this.sent.push({ to: request.to, ...renderBuiltin(request.template, request.variables) });
+    return Promise.resolve({ status: 'sent', logId: `log-${this.sent.length}` });
   }
 }
 
@@ -146,7 +164,7 @@ function sheet(overrides: Partial<ComplaintSheet> = {}): ComplaintSheet {
 function setup() {
   const complaints = new InMemoryComplaints();
   const queries = new FakeQueries();
-  const email = new FakeEmail();
+  const email = new FakeNotifier();
   const clock = new FixedClock(new Date('2026-12-15T15:00:00Z'));
   const ids = { next: () => uuidv7() };
   const file = new FileComplaintHandler(complaints, queries, email, clock, holidays, ids);
@@ -170,7 +188,7 @@ function setup() {
     review: new StartComplaintReviewHandler(complaints),
     respond: new RespondToComplaintHandler(complaints, queries, email, clock),
     close: new CloseComplaintHandler(complaints, clock),
-    resend: new ResendComplaintEmailHandler(complaints, queries, email, clock),
+    resend: new ResendComplaintEmailHandler(complaints, queries, email, clock, ids),
   };
 }
 
@@ -553,14 +571,99 @@ describe('Evento y correos', () => {
         userAgent: null,
       }).snapshot,
     });
-    const ack = acknowledgmentEmail(complaint.snapshot, null);
+    const ack = renderBuiltin('complaint_acknowledgment', acknowledgmentVariables(complaint.snapshot, null));
     expect(ack.subject).toBe('Constancia de tu queja N.° 2026-000003');
     expect(ack.text).toContain('Tipo: Queja (atención al público)');
     expect(ack.text).toContain('Bien contratado: Servicio: Atención');
     expect(ack.text).toContain('Monto reclamado: —');
     expect(ack.text).toContain('Respuesta por: Domicilio');
-    const reply = responseEmail(complaint.snapshot, null);
+    const reply = renderBuiltin('complaint_response', responseVariables(complaint.snapshot, null));
     expect(reply.subject).toBe('Respuesta a tu queja N.° 2026-000003');
     expect(reply.html).not.toContain('Fecha de respuesta');
+  });
+});
+
+describe('envíos por el módulo notifications', () => {
+  it('usa claves idempotentes por hoja y una nueva en cada reenvío', async () => {
+    const t = setup();
+    const { id } = await t.fileOne();
+    await t.resend.execute(new ResendComplaintEmailCommand(id, 'acknowledgment'));
+    const [first, again] = t.email.requests;
+    expect(first).toMatchObject({
+      template: 'complaint_acknowledgment',
+      to: 'ana@example.com',
+      idempotencyKey: `complaint_acknowledgment:${id}`,
+      source: { type: 'complaint.acknowledgment', id },
+    });
+    expect(again!.idempotencyKey).toMatch(new RegExp(`^complaint_acknowledgment:${id}:resend:`));
+  });
+
+  it('anota la fecha cuando el correo sale en un reintento', async () => {
+    const t = setup();
+    t.email.failing = true;
+    const { id } = await t.fileOne();
+    await t.respond.execute(new RespondToComplaintCommand(id, 1, 'Respuesta', 'staff-1'));
+    const handler = new ComplaintNotificationSentLaterHandler(t.complaints);
+    const later = new Date('2026-12-15T15:05:00Z');
+    await handler.handle(
+      new NotificationSentLater(
+        'l-1',
+        'complaint_acknowledgment',
+        { type: 'complaint.acknowledgment', id },
+        later,
+      ),
+    );
+    await handler.handle(
+      new NotificationSentLater('l-2', 'complaint_response', { type: 'complaint.response', id }, later),
+    );
+    const saved = await t.complaints.findById(id);
+    expect(saved!.snapshot).toMatchObject({ acknowledgmentSentAt: later, responseSentAt: later });
+
+    // Repetido, de otro origen, sin id o de una hoja inexistente: no hace nada.
+    const version = saved!.version;
+    await handler.handle(
+      new NotificationSentLater(
+        'l-3',
+        'complaint_acknowledgment',
+        { type: 'complaint.acknowledgment', id },
+        new Date(),
+      ),
+    );
+    await handler.handle(
+      new NotificationSentLater('l-4', 'complaint_response', { type: 'complaint.response', id }, new Date()),
+    );
+    await handler.handle(
+      new NotificationSentLater('l-5', 'order_confirmation', { type: 'order.paid', id }, new Date()),
+    );
+    await handler.handle(new NotificationSentLater('l-6', 'complaint_response', null, new Date()));
+    await handler.handle(
+      new NotificationSentLater(
+        'l-7',
+        'complaint_response',
+        { type: 'complaint.response', id: null },
+        new Date(),
+      ),
+    );
+    await handler.handle(
+      new NotificationSentLater(
+        'l-8',
+        'complaint_response',
+        { type: 'complaint.response', id: uuidv7() },
+        new Date(),
+      ),
+    );
+    expect((await t.complaints.findById(id))!.version).toBe(version);
+
+    jest.spyOn(t.complaints, 'findById').mockRejectedValueOnce(new Error('db caída'));
+    await expect(
+      handler.handle(
+        new NotificationSentLater(
+          'l-9',
+          'complaint_response',
+          { type: 'complaint.response', id },
+          new Date(),
+        ),
+      ),
+    ).resolves.toBeUndefined();
   });
 });

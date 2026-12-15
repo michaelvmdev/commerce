@@ -1,11 +1,18 @@
 import { Inject, Logger } from '@nestjs/common';
-import { CommandHandler, type ICommandHandler, type IQueryHandler, QueryHandler } from '@nestjs/cqrs';
+import {
+  CommandHandler,
+  EventsHandler,
+  type ICommandHandler,
+  type IEventHandler,
+  type IQueryHandler,
+  QueryHandler,
+} from '@nestjs/cqrs';
 import { complaintFiledV1, createIntegrationEvent } from '@commerce/contracts';
 import { type Clock, DomainError, err, type IdGenerator, ok, type Result } from '@commerce/kernel';
 import { addBusinessDays, type IsoDate, limaDate } from '@commerce/peru';
 
-import { EMAIL_SENDER, type EmailSender } from '../../../shared/application/email';
 import { HOLIDAY_CALENDAR, type HolidayCalendar } from '../../../shared/application/geography';
+import { NOTIFIER, NotificationSentLater, type Notifier } from '../../../shared/application/notifications';
 import { type OutboxMessage } from '../../../shared/application/outbox';
 import { CLOCK, ID_GENERATOR } from '../../../shared/application/tokens';
 import {
@@ -21,7 +28,7 @@ import {
   RESPONSE_BUSINESS_DAYS,
   validateSheet,
 } from '../domain/complaint';
-import { acknowledgmentEmail, responseEmail } from './complaint-emails';
+import { COMPLAINT_SOURCE, type ComplaintEmailKind, complaintNotification } from './complaint-notifications';
 import {
   COMPLAINT_QUERIES,
   COMPLAINT_REPOSITORY,
@@ -76,32 +83,41 @@ export function complaintFiledMessage(complaint: ComplaintProps, eventId: string
   };
 }
 
-/** Envía la constancia o la respuesta; si el proveedor de correo falla, lo registra y sigue. */
+/**
+ * Envía la constancia o la respuesta por el módulo `notifications` y anota la fecha de envío.
+ * Si el correo falla, la hoja queda registrada sin fecha: `notifications` lo reintenta y, si
+ * sale después, `ComplaintNotificationSentLaterHandler` la anota; o el personal lo reenvía.
+ */
 abstract class ComplaintMailer {
   protected abstract readonly logger: Logger;
 
   constructor(
     protected readonly complaints: ComplaintRepository,
     protected readonly queries: ComplaintQueries,
-    protected readonly email: EmailSender,
+    protected readonly notifier: Notifier,
     protected readonly clock: Clock,
   ) {}
 
-  protected async deliver(complaint: Complaint, what: 'acknowledgment' | 'response'): Promise<Date | null> {
+  protected async deliver(
+    complaint: Complaint,
+    what: ComplaintEmailKind,
+    idempotencyKey = `complaint_${what}:${complaint.id}`,
+  ): Promise<Date | null> {
+    let sent: boolean;
     try {
       const provider = await this.queries.providerIdentity();
-      const message =
-        what === 'acknowledgment'
-          ? acknowledgmentEmail(complaint.snapshot, provider)
-          : responseEmail(complaint.snapshot, provider);
-      await this.email.send(message);
+      const outcome = await this.notifier.notify(
+        complaintNotification(what, complaint.snapshot, provider, idempotencyKey),
+      );
+      sent = outcome.status === 'sent';
     } catch (error) {
       this.logger.error(
         { err: error, complaint: complaint.code },
-        `No se pudo enviar el correo (${what}) de la hoja ${complaint.code}`,
+        `No se pudo preparar el correo (${what}) de la hoja ${complaint.code}`,
       );
       return null;
     }
+    if (!sent) return null;
     const sentAt = this.clock.now();
     if (what === 'acknowledgment') complaint.markAcknowledged(sentAt);
     else complaint.markResponseSent(sentAt);
@@ -115,6 +131,42 @@ abstract class ComplaintMailer {
       );
     }
     return sentAt;
+  }
+}
+
+/**
+ * La constancia o la respuesta salió en un reintento automático o un reenvío desde el registro
+ * de envíos: se anota la fecha en la hoja si aún no la tenía.
+ */
+@EventsHandler(NotificationSentLater)
+export class ComplaintNotificationSentLaterHandler implements IEventHandler<NotificationSentLater> {
+  private readonly logger = new Logger(ComplaintNotificationSentLaterHandler.name);
+
+  constructor(@Inject(COMPLAINT_REPOSITORY) private readonly complaints: ComplaintRepository) {}
+
+  async handle(event: NotificationSentLater): Promise<void> {
+    const what = (Object.keys(COMPLAINT_SOURCE) as ComplaintEmailKind[]).find(
+      (kind) => COMPLAINT_SOURCE[kind] === event.source?.type,
+    );
+    if (what === undefined || event.source === null || event.source.id === null) return;
+    try {
+      const complaint = await this.complaints.findById(event.source.id);
+      if (complaint === null) return;
+      const { acknowledgmentSentAt, responseSentAt } = complaint.snapshot;
+      if (what === 'acknowledgment') {
+        if (acknowledgmentSentAt !== null) return;
+        complaint.markAcknowledged(event.sentAt);
+      } else {
+        if (responseSentAt !== null) return;
+        complaint.markResponseSent(event.sentAt);
+      }
+      await this.complaints.save(complaint, complaint.version);
+    } catch (error) {
+      this.logger.warn(
+        { err: error, complaintId: event.source.id },
+        'No se anotó el envío tardío del correo',
+      );
+    }
   }
 }
 
@@ -151,12 +203,12 @@ export class FileComplaintHandler
   constructor(
     @Inject(COMPLAINT_REPOSITORY) complaints: ComplaintRepository,
     @Inject(COMPLAINT_QUERIES) queries: ComplaintQueries,
-    @Inject(EMAIL_SENDER) email: EmailSender,
+    @Inject(NOTIFIER) notifier: Notifier,
     @Inject(CLOCK) clock: Clock,
     @Inject(HOLIDAY_CALENDAR) private readonly holidays: HolidayCalendar,
     @Inject(ID_GENERATOR) private readonly ids: IdGenerator,
   ) {
-    super(complaints, queries, email, clock);
+    super(complaints, queries, notifier, clock);
   }
 
   async execute({ sheet, context }: FileComplaintCommand): Promise<Result<FiledComplaint, DomainError>> {
@@ -374,10 +426,10 @@ export class RespondToComplaintHandler
   constructor(
     @Inject(COMPLAINT_REPOSITORY) complaints: ComplaintRepository,
     @Inject(COMPLAINT_QUERIES) queries: ComplaintQueries,
-    @Inject(EMAIL_SENDER) email: EmailSender,
+    @Inject(NOTIFIER) notifier: Notifier,
     @Inject(CLOCK) clock: Clock,
   ) {
-    super(complaints, queries, email, clock);
+    super(complaints, queries, notifier, clock);
   }
 
   async execute({
@@ -427,7 +479,7 @@ export class CloseComplaintHandler implements ICommandHandler<
   }
 }
 
-export type ComplaintEmailKind = 'acknowledgment' | 'response';
+export type { ComplaintEmailKind };
 
 export class ResendComplaintEmailCommand {
   constructor(
@@ -451,10 +503,11 @@ export class ResendComplaintEmailHandler
   constructor(
     @Inject(COMPLAINT_REPOSITORY) complaints: ComplaintRepository,
     @Inject(COMPLAINT_QUERIES) queries: ComplaintQueries,
-    @Inject(EMAIL_SENDER) email: EmailSender,
+    @Inject(NOTIFIER) notifier: Notifier,
     @Inject(CLOCK) clock: Clock,
+    @Inject(ID_GENERATOR) private readonly ids: IdGenerator,
   ) {
-    super(complaints, queries, email, clock);
+    super(complaints, queries, notifier, clock);
   }
 
   async execute({ id, what }: ResendComplaintEmailCommand): Promise<Result<ComplaintEmailSent, DomainError>> {
@@ -473,7 +526,12 @@ export class ResendComplaintEmailHandler
         );
       }
     }
-    const sentAt = await this.deliver(complaint, what);
+    // Envío nuevo (clave nueva): el consumidor puede pedirlo de nuevo aunque ya haya salido.
+    const sentAt = await this.deliver(
+      complaint,
+      what,
+      `complaint_${what}:${complaint.id}:resend:${this.ids.next()}`,
+    );
     if (sentAt === null) {
       return err(
         DomainError.businessRule(

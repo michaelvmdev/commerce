@@ -8,6 +8,7 @@ import {
 } from '@commerce/kernel';
 
 import { CLOCK, ID_GENERATOR } from '../../../shared/application/tokens';
+import { OrderNotifications } from '../../orders/application/order-notifications';
 import { ORDER_REPOSITORY, type OrderRepository } from '../../orders/application/ports';
 import { type Actor, type Order } from '../../orders/domain/order';
 import {
@@ -73,6 +74,7 @@ export class PaymentSettlement {
     @Inject(PAYMENT_GATEWAY) private readonly gateway: PaymentGateway,
     @Inject(ID_GENERATOR) private readonly ids: IdGenerator,
     @Inject(CLOCK) private readonly clock: Clock,
+    private readonly notifications: OrderNotifications,
   ) {}
 
   async applyCharge(paymentId: string, attemptId: string | null, charge: ChargeDetails): Promise<Settlement> {
@@ -92,6 +94,8 @@ export class PaymentSettlement {
         if (order.status === 'pending_payment') {
           must(order.markPaid(now));
           await this.payments.save(payment, paymentVersion, { order, expectedVersion: orderVersion });
+          // Respuesta y webhook del mismo cargo: solo uno llega aquí (el otro ve `already_applied`).
+          await this.notifications.paid(order);
           return { outcome: 'paid', payment, order };
         }
         // El pedido se canceló (venció o lo canceló alguien) mientras se cobraba: se devuelve.
@@ -152,17 +156,21 @@ export class PaymentSettlement {
         return 'failed';
       case 'succeeded':
         payment.completeRefund(refundId, result.refundId, now);
-        await this.saveRefunded(payment, paymentVersion, effect, now);
+        await this.saveRefunded(payment, paymentVersion, effect, now, refundId);
         return 'succeeded';
     }
   }
 
-  /** Guarda una devolución confirmada y su efecto en el pedido (reintenta si el pedido cambió). */
+  /**
+   * Guarda una devolución confirmada y su efecto en el pedido (reintenta si el pedido cambió) y
+   * avisa al cliente. Sin efecto (cobro duplicado devuelto solo) no hay correo.
+   */
   async saveRefunded(
     payment: Payment,
     paymentVersion: number,
     effect: RefundEffect | null,
     now: Date,
+    refundId: string,
   ): Promise<void> {
     if (effect === null) {
       await this.payments.save(payment, paymentVersion);
@@ -184,12 +192,21 @@ export class PaymentSettlement {
       }
       try {
         await this.payments.save(payment, paymentVersion, { order, expectedVersion: orderVersion });
-        return;
       } catch (error) {
         if (!(error instanceof ConcurrencyConflictError)) throw error;
         // El pedido cambió (p. ej. el ERP lo movió): se recarga y se vuelve a registrar.
         order = await this.mustFindOrder(order.id);
+        continue;
       }
+      const refund = payment.snapshot().refunds.find((r) => r.id === refundId);
+      if (refund !== undefined) {
+        await this.notifications.refunded(
+          order,
+          { id: refund.id, amountCents: refund.amountCents, reason: refund.reason },
+          effect.cancel,
+        );
+      }
+      return;
     }
     throw new ConcurrencyConflictError('Order', order.id);
   }

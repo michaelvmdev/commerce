@@ -5,6 +5,8 @@ import {
   type IdGenerator,
   type Result,
 } from '@commerce/kernel';
+import { type NotificationRequest, type Notifier } from '../../../shared/application/notifications';
+import { OrderNotifications } from '../../orders/application/order-notifications';
 
 import { type GuestOrderAccess, type OrderRepository } from '../../orders/application/ports';
 import { Order, type OrderProps, type PlaceOrderInput } from '../../orders/domain/order';
@@ -281,7 +283,21 @@ function setup() {
   const gateway = new FakeGateway();
   const inbox = new FakeInbox();
   const ids = sequence('id');
-  const settlement = new PaymentSettlement(payments, orders, gateway, ids, clock);
+  const notified: NotificationRequest[] = [];
+  const notifier: Notifier = {
+    notify: async (request) => {
+      notified.push(request);
+      return { status: 'sent', logId: null };
+    },
+  };
+  const settlement = new PaymentSettlement(
+    payments,
+    orders,
+    gateway,
+    ids,
+    clock,
+    new OrderNotifications(notifier, { storefrontUrl: 'https://tienda.pe' }),
+  );
   const order = placedOrder();
   orders.put(order);
   const customer = { kind: 'customer' as const, customerId: 'customer-1' };
@@ -294,6 +310,7 @@ function setup() {
   };
   const pay = new PayOrderHandler(orders, guests, payments, gateway, settlement, ids, clock);
   return {
+    notified,
     clock,
     orders,
     payments,
@@ -379,6 +396,15 @@ describe('pagar un pedido', () => {
     expect(request.metadata.payment_id).toBe(outcome.payment.id);
     expect(outcome.payment.attempts).toEqual([
       expect.objectContaining({ idempotencyKey: 'key-1', status: 'paid', ip: '203.0.113.7' }),
+    ]);
+    expect(t.notified).toEqual([
+      expect.objectContaining({
+        template: 'order_confirmation',
+        to: 'ana@example.com',
+        idempotencyKey: 'order_confirmation:order-1',
+        source: { type: 'order.paid', id: 'order-1' },
+        variables: expect.objectContaining({ orderNumber: '#10001' }),
+      }),
     ]);
   });
 
@@ -623,6 +649,7 @@ describe('liquidación: errores', () => {
         payment.version,
         { order: pending!, actor: { type: 'system', id: null }, reason: 'x', cancel: false },
         NOW,
+        'refund-x',
       ),
     ).rejects.toThrow('El pedido no tiene un pago que devolver');
   });
@@ -654,6 +681,8 @@ describe('webhook', () => {
     );
     expect(await t.webhook.execute(event('evt_2', { object: 'charge', id: 'chr_test_OK1' }))).toBe('ignored');
     expect(t.inbox.events.get('evt_2')!.note).toBe('already_applied');
+    // El cargo ya aplicado no vuelve a avisar.
+    expect(t.notified.map((n) => n.template)).toEqual(['order_confirmation']);
   });
 
   it('ignora lo que no es un cargo nuestro', async () => {
@@ -736,6 +765,11 @@ describe('devoluciones desde el backoffice', () => {
         },
       ],
     });
+    expect(t.notified.at(-1)).toMatchObject({
+      template: 'refund_completed',
+      idempotencyKey: `refund_completed:${result.payments[0]!.refunds[0]!.id}`,
+      variables: { orderNumber: '#10001', amount: 'S/ 20.00', cancelled: false },
+    });
     const listed = value(await t.list.execute(new ListOrderPaymentsQuery('order-1')));
     expect(listed.payments).toHaveLength(1);
     expect(errorOf(await t.list.execute(new ListOrderPaymentsQuery('missing'))).code).toBe(
@@ -751,6 +785,7 @@ describe('devoluciones desde el backoffice', () => {
       paymentStatus: 'refunded',
       cancelledBy: 'staff',
     });
+    expect(t.notified.at(-1)).toMatchObject({ template: 'refund_completed', variables: { cancelled: true } });
   });
 
   it('valida versión, pago, monto y estado antes de llamar a Culqi', async () => {

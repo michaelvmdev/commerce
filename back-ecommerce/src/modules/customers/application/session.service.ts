@@ -1,6 +1,6 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import { type Clock, type IdGenerator } from '@commerce/kernel';
-import { EMAIL_SENDER, type EmailSender } from '../../../shared/application/email';
+import { NOTIFIER, type Notifier } from '../../../shared/application/notifications';
 import { CLOCK, ID_GENERATOR } from '../../../shared/application/tokens';
 import { type Customer } from '../domain/customer';
 import {
@@ -11,7 +11,7 @@ import {
   type RefreshTokenRepository,
 } from '../domain/repositories';
 import { type ClientContext, OneTimeToken, RefreshToken } from '../domain/session';
-import { passwordResetEmail, storefrontLink, verificationEmail } from './account-emails';
+import { storefrontLink } from './account-emails';
 import {
   CUSTOMER_AUTH_SETTINGS,
   CUSTOMER_TOKEN_ISSUER,
@@ -97,16 +97,15 @@ export class CustomerSessions {
 }
 
 /**
- * Enlaces por correo (verificar correo, restablecer contraseña). El envío es de mejor
- * esfuerzo: si el proveedor falla se registra el error y el cliente puede pedir otro enlace.
+ * Enlaces por correo (verificar correo, restablecer contraseña) por el módulo `notifications`.
+ * El envío es de mejor esfuerzo: el enlace es secreto y no se guarda en el registro de envíos,
+ * así que si el proveedor falla no se reintenta: el cliente pide otro enlace.
  */
 @Injectable()
 export class AccountLinks {
-  private readonly logger = new Logger(AccountLinks.name);
-
   constructor(
     @Inject(ONE_TIME_TOKEN_REPOSITORY) private readonly links: OneTimeTokenRepository,
-    @Inject(EMAIL_SENDER) private readonly email: EmailSender,
+    @Inject(NOTIFIER) private readonly notifier: Notifier,
     @Inject(SECURE_RANDOM) private readonly random: SecureRandom,
     @Inject(CUSTOMER_AUTH_SETTINGS) private readonly settings: CustomerAuthSettings,
     @Inject(ID_GENERATOR) private readonly ids: IdGenerator,
@@ -137,28 +136,23 @@ export class AccountLinks {
     await this.links.save(kind, link, requestedIp);
 
     const { firstName } = customer.snapshot();
-    const message =
-      kind === 'email_verification'
-        ? verificationEmail({
-            to: customer.email,
-            firstName,
-            link: storefrontLink(this.settings.storefrontUrl, 'cuenta/verificar-correo', token),
-            hours: Math.round(ttlMs / 3_600_000),
-          })
-        : passwordResetEmail({
-            to: customer.email,
-            firstName,
-            link: storefrontLink(this.settings.storefrontUrl, 'cuenta/restablecer-contrasena', token),
-            minutes: Math.round(ttlMs / 60_000),
-          });
-    try {
-      await this.email.send(message);
-    } catch (error) {
-      this.logger.error(
-        { err: error, kind, customerId: customer.id },
-        'No se pudo enviar el correo de la cuenta',
-      );
-    }
+    const verification = kind === 'email_verification';
+    const url = storefrontLink(
+      this.settings.storefrontUrl,
+      verification ? 'cuenta/verificar-correo' : 'cuenta/restablecer-contrasena',
+      token,
+    );
+    await this.notifier.notify({
+      template: verification ? 'email_verification' : 'password_reset',
+      to: customer.email,
+      customerId: customer.id,
+      idempotencyKey: `${kind}:${link.snapshot().id}`,
+      source: { type: `customer.${kind}`, id: customer.id },
+      variables: verification
+        ? { firstName, link: url, hours: Math.round(ttlMs / 3_600_000) }
+        : { firstName, link: url, minutes: Math.round(ttlMs / 60_000) },
+      sensitive: ['link'],
+    });
     return true;
   }
 

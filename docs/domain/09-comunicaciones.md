@@ -96,6 +96,8 @@ Evento de dominio (OrderPaid) ──► NotificationRequested (clave de idempote
 - Reintentos con backoff ante errores del proveedor.
 - Plantillas **versionadas**; el log guarda qué versión se envió.
 
+> **Implementado (2026-12-15, `back-ecommerce/notifications`):** los módulos llaman directo a un puerto `Notifier` con la clave de idempotencia (en lugar de un evento `NotificationRequested`); cada plantilla trae una versión integrada en el código que rige hasta que se active una de la BD; los transaccionales solo los bloquea un rebote duro (no una baja de marketing); las variables con enlaces de un solo uso no se guardan, así que esos correos no se reintentan ni se reenvían. Detalle en `back-ecommerce/CLAUDE.md` § «Notificaciones».
+
 ## 8. Métricas
 
 Tasa de entrega, rebote, apertura (poco confiable por privacidad de Apple Mail), clics (CTR), conversión e **ingresos atribuidos** por flujo/campaña, bajas y quejas de spam por envío.
