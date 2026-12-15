@@ -35,8 +35,8 @@ import {
 
 /**
  * Checkout y pedidos (docs 04 y 05): pedido con snapshots y 3 estados, Idempotency-Key, reserva
- * de canjes de promociones, cancelación y vencimiento de pedidos impagos. El cobro llega con
- * `payments` y la reserva de stock en el ERP con la fase 3.
+ * de canjes de promociones, cancelación y vencimiento de pedidos impagos. El cobro vive en
+ * `payments` y la reserva de stock en el ERP llega con la fase 3.
  */
 @Module({
   imports: [CqrsModule, CartModule, CustomersModule],
@@ -47,7 +47,8 @@ import {
     OrderMaintenanceController,
   ],
   providers: [
-    { provide: ORDER_REPOSITORY, useClass: PrismaOrderRepository },
+    PrismaOrderRepository,
+    { provide: ORDER_REPOSITORY, useExisting: PrismaOrderRepository },
     { provide: ORDER_QUERIES, useClass: PrismaOrderQueries },
     { provide: CHECKOUT_DIRECTORY, useClass: PrismaCheckoutDirectory },
     { provide: CHECKOUT_CARTS, useClass: CartAccessCheckoutCarts },
@@ -58,5 +59,7 @@ import {
     CancelOrderHandler,
     ExpireOrdersHandler,
   ],
+  // `payments` guarda el pedido en la misma transacción que el pago.
+  exports: [ORDER_REPOSITORY, GUEST_ORDER_ACCESS, PrismaOrderRepository],
 })
 export class OrdersModule {}

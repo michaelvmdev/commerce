@@ -18,6 +18,9 @@ import {
 import { type InvoiceKind } from '../../domain/invoice-data';
 import { Order, type OrderEventProps, type OrderProps, type OrderRedemptionProps } from '../../domain/order';
 
+/** Mientras un intento de cobro reciente no tenga respuesta, el pedido no vence. */
+const IN_FLIGHT_GRACE_MS = 2 * 60_000;
+
 const ORDER_INCLUDE = {
   lines: {
     orderBy: { position: 'asc' },
@@ -84,34 +87,48 @@ export class PrismaOrderRepository implements OrderRepository {
   }
 
   async save(order: Order, expectedVersion: number): Promise<void> {
+    await this.prisma.$transaction((tx) => this.saveIn(tx, order, expectedVersion));
+  }
+
+  /** Guarda dentro de una transacción ajena (la del pago, para que pago y pedido cambien juntos). */
+  async saveIn(tx: Prisma.TransactionClient, order: Order, expectedVersion: number): Promise<void> {
     const s = order.snapshot();
-    await this.prisma.$transaction(async (tx) => {
-      const updated = await tx.order.updateMany({
-        where: { id: s.id, version: expectedVersion },
-        data: {
-          status: s.status,
-          paymentStatus: s.paymentStatus,
-          fulfillmentStatus: s.fulfillmentStatus,
-          expiresAt: s.expiresAt,
-          paidAt: s.paidAt,
-          cancelledAt: s.cancelledAt,
-          cancelReason: s.cancelReason,
-          cancelledBy: s.cancelledBy,
-          version: { increment: 1 },
-        },
-      });
-      if (updated.count !== 1) throw new ConcurrencyConflictError('Order', s.id);
-      await this.insertEvents(tx, s.id, order.pendingEvents());
-      for (const redemption of s.redemptions) {
-        if (redemption.status === 'released') await release(tx, s, redemption);
-        if (redemption.status === 'confirmed') await confirm(tx, s, redemption);
-      }
+    const updated = await tx.order.updateMany({
+      where: { id: s.id, version: expectedVersion },
+      data: {
+        status: s.status,
+        paymentStatus: s.paymentStatus,
+        fulfillmentStatus: s.fulfillmentStatus,
+        expiresAt: s.expiresAt,
+        paidAt: s.paidAt,
+        cancelledAt: s.cancelledAt,
+        cancelReason: s.cancelReason,
+        cancelledBy: s.cancelledBy,
+        version: { increment: 1 },
+      },
     });
+    if (updated.count !== 1) throw new ConcurrencyConflictError('Order', s.id);
+    await this.insertEvents(tx, s.id, order.pendingEvents());
+    for (const redemption of s.redemptions) {
+      if (redemption.status === 'released') await release(tx, s, redemption);
+      if (redemption.status === 'confirmed') await confirm(tx, s, redemption);
+    }
   }
 
   async dueForExpiry(now: Date, limit: number): Promise<string[]> {
     const rows = await this.prisma.order.findMany({
-      where: { status: 'pending_payment', expiresAt: { lte: now } },
+      where: {
+        status: 'pending_payment',
+        expiresAt: { lte: now },
+        // Un cobro esperando la respuesta de la pasarela: se espera a que se resuelva.
+        payments: {
+          none: {
+            attempts: {
+              some: { status: 'pending', createdAt: { gt: new Date(now.getTime() - IN_FLIGHT_GRACE_MS) } },
+            },
+          },
+        },
+      },
       orderBy: { expiresAt: 'asc' },
       take: limit,
       select: { id: true },
@@ -342,25 +359,35 @@ async function couponCodeIds(tx: Prisma.TransactionClient, s: OrderProps): Promi
 }
 
 /** Pedido cancelado: el canje reservado se libera y devuelve el uso y el presupuesto. */
+/**
+ * Pedido cancelado: el canje reservado (impago) o confirmado (pagado y devuelto) se libera y
+ * devuelve su uso y su presupuesto a la promoción y al código.
+ */
 async function release(tx: Prisma.TransactionClient, s: OrderProps, r: OrderRedemptionProps): Promise<void> {
   const row = await tx.redemption.findUnique({
     where: { promotionId_orderId: { promotionId: r.promotionId, orderId: s.id } },
     select: { id: true, status: true, couponCodeId: true, discountCents: true },
   });
-  if (row === null || row.status !== 'reserved') return;
+  if (row === null || (row.status !== 'reserved' && row.status !== 'confirmed')) return;
   const moved = await tx.redemption.updateMany({
-    where: { id: row.id, status: 'reserved' },
+    where: { id: row.id, status: row.status },
     data: { status: 'released', releasedAt: s.cancelledAt ?? new Date() },
   });
   if (moved.count !== 1) return;
+  const reserved = row.status === 'reserved' ? 1 : 0;
+  const used = row.status === 'confirmed' ? 1 : 0;
   await tx.$executeRaw`
     UPDATE promotions
-       SET reserved_count = GREATEST(reserved_count - 1, 0),
+       SET reserved_count = GREATEST(reserved_count - ${reserved}, 0),
+           used_count = GREATEST(used_count - ${used}, 0),
            budget_used_cents = GREATEST(budget_used_cents - ${row.discountCents}, 0)
      WHERE id = ${r.promotionId}::uuid`;
   if (row.couponCodeId !== null) {
     await tx.$executeRaw`
-      UPDATE coupon_codes SET reserved_count = GREATEST(reserved_count - 1, 0) WHERE id = ${row.couponCodeId}::uuid`;
+      UPDATE coupon_codes
+         SET reserved_count = GREATEST(reserved_count - ${reserved}, 0),
+             used_count = GREATEST(used_count - ${used}, 0)
+       WHERE id = ${row.couponCodeId}::uuid`;
   }
 }
 

@@ -470,9 +470,21 @@ export class Order extends AggregateRoot {
   get redemptions(): readonly OrderRedemptionProps[] {
     return this.props.redemptions;
   }
+  get paymentStatus(): OrderPaymentStatus {
+    return this.props.paymentStatus;
+  }
+  get fulfillmentStatus(): FulfillmentStatus {
+    return this.props.fulfillmentStatus;
+  }
 
   snapshot(): OrderProps {
     return this.props;
+  }
+
+  /** Tras guardar en otra transacción (p. ej. la del pago): la próxima escritura espera esta versión. */
+  persistedAs(version: number): void {
+    this.props = { ...this.props, version };
+    this.newEvents = [];
   }
 
   /** Eventos del historial creados desde que se cargó (el repositorio los inserta). */
@@ -488,11 +500,16 @@ export class Order extends AggregateRoot {
   // ─── Transiciones ───────────────────────────────────────────────────────────
 
   /**
-   * Cancela un pedido **pendiente de pago** (no hubo cobro: libera los cupones; el stock lo
-   * liberará el ERP en la fase 3). Cancelar un pedido pagado exige reembolso → módulo `payments`.
+   * Cancela un pedido **pendiente de pago** (no hubo cobro) o uno pagado **sin preparar y ya
+   * devuelto por completo** (la devolución la hace `payments` antes). Libera los cupones; el stock
+   * lo liberará el ERP en la fase 3.
    */
   cancel(input: { actor: Actor; reason: string; now: Date; eventType?: string }): Result<void, DomainError> {
-    if (this.props.status !== 'pending_payment') {
+    const refundedBeforeShipping =
+      this.props.status === 'confirmed' &&
+      this.props.fulfillmentStatus === 'unfulfilled' &&
+      this.props.paymentStatus === 'refunded';
+    if (this.props.status !== 'pending_payment' && !refundedBeforeShipping) {
       return err(
         DomainError.businessRule(
           'orders.cannot_cancel',
@@ -503,6 +520,7 @@ export class Order extends AggregateRoot {
         ),
       );
     }
+    const fromStatus = this.props.status;
     const reason = input.reason.trim();
     if (reason.length === 0 || reason.length > ORDER_LIMITS.cancelReason) {
       return invalid('orders.invalid_cancel_reason', 'Indica el motivo (hasta 250 caracteres)');
@@ -514,12 +532,12 @@ export class Order extends AggregateRoot {
       cancelReason: reason,
       cancelledBy: input.actor.type,
       redemptions: this.props.redemptions.map((r) =>
-        r.status === 'reserved' ? { ...r, status: 'released' as const } : r,
+        r.status === 'released' ? r : { ...r, status: 'released' as const },
       ),
     };
     this.addEvent({
       type: input.eventType ?? 'order.cancelled',
-      fromStatus: 'pending_payment',
+      fromStatus,
       toStatus: 'cancelled',
       actor: input.actor,
       note: reason,
@@ -577,6 +595,43 @@ export class Order extends AggregateRoot {
       note: null,
       visibleToCustomer: true,
       now,
+    });
+    return ok(undefined);
+  }
+
+  /**
+   * Devolución hecha por `payments` (total acumulado devuelto): el estado del pago pasa a
+   * devuelto parcial o totalmente. Un pago que llegó con el pedido ya cancelado y se devolvió
+   * también se registra aquí.
+   */
+  recordRefund(input: {
+    refundedCents: number;
+    actor: Actor;
+    reason: string;
+    now: Date;
+  }): Result<void, DomainError> {
+    const refundable =
+      this.props.paymentStatus === 'paid' ||
+      this.props.paymentStatus === 'partially_refunded' ||
+      this.props.status === 'cancelled';
+    if (!refundable || input.refundedCents <= 0) {
+      return err(
+        DomainError.businessRule('orders.not_refundable', 'El pedido no tiene un pago que devolver', {
+          paymentStatus: this.props.paymentStatus,
+        }),
+      );
+    }
+    const total = this.props.status === 'cancelled' ? input.refundedCents : this.props.totals.totalCents;
+    const paymentStatus = input.refundedCents >= total ? 'refunded' : 'partially_refunded';
+    this.props = { ...this.props, paymentStatus };
+    this.addEvent({
+      type: 'payment.refunded',
+      fromStatus: null,
+      toStatus: null,
+      actor: input.actor,
+      note: `${input.reason} (S/ ${(input.refundedCents / 100).toFixed(2)} devueltos en total)`,
+      visibleToCustomer: true,
+      now: input.now,
     });
     return ok(undefined);
   }

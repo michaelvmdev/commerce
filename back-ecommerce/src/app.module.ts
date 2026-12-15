@@ -11,6 +11,7 @@ import { HealthModule } from './modules/health/health.module';
 import { IntegrationModule } from './modules/integration/integration.module';
 import { PromotionsModule } from './modules/promotions/promotions.module';
 import { OrdersModule } from './modules/orders/orders.module';
+import { PaymentsModule } from './modules/payments/payments.module';
 import { ShippingModule } from './modules/shipping/shipping.module';
 import { loggerParams } from './shared/infrastructure/http/logger.config';
 import { SharedModule } from './shared/shared.module';
@@ -28,6 +29,7 @@ import { SharedModule } from './shared/shared.module';
     PromotionsModule,
     ShippingModule,
     OrdersModule,
+    PaymentsModule,
     CartModule,
     IntegrationModule,
   ],

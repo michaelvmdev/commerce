@@ -25,7 +25,7 @@ export type OrderRequester =
 const notFound = () => err(DomainError.notFound('orders.not_found', 'No encontramos ese pedido'));
 
 /** Carga el pedido si quien pide puede verlo (si no, «no existe»: no revelar pedidos ajenos). */
-async function loadFor(
+export async function loadOrderFor(
   orders: OrderRepository,
   guests: GuestOrderAccess,
   orderId: string,
@@ -47,7 +47,7 @@ async function loadFor(
   }
 }
 
-function actorOf(requester: OrderRequester): Actor {
+export function actorOf(requester: OrderRequester): Actor {
   switch (requester.kind) {
     case 'customer':
       return { type: 'customer', id: requester.customerId };
@@ -75,7 +75,7 @@ export class GetOrderHandler implements IQueryHandler<GetOrderQuery, Result<Orde
   ) {}
 
   async execute({ orderId, requester }: GetOrderQuery): Promise<Result<OrderProps, DomainError>> {
-    const order = await loadFor(this.orders, this.guests, orderId, requester);
+    const order = await loadOrderFor(this.orders, this.guests, orderId, requester);
     return order.ok ? ok(order.value.snapshot()) : order;
   }
 }
@@ -139,7 +139,7 @@ export class CancelOrderHandler implements ICommandHandler<
   ) {}
 
   async execute(cmd: CancelOrderCommand): Promise<Result<OrderProps, DomainError>> {
-    const loaded = await loadFor(this.orders, this.guests, cmd.orderId, cmd.requester);
+    const loaded = await loadOrderFor(this.orders, this.guests, cmd.orderId, cmd.requester);
     if (!loaded.ok) return loaded;
     const order = loaded.value;
     if (cmd.expectedVersion !== null && cmd.expectedVersion !== order.version) {

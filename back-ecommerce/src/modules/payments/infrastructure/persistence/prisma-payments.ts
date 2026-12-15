@@ -1,0 +1,292 @@
+import { Injectable } from '@nestjs/common';
+import { ConcurrencyConflictError, UUID_PATTERN } from '@commerce/kernel';
+
+import { Prisma } from '../../../../generated/prisma/client';
+import { PrismaService } from '../../../../shared/infrastructure/prisma/prisma.service';
+import { PrismaOrderRepository } from '../../../orders/infrastructure/persistence/prisma-orders';
+import { type Order } from '../../../orders/domain/order';
+import { type PaymentRepository, type WebhookInbox, type WebhookRecord } from '../../application/ports';
+import {
+  type AttemptStatus,
+  Payment,
+  type PaymentAttemptProps,
+  type PaymentMethod,
+  type PaymentProps,
+  type PaymentStatus,
+  type RefundProps,
+} from '../../domain/payment';
+
+const PAYMENT_INCLUDE = {
+  attempts: { orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] },
+  refunds: { orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] },
+} satisfies Prisma.PaymentInclude;
+
+type PaymentRow = Prisma.PaymentGetPayload<{ include: typeof PAYMENT_INCLUDE }>;
+
+const isUniqueViolation = (error: unknown) =>
+  error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002';
+
+const num = (value: bigint | null): number | null => (value === null ? null : Number(value));
+const big = (value: number | null): bigint | null => (value === null ? null : BigInt(value));
+
+/** Resumen de la respuesta de la pasarela en el intento (sin datos de tarjeta). */
+interface AttemptSummary {
+  readonly method?: PaymentMethod;
+  readonly chargeId?: string | null;
+  readonly message?: string | null;
+}
+
+function toProps(row: PaymentRow): PaymentProps {
+  const metadata = (row.metadata ?? {}) as { stray?: boolean };
+  return {
+    id: row.id,
+    orderId: row.orderId,
+    provider: 'culqi',
+    stray: metadata.stray === true,
+    method: row.method as PaymentMethod,
+    status: row.status as PaymentStatus,
+    currency: 'PEN',
+    amountCents: Number(row.amountCents),
+    refundedCents: Number(row.refundedCents),
+    providerChargeId: row.providerChargeId,
+    cardBrand: row.cardBrand,
+    cardLast4: row.cardLast4,
+    cardBin: row.cardBin,
+    installments: row.installments,
+    providerFeeCents: num(row.providerFeeCents),
+    failureCode: row.failureCode,
+    failureMessage: row.failureMessage,
+    paidAt: row.paidAt,
+    failedAt: row.failedAt,
+    attempts: row.attempts.map((attempt): PaymentAttemptProps => {
+      const summary = (attempt.responseSummary ?? {}) as AttemptSummary;
+      return {
+        id: attempt.id,
+        idempotencyKey: attempt.idempotencyKey,
+        method: summary.method ?? (row.method as PaymentMethod),
+        status: attempt.status as AttemptStatus,
+        chargeId: summary.chargeId ?? null,
+        errorCode: attempt.errorCode,
+        message: summary.message ?? null,
+        ip: attempt.ip,
+        userAgent: attempt.userAgent,
+        createdAt: attempt.createdAt,
+      };
+    }),
+    refunds: row.refunds.map((refund): RefundProps => ({
+      id: refund.id,
+      amountCents: Number(refund.amountCents),
+      reason: refund.reason,
+      status: refund.status === 'processing' ? 'pending' : refund.status,
+      providerRefundId: refund.providerRefundId,
+      requestedBy: { type: refund.requestedByType, id: refund.requestedById },
+      processedAt: refund.processedAt,
+      failureMessage: refund.failureMessage,
+      createdAt: refund.createdAt,
+    })),
+    createdAt: row.createdAt,
+    version: row.version,
+  };
+}
+
+function paymentData(s: PaymentProps) {
+  return {
+    method: s.method,
+    status: s.status,
+    amountCents: BigInt(s.amountCents),
+    refundedCents: BigInt(s.refundedCents),
+    providerChargeId: s.providerChargeId,
+    cardBrand: s.cardBrand,
+    cardLast4: s.cardLast4,
+    cardBin: s.cardBin,
+    installments: s.installments,
+    providerFeeCents: big(s.providerFeeCents),
+    failureCode: s.failureCode?.slice(0, 60) ?? null,
+    failureMessage: s.failureMessage,
+    paidAt: s.paidAt,
+    failedAt: s.failedAt,
+  };
+}
+
+/**
+ * Pagos en `payments` + `payment_attempts` + `refunds`. El pedido, si cambió, se guarda con el
+ * repositorio de pedidos **en la misma transacción** (pagado ⇔ pedido confirmado).
+ */
+@Injectable()
+export class PrismaPaymentRepository implements PaymentRepository {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly orders: PrismaOrderRepository,
+  ) {}
+
+  async findById(paymentId: string): Promise<Payment | null> {
+    if (!UUID_PATTERN.test(paymentId)) return null;
+    const row = await this.prisma.payment.findUnique({ where: { id: paymentId }, include: PAYMENT_INCLUDE });
+    return row === null ? null : Payment.restore(toProps(row));
+  }
+
+  async findByOrder(orderId: string): Promise<Payment[]> {
+    if (!UUID_PATTERN.test(orderId)) return [];
+    const rows = await this.prisma.payment.findMany({
+      where: { orderId },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      include: PAYMENT_INCLUDE,
+    });
+    return rows.map((row) => Payment.restore(toProps(row)));
+  }
+
+  async findByChargeId(chargeId: string): Promise<Payment | null> {
+    const row = await this.prisma.payment.findUnique({
+      where: { provider_providerChargeId: { provider: 'culqi', providerChargeId: chargeId } },
+      include: PAYMENT_INCLUDE,
+    });
+    return row === null ? null : Payment.restore(toProps(row));
+  }
+
+  async save(
+    payment: Payment,
+    expectedVersion: number | null,
+    order?: { readonly order: Order; readonly expectedVersion: number },
+  ): Promise<void> {
+    const s = payment.snapshot();
+    try {
+      await this.prisma.$transaction(async (tx) => {
+        if (expectedVersion === null) {
+          await tx.payment.create({
+            data: {
+              id: s.id,
+              orderId: s.orderId,
+              provider: s.provider,
+              currency: s.currency,
+              metadata: s.stray ? { stray: true } : Prisma.DbNull,
+              createdAt: s.createdAt,
+              ...paymentData(s),
+            },
+          });
+        } else {
+          const updated = await tx.payment.updateMany({
+            where: { id: s.id, version: expectedVersion },
+            data: { ...paymentData(s), version: { increment: 1 } },
+          });
+          if (updated.count !== 1) throw new ConcurrencyConflictError('Payment', s.id);
+        }
+        for (const attempt of s.attempts) await upsertAttempt(tx, s.id, attempt);
+        for (const refund of s.refunds) await upsertRefund(tx, s, refund);
+        if (order !== undefined) await this.orders.saveIn(tx, order.order, order.expectedVersion);
+      });
+    } catch (error) {
+      // Otro pago principal del mismo pedido creado a la vez, o el mismo cargo ya registrado.
+      if (isUniqueViolation(error)) throw new ConcurrencyConflictError('Payment', s.id);
+      throw error;
+    }
+    payment.persistedAs(expectedVersion === null ? 0 : expectedVersion + 1);
+    if (order !== undefined) order.order.persistedAs(order.expectedVersion + 1);
+  }
+}
+
+async function upsertAttempt(tx: Prisma.TransactionClient, paymentId: string, a: PaymentAttemptProps) {
+  const summary: AttemptSummary = { method: a.method, chargeId: a.chargeId, message: a.message };
+  await tx.paymentAttempt.upsert({
+    where: { id: a.id },
+    create: {
+      id: a.id,
+      paymentId,
+      idempotencyKey: a.idempotencyKey,
+      status: a.status,
+      requestSummary: { method: a.method },
+      responseSummary: { ...summary },
+      errorCode: a.errorCode?.slice(0, 60) ?? null,
+      ip: a.ip,
+      userAgent: a.userAgent,
+      createdAt: a.createdAt,
+    },
+    update: {
+      status: a.status,
+      responseSummary: { ...summary },
+      errorCode: a.errorCode?.slice(0, 60) ?? null,
+    },
+  });
+}
+
+async function upsertRefund(tx: Prisma.TransactionClient, s: PaymentProps, r: RefundProps) {
+  await tx.refund.upsert({
+    where: { id: r.id },
+    create: {
+      id: r.id,
+      paymentId: s.id,
+      orderId: s.orderId,
+      amountCents: BigInt(r.amountCents),
+      reason: r.reason,
+      status: r.status,
+      providerRefundId: r.providerRefundId,
+      requestedByType: r.requestedBy.type,
+      requestedById: r.requestedBy.id,
+      processedAt: r.processedAt,
+      failureMessage: r.failureMessage,
+      createdAt: r.createdAt,
+    },
+    update: {
+      status: r.status,
+      providerRefundId: r.providerRefundId,
+      processedAt: r.processedAt,
+      failureMessage: r.failureMessage,
+    },
+  });
+}
+
+/** `payment_webhook_events`: un evento por id externo; uno que falló se reprocesa al reintentar. */
+@Injectable()
+export class PrismaWebhookInbox implements WebhookInbox {
+  constructor(private readonly prisma: PrismaService) {}
+
+  async receive(input: {
+    externalEventId: string;
+    eventType: string;
+    payload: unknown;
+    authenticated: boolean;
+    now: Date;
+  }): Promise<WebhookRecord> {
+    const externalEventId = input.externalEventId.slice(0, 120);
+    try {
+      const row = await this.prisma.paymentWebhookEvent.create({
+        data: {
+          provider: 'culqi',
+          externalEventId,
+          eventType: input.eventType.slice(0, 80),
+          payload: (input.payload ?? {}) as Prisma.InputJsonValue,
+          signatureValid: input.authenticated,
+          attempts: 1,
+          receivedAt: input.now,
+        },
+        select: { id: true },
+      });
+      return { kind: 'new', id: row.id };
+    } catch (error) {
+      if (!isUniqueViolation(error)) throw error;
+    }
+    const existing = await this.prisma.paymentWebhookEvent.findUniqueOrThrow({
+      where: { provider_externalEventId: { provider: 'culqi', externalEventId } },
+      select: { id: true, processedAt: true },
+    });
+    if (existing.processedAt !== null) return { kind: 'duplicate' };
+    await this.prisma.paymentWebhookEvent.update({
+      where: { id: existing.id },
+      data: { attempts: { increment: 1 }, processingError: null },
+    });
+    return { kind: 'new', id: existing.id };
+  }
+
+  async markProcessed(id: string, now: Date, note: string | null): Promise<void> {
+    await this.prisma.paymentWebhookEvent.update({
+      where: { id },
+      data: { processedAt: now, processingError: note === null ? null : `ignored: ${note}` },
+    });
+  }
+
+  async markFailed(id: string, error: string): Promise<void> {
+    await this.prisma.paymentWebhookEvent.update({
+      where: { id },
+      data: { processingError: error.slice(0, 2000) },
+    });
+  }
+}

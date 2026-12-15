@@ -128,6 +128,43 @@ describe('validateEnv / AppConfig', () => {
     expect(config.swaggerEnabled).toBe(false);
   });
 
+  it('configura Culqi: llaves juntas, live solo en producción y autenticación del webhook', () => {
+    const culqi = (env: Record<string, unknown>) =>
+      new AppConfig(validateEnv({ DATABASE_URL, ...env })).culqi;
+    expect(culqi({})).toEqual({ keys: null, webhookAuth: null });
+    expect(
+      culqi({
+        CULQI_SECRET_KEY: 'sk_test_abc',
+        CULQI_PUBLIC_KEY: 'pk_test_abc',
+        CULQI_WEBHOOK_USERNAME: 'culqi',
+        CULQI_WEBHOOK_PASSWORD: 'p'.repeat(16),
+      }),
+    ).toEqual({
+      keys: {
+        secretKey: 'sk_test_abc',
+        publicKey: 'pk_test_abc',
+        apiUrl: 'https://api.culqi.com',
+        timeoutMs: 20_000,
+      },
+      webhookAuth: { username: 'culqi', password: 'p'.repeat(16) },
+    });
+    const live = { CULQI_SECRET_KEY: 'sk_live_abc', CULQI_PUBLIC_KEY: 'pk_live_abc' };
+    expect(culqi({ ...live, NODE_ENV: 'production', CULQI_TIMEOUT_MS: '5000' }).keys).toMatchObject({
+      secretKey: 'sk_live_abc',
+      timeoutMs: 5_000,
+    });
+    expect(() => culqi(live)).toThrow(/solo se usan en producción/);
+    expect(() => culqi({ CULQI_SECRET_KEY: 'sk_live_abc', CULQI_PUBLIC_KEY: 'pk_test_abc' })).toThrow(
+      /ambas de prueba/,
+    );
+    expect(() => culqi({ CULQI_SECRET_KEY: 'sk_test_abc' })).toThrow(/van juntas/);
+    expect(() => culqi({ CULQI_WEBHOOK_USERNAME: 'culqi' })).toThrow(/van juntos/);
+    expect(() => validateEnv({ DATABASE_URL, CULQI_SECRET_KEY: 'secret' })).toThrow(/CULQI_SECRET_KEY/);
+    expect(() => validateEnv({ DATABASE_URL, CULQI_WEBHOOK_PASSWORD: 'corta' })).toThrow(
+      /CULQI_WEBHOOK_PASSWORD/,
+    );
+  });
+
   it('no arranca con configuración inválida y explica qué falta', () => {
     expect(() => validateEnv({})).toThrow(/DATABASE_URL/);
     expect(() => validateEnv({ DATABASE_URL: 'mysql://x' })).toThrow(/DATABASE_URL/);

@@ -8,6 +8,14 @@ import { integrationWebhookHeaders } from '@commerce/contracts';
 import { DeleteFile, GetFileContent, UploadFile } from '@commerce/files';
 import { UUID_PATTERN, unwrap } from '@commerce/kernel';
 import { configureApp } from '../src/app.setup';
+import {
+  type ChargeLookup,
+  type ChargeRequest,
+  type ChargeResult,
+  PAYMENT_GATEWAY,
+  type PaymentGateway,
+  type RefundResult,
+} from '../src/modules/payments/application/ports';
 import { EMAIL_SENDER, type EmailMessage } from '../src/shared/application/email';
 import { PrismaService } from '../src/shared/infrastructure/prisma/prisma.service';
 import { startTestDatabase, type TestDatabase } from './support/database';
@@ -26,6 +34,30 @@ const EVENTS_SECRET = 'e2e-integration-secret-0123456789abcdef';
 const CUSTOMER_TOKEN_SECRET = 'e2e-customer-token-secret-0123456789abcdef';
 const CRON_SECRET = 'e2e-cron-secret-0123456789';
 
+/** Culqi simulado: las pruebas dicen qué responde cada cargo (la API real nunca se llama). */
+class ScriptedCulqi implements PaymentGateway {
+  readonly enabled = true;
+  readonly publicKey = 'pk_test_e2e';
+  readonly charges: ChargeRequest[] = [];
+  readonly refunds: { chargeId: string; amountCents: number; reason: string }[] = [];
+  readonly lookups = new Map<string, ChargeLookup>();
+  next: ChargeResult[] = [];
+
+  charge(request: ChargeRequest): Promise<ChargeResult> {
+    this.charges.push(request);
+    return Promise.resolve(this.next.shift() ?? { kind: 'unavailable', message: 'sin guion' });
+  }
+
+  getCharge(chargeId: string): Promise<ChargeLookup> {
+    return Promise.resolve(this.lookups.get(chargeId) ?? { kind: 'not_found' });
+  }
+
+  refund(input: { chargeId: string; amountCents: number; reason: string }): Promise<RefundResult> {
+    this.refunds.push(input);
+    return Promise.resolve({ kind: 'succeeded', refundId: `ref_test_${this.refunds.length}` });
+  }
+}
+
 describe('E-commerce API (e2e con PostgreSQL real)', () => {
   let app: INestApplication;
   let db: TestDatabase;
@@ -34,6 +66,7 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
   let jwksServer: Awaited<ReturnType<typeof startJwksServer>>;
   /** Correos que la API habría enviado (el proveedor real se reemplaza en las pruebas). */
   const sentEmails: EmailMessage[] = [];
+  const culqi = new ScriptedCulqi();
 
   beforeAll(async () => {
     db = await startTestDatabase();
@@ -61,6 +94,8 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(EMAIL_SENDER)
       .useValue({ send: async (message: EmailMessage) => void sentEmails.push(message) })
+      .overrideProvider(PAYMENT_GATEWAY)
+      .useValue(culqi)
       .compile();
     app = moduleRef.createNestApplication({ bufferLogs: true, rawBody: true });
     configureApp(app, 'Commerce E-commerce API');
@@ -2688,6 +2723,379 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
         const after = await http().get(`/api/v1/backoffice/orders/${order.id}`).set(as(manager)).expect(200);
         expect(after.body).toMatchObject({ status: 'cancelled', cancelledBy: 'system', version: 1 });
         expect(after.body.events.at(-1)).toMatchObject({ type: 'order.expired', actorType: 'system' });
+      });
+
+      describe('pagos con Culqi', () => {
+        const charge = (chargeId: string, amountCents: number) => ({
+          chargeId,
+          amountCents,
+          currency: 'PEN',
+          cardBrand: 'Visa',
+          cardLast4: '1111',
+          cardBin: '411111',
+          installments: null,
+          feeCents: 420,
+          amountRefundedCents: 0,
+        });
+
+        async function guestOrder(key: string) {
+          const { token, view } = await guestCartWithShipping();
+          const placed = await http()
+            .post(CHECKOUT)
+            .set('X-Cart-Token', token)
+            .set('Idempotency-Key', key)
+            .send({
+              contact: { email: 'pagos@example.com' },
+              shippingAddress: address,
+              invoice: boleta,
+              acceptTerms: true,
+              expectedTotalCents: view.totals.totalCents,
+            })
+            .expect(201);
+          const order = placed.body as { id: string; number: number; totals: { totalCents: number } };
+          const pay = (idempotencyKey: string | null, body: object = { sourceId: 'tkn_test_e2eCard01' }) => {
+            const req = http().post(`/api/v1/store/orders/${order.id}/payments`).set('X-Cart-Token', token);
+            return (idempotencyKey === null ? req : req.set('Idempotency-Key', idempotencyKey)).send(body);
+          };
+          return { token, order, pay };
+        }
+
+        it('la tienda obtiene la llave pública para Culqi Checkout', async () => {
+          const res = await http().get('/api/v1/store/payments/config').expect(200);
+          expect(res.headers['cache-control']).toContain('s-maxage=300');
+          expect(res.body).toEqual({
+            provider: 'culqi',
+            enabled: true,
+            publicKey: 'pk_test_e2e',
+            currency: 'PEN',
+          });
+        });
+
+        it('el invitado paga tras 3DS y un rechazo: pedido confirmado, canje confirmado y devoluciones', async () => {
+          const { token, order, pay } = await guestOrder('e2e-pay-order-0001');
+          const total = order.totals.totalCents;
+          const freeShipping = await prisma().promotion.findFirstOrThrow({
+            where: { code: 'ENVIO-GRATIS-LIMA' },
+          });
+          const usedBefore = freeShipping.usedCount;
+
+          expect((await pay(null).expect(422)).body.code).toBe('idempotency.key_required');
+          await pay('e2e-pay-0000', { sourceId: '4111111111111111' }).expect(422);
+          await http()
+            .post(`/api/v1/store/orders/${order.id}/payments`)
+            .set('X-Cart-Token', 'otro')
+            .set('Idempotency-Key', 'e2e-pay-0000')
+            .send({ sourceId: 'tkn_test_e2eCard01' })
+            .expect(404);
+
+          // 1) El banco pide 3DS.
+          culqi.next.push({ kind: 'requires_authentication', userMessage: 'Autentícate con tu banco' });
+          const challenge = await pay('e2e-pay-0001').expect(200);
+          expect(challenge.body).toMatchObject({
+            status: 'requires_authentication',
+            userMessage: 'Autentícate con tu banco',
+            payment: { status: 'requires_action', amountCents: total },
+            order: { status: 'pending_payment' },
+          });
+          const request = culqi.charges.at(-1)!;
+          expect(request).toMatchObject({
+            amountCents: total,
+            currency: 'PEN',
+            email: 'pagos@example.com',
+            sourceId: 'tkn_test_e2eCard01',
+            description: `Pedido #${order.number}`,
+            metadata: { order_id: order.id, order_number: String(order.number) },
+            antifraud: { firstName: 'Luis', lastName: 'Pérez', addressCity: 'MIRAFLORES', countryCode: 'PE' },
+          });
+
+          // 2) Con 3DS, el banco rechaza: 422 con el mensaje para el cliente.
+          culqi.next.push({
+            kind: 'declined',
+            chargeId: 'chr_test_e2eDeclined',
+            code: 'insufficient_funds',
+            merchantMessage: 'Fondos insuficientes',
+            userMessage: 'Tu tarjeta no tiene fondos suficientes',
+          });
+          const tds = {
+            eci: '05',
+            xid: 'xid',
+            cavv: 'cavv',
+            protocolVersion: '2.1.0',
+            directoryServerTransactionId: 'ds',
+          };
+          const declined = await pay('e2e-pay-0002', {
+            sourceId: 'tkn_test_e2eCard01',
+            authentication3DS: tds,
+          }).expect(422);
+          expect(declined.body).toMatchObject({
+            code: 'payments.declined',
+            detail: 'Tu tarjeta no tiene fondos suficientes',
+          });
+          expect(culqi.charges.at(-1)!.authentication3DS).toEqual(tds);
+
+          // 3) Otra tarjeta: aprobado. Repetir la petición no vuelve a cobrar.
+          culqi.next.push({ kind: 'succeeded', charge: charge('chr_test_e2ePaid01', total) });
+          const charges = culqi.charges.length;
+          const paid = await pay('e2e-pay-0003', { sourceId: 'tkn_test_e2eCard02', installments: 3 }).expect(
+            200,
+          );
+          expect(paid.body).toMatchObject({
+            status: 'paid',
+            payment: { status: 'paid', cardBrand: 'Visa', cardLast4: '1111', refundedCents: 0 },
+            order: { status: 'confirmed', paymentStatus: 'paid' },
+          });
+          const replay = await pay('e2e-pay-0003', {
+            sourceId: 'tkn_test_e2eCard02',
+            installments: 3,
+          }).expect(200);
+          expect(replay.headers['idempotent-replayed']).toBe('true');
+          expect(culqi.charges).toHaveLength(charges + 1);
+          expect((await pay('e2e-pay-0004').expect(422)).body.code).toBe('payments.order_not_payable');
+
+          // El canje de la promoción pasa de reservado a usado.
+          const redemption = await prisma().redemption.findFirstOrThrow({ where: { orderId: order.id } });
+          expect(redemption.status).toBe('confirmed');
+          expect(
+            await prisma().promotion.findUniqueOrThrow({ where: { id: freeShipping.id } }),
+          ).toMatchObject({
+            usedCount: usedBefore + 1,
+            reservedCount: 0,
+          });
+          // Nunca se guarda el token ni datos de tarjeta más allá de marca, BIN y últimos 4.
+          const stored = await prisma().payment.findFirstOrThrow({
+            where: { orderId: order.id },
+            include: { attempts: true },
+          });
+          const text = JSON.stringify(stored, (_key, value: unknown) =>
+            typeof value === 'bigint' ? value.toString() : value,
+          );
+          expect(text).not.toContain('tkn_test_');
+          expect(text).not.toContain('4111111111111111');
+
+          // Backoffice: lectura con intentos, devolución parcial y total con cancelación.
+          const reader = await issuer.sign({ permissions: ['ecommerce:orders.read'] });
+          const refunder = await issuer.sign({
+            permissions: ['ecommerce:orders.read', 'ecommerce:payments.refund'],
+          });
+          const listed = await http()
+            .get(`/api/v1/backoffice/orders/${order.id}/payments`)
+            .set(as(reader))
+            .expect(200);
+          expect(listed.body.order).toMatchObject({ status: 'confirmed', paymentStatus: 'paid', version: 1 });
+          expect(listed.body.payments).toEqual([
+            expect.objectContaining({
+              status: 'paid',
+              stray: false,
+              providerChargeId: 'chr_test_e2ePaid01',
+              cardBin: '411111',
+              providerFeeCents: 420,
+              refundableCents: total,
+            }),
+          ]);
+          expect(listed.body.payments[0].attempts.map((a: { status: string }) => a.status)).toEqual([
+            'requires_action',
+            'failed',
+            'paid',
+          ]);
+          const refundUrl = `/api/v1/backoffice/orders/${order.id}/refunds`;
+          await http()
+            .post(refundUrl)
+            .set(as(reader))
+            .send({ amountCents: 500, reason: 'x', version: 1 })
+            .expect(403);
+          const stale = await http()
+            .post(refundUrl)
+            .set(as(refunder))
+            .send({ amountCents: 500, reason: 'Taza con detalle', version: 0 })
+            .expect(409);
+          expect(stale.body.code).toBe('orders.version_mismatch');
+          const partial = await http()
+            .post(refundUrl)
+            .set(as(refunder))
+            .send({ amountCents: 500, reason: 'Taza con detalle', version: 1 })
+            .expect(200);
+          expect(partial.body.order).toMatchObject({
+            status: 'confirmed',
+            paymentStatus: 'partially_refunded',
+          });
+          expect(partial.body.payments[0]).toMatchObject({
+            status: 'partially_refunded',
+            refundedCents: 500,
+            refundableCents: total - 500,
+            refunds: [
+              expect.objectContaining({
+                status: 'succeeded',
+                providerRefundId: 'ref_test_1',
+                requestedByType: 'staff',
+              }),
+            ],
+          });
+          expect(culqi.refunds.at(-1)).toEqual({
+            chargeId: 'chr_test_e2ePaid01',
+            amountCents: 500,
+            reason: 'solicitud_comprador',
+          });
+          const tooMuch = await http()
+            .post(refundUrl)
+            .set(as(refunder))
+            .send({ amountCents: total, reason: 'Todo', version: partial.body.order.version })
+            .expect(422);
+          expect(tooMuch.body.code).toBe('payments.invalid_refund_amount');
+          const half = await http()
+            .post(refundUrl)
+            .set(as(refunder))
+            .send({ amountCents: 100, reason: 'x', cancelOrder: true, version: partial.body.order.version })
+            .expect(422);
+          expect(half.body.code).toBe('payments.cancel_requires_full_refund');
+          const full = await http()
+            .post(refundUrl)
+            .set(as(refunder))
+            .send({
+              amountCents: total - 500,
+              reason: 'Sin stock',
+              cancelOrder: true,
+              version: partial.body.order.version,
+            })
+            .expect(200);
+          expect(full.body.order).toMatchObject({
+            status: 'cancelled',
+            paymentStatus: 'refunded',
+            cancelledBy: 'staff',
+          });
+          expect(full.body.payments[0]).toMatchObject({
+            status: 'refunded',
+            refundedCents: total,
+            refundableCents: 0,
+          });
+          expect((await prisma().redemption.findFirstOrThrow({ where: { orderId: order.id } })).status).toBe(
+            'released',
+          );
+          expect(
+            (await prisma().promotion.findUniqueOrThrow({ where: { id: freeShipping.id } })).usedCount,
+          ).toBe(usedBefore);
+
+          // El cliente ve el pago y las devoluciones en el historial de su pedido.
+          const detail = await http()
+            .get(`/api/v1/store/orders/${order.id}`)
+            .set('X-Cart-Token', token)
+            .expect(200);
+          expect(detail.body.timeline.map((e: { type: string }) => e.type)).toEqual(
+            expect.arrayContaining(['order.placed', 'payment.refunded', 'order.cancelled']),
+          );
+        });
+
+        it('sin respuesta de Culqi el pedido no vence; el webhook verificado lo confirma y la sincronización no duplica', async () => {
+          const { order, pay } = await guestOrder('e2e-pay-order-0002');
+          const total = order.totals.totalCents;
+          culqi.next.push({ kind: 'unavailable', message: 'timeout' });
+          const processing = await pay('e2e-pay-0101').expect(200);
+          expect(processing.body).toMatchObject({
+            status: 'processing',
+            order: { status: 'pending_payment' },
+          });
+          expect((await pay('e2e-pay-0102').expect(409)).body.code).toBe('payments.attempt_in_progress');
+
+          // El Cron no vence un pedido con un cobro en curso.
+          await prisma().order.update({
+            where: { id: order.id },
+            data: { expiresAt: new Date(Date.now() - 1000) },
+          });
+          const cron = await http()
+            .get('/api/v1/internal/orders/expire')
+            .set('Authorization', `Bearer ${CRON_SECRET}`)
+            .expect(200);
+          expect(cron.body.expired).toBe(0);
+
+          // Culqi avisa: el cuerpo no basta, se consulta el cargo con la llave secreta.
+          const paymentId = processing.body.payment.id as string;
+          culqi.lookups.set('chr_test_e2eLate01', {
+            kind: 'succeeded',
+            charge: charge('chr_test_e2eLate01', total),
+            metadata: { order_id: order.id, payment_id: paymentId },
+          });
+          const event = {
+            object: 'event',
+            id: 'evt_test_e2e0001',
+            type: 'charge.creation.succeeded',
+            data: JSON.stringify({ object: 'charge', id: 'chr_test_e2eLate01' }),
+          };
+          const webhook = '/api/v1/payments/culqi/webhook';
+          expect((await http().post(webhook).send(event).expect(200)).body).toEqual({ result: 'processed' });
+          expect((await http().post(webhook).send(event).expect(200)).body).toEqual({ result: 'duplicate' });
+          expect(
+            (
+              await http()
+                .post(webhook)
+                .send({ ...event, id: 'evt_test_e2e0002', data: { object: 'refund' } })
+                .expect(200)
+            ).body,
+          ).toEqual({ result: 'ignored' });
+          const received = await prisma().paymentWebhookEvent.findMany({
+            where: { externalEventId: { in: ['evt_test_e2e0001', 'evt_test_e2e0002'] } },
+            orderBy: { externalEventId: 'asc' },
+          });
+          expect(received.map((e) => [e.externalEventId, e.processedAt !== null, e.processingError])).toEqual(
+            [
+              ['evt_test_e2e0001', true, null],
+              ['evt_test_e2e0002', true, 'ignored: not_a_charge'],
+            ],
+          );
+
+          const manager = await issuer.sign({
+            permissions: ['ecommerce:orders.read', 'ecommerce:orders.manage'],
+          });
+          const listed = await http()
+            .get(`/api/v1/backoffice/orders/${order.id}/payments`)
+            .set(as(manager))
+            .expect(200);
+          expect(listed.body.order).toMatchObject({ status: 'confirmed', paymentStatus: 'paid' });
+          expect(listed.body.payments[0]).toMatchObject({
+            status: 'paid',
+            providerChargeId: 'chr_test_e2eLate01',
+          });
+
+          // Sincronizar con Culqi no cambia nada; un pago inexistente es 404.
+          const synced = await http()
+            .post(`/api/v1/backoffice/payments/${paymentId}/sync`)
+            .set(as(manager))
+            .expect(200);
+          expect(synced.body.payments).toHaveLength(1);
+          await http()
+            .post('/api/v1/backoffice/payments/0193a1b2-c3d4-7e5f-8a6b-0000000fffff/sync')
+            .set(as(manager))
+            .expect(404);
+
+          // Un cargo duplicado del mismo pedido se registra aparte y se devuelve solo.
+          culqi.lookups.set('chr_test_e2eDup01', {
+            kind: 'succeeded',
+            charge: charge('chr_test_e2eDup01', total),
+            metadata: { order_id: order.id, payment_id: paymentId },
+          });
+          await http()
+            .post(webhook)
+            .send({ ...event, id: 'evt_test_e2e0003', data: { object: 'charge', id: 'chr_test_e2eDup01' } })
+            .expect(200);
+          const both = await http()
+            .get(`/api/v1/backoffice/orders/${order.id}/payments`)
+            .set(as(manager))
+            .expect(200);
+          expect(both.body.payments).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({ stray: false, status: 'paid' }),
+              expect.objectContaining({
+                stray: true,
+                status: 'refunded',
+                providerChargeId: 'chr_test_e2eDup01',
+              }),
+            ]),
+          );
+          expect(culqi.refunds.at(-1)).toEqual({
+            chargeId: 'chr_test_e2eDup01',
+            amountCents: total,
+            reason: 'duplicado',
+          });
+          expect(both.body.order.paymentStatus).toBe('paid');
+        });
       });
     });
   });

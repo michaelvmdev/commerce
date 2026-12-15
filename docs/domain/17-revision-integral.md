@@ -15,8 +15,8 @@ Revisión de toda la documentación (`CLAUDE.md` de las 5 carpetas y docs 01–1
 | `cart` (+ wishlist, abandono) | 02 | ✅ — carrito implementado (invitado/cliente, fusión, guardar para después, recálculo con IGV); cupones y envío cotizado en el carrito; faltan wishlist y abandono |
 | `promotions` | 03 | ✅ — núcleo implementado (motor de producto/pedido/envío, cupones, envío gratis, backoffice); canje reservado al crear el pedido; faltan confirmarlo al pagar, regalos, lotes de códigos y aprobación |
 | `shipping` (cotización) | 05 | ✅ — implementado (zonas por Ubigeo, métodos, tarifas plana/peso/monto, fecha estimada en días hábiles, backoffice); faltan puntos de recojo, peso volumétrico y courier (§3.12) |
-| `orders` | 04, 05 | ✅ — checkout implementado (Idempotency-Key, pedido `pending_payment` con snapshots e IGV por línea, boleta/factura, reserva de canjes, cancelación y vencimiento); faltan cobro (`payments`), reserva de stock y eventos al ERP (fase 3) y correo de confirmación |
-| `payments` (Culqi) | 04 | ✅ |
+| `orders` | 04, 05 | ✅ — checkout implementado (Idempotency-Key, pedido `pending_payment` con snapshots e IGV por línea, boleta/factura, reserva de canjes, cancelación y vencimiento); cobro y devoluciones con `payments`; faltan reserva de stock y eventos al ERP (fase 3) y correo de confirmación |
+| `payments` (Culqi) | 04 | ✅ — implementado: cargo por token (tarjeta/Yape) con 3DS e Idempotency-Key, webhook verificado consultando el cargo (ADR 0004), cobros duplicados o tardíos devueltos solos, devoluciones parciales/totales; faltan conciliación diaria, contracargos, órdenes de pago asíncronas y eventos al ERP |
 | `returns` (solicitud) | 06 | ✅ |
 | `complaints` (registro) | 06 | ✅ |
 | `reviews` | 07 | ✅ |

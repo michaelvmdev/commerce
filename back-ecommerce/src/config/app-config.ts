@@ -47,6 +47,23 @@ export const envSchema = z.object({
    * (`/internal/*`). Sin él, esos endpoints responden 401.
    */
   CRON_SECRET: z.string().min(16).optional(),
+  /**
+   * Culqi (doc 04 §5): llave secreta (`sk_test_…` en local/preview, `sk_live_…` solo en
+   * Production) y pública (`pk_…`, para Culqi Checkout en el navegador). Sin ellas no se cobra (503).
+   */
+  CULQI_SECRET_KEY: z
+    .string()
+    .regex(/^sk_(test|live)_[A-Za-z0-9]+$/, 'debe empezar con sk_test_ o sk_live_')
+    .optional(),
+  CULQI_PUBLIC_KEY: z
+    .string()
+    .regex(/^pk_(test|live)_[A-Za-z0-9]+$/, 'debe empezar con pk_test_ o pk_live_')
+    .optional(),
+  CULQI_API_URL: z.url({ protocol: /^https?$/ }).default('https://api.culqi.com'),
+  CULQI_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(60_000).default(20_000),
+  /** Autenticación básica que se configura en el webhook del CulqiPanel (recomendada). */
+  CULQI_WEBHOOK_USERNAME: z.string().min(1).optional(),
+  CULQI_WEBHOOK_PASSWORD: z.string().min(16).optional(),
 });
 
 export type Env = z.infer<typeof envSchema>;
@@ -58,6 +75,41 @@ export function validateEnv(raw: Record<string, unknown>): Env {
     throw new Error(`Configuración de entorno inválida:\n${problems}`);
   }
   return parsed.data;
+}
+
+function culqiConfig(env: Env): AppConfig['culqi'] {
+  const fail = (message: string): never => {
+    throw new Error(`Configuración de entorno inválida:\n  - ${message}`);
+  };
+  if ((env.CULQI_WEBHOOK_USERNAME === undefined) !== (env.CULQI_WEBHOOK_PASSWORD === undefined)) {
+    fail('CULQI_WEBHOOK_USERNAME y CULQI_WEBHOOK_PASSWORD van juntos');
+  }
+  const webhookAuth =
+    env.CULQI_WEBHOOK_USERNAME === undefined || env.CULQI_WEBHOOK_PASSWORD === undefined
+      ? null
+      : { username: env.CULQI_WEBHOOK_USERNAME, password: env.CULQI_WEBHOOK_PASSWORD };
+  if (env.CULQI_SECRET_KEY === undefined && env.CULQI_PUBLIC_KEY === undefined) {
+    return { keys: null, webhookAuth };
+  }
+  if (env.CULQI_SECRET_KEY === undefined || env.CULQI_PUBLIC_KEY === undefined) {
+    return fail('CULQI_SECRET_KEY y CULQI_PUBLIC_KEY van juntas');
+  }
+  const live = env.CULQI_SECRET_KEY.startsWith('sk_live_');
+  if (live !== env.CULQI_PUBLIC_KEY.startsWith('pk_live_')) {
+    fail('las llaves de Culqi deben ser ambas de prueba o ambas live');
+  }
+  if (live && env.NODE_ENV !== 'production') {
+    fail('las llaves live de Culqi solo se usan en producción (NODE_ENV=production)');
+  }
+  return {
+    keys: {
+      secretKey: env.CULQI_SECRET_KEY,
+      publicKey: env.CULQI_PUBLIC_KEY,
+      apiUrl: env.CULQI_API_URL,
+      timeoutMs: env.CULQI_TIMEOUT_MS,
+    },
+    webhookAuth,
+  };
 }
 
 function emailConfig(env: Env): AppConfig['email'] {
@@ -100,6 +152,17 @@ export class AppConfig {
     | { readonly transport: 'log'; readonly from: string };
   /** null = barridos de Vercel Cron deshabilitados (401). */
   readonly cronSecret: string | null;
+  readonly culqi: {
+    /** null = sin llaves: no se cobra (503). */
+    readonly keys: {
+      readonly secretKey: string;
+      readonly publicKey: string;
+      readonly apiUrl: string;
+      readonly timeoutMs: number;
+    } | null;
+    /** null = el webhook no exige autenticación básica (igual se consulta el cargo a Culqi). */
+    readonly webhookAuth: { readonly username: string; readonly password: string } | null;
+  };
 
   constructor(env: Env) {
     this.nodeEnv = env.NODE_ENV;
@@ -125,6 +188,7 @@ export class AppConfig {
     };
     this.email = emailConfig(env);
     this.cronSecret = env.CRON_SECRET ?? null;
+    this.culqi = culqiConfig(env);
   }
 
   get isProduction(): boolean {
