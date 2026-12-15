@@ -9,6 +9,7 @@ import { CustomersModule } from './modules/customers/customers.module';
 import { FilesModule } from './modules/files/files.module';
 import { HealthModule } from './modules/health/health.module';
 import { IntegrationModule } from './modules/integration/integration.module';
+import { PromotionsModule } from './modules/promotions/promotions.module';
 import { loggerParams } from './shared/infrastructure/http/logger.config';
 import { SharedModule } from './shared/shared.module';
 
@@ -22,6 +23,7 @@ import { SharedModule } from './shared/shared.module';
     CatalogModule,
     ContentModule,
     CustomersModule,
+    PromotionsModule,
     CartModule,
     IntegrationModule,
   ],

@@ -45,8 +45,11 @@ import {
   type MergeResult,
   PurgeGuestCartsCommand,
 } from '../../application/commands';
+import { ApplyCartCouponCommand, RemoveCartCouponCommand } from '../../application/coupons';
 import {
   AddCartItemRequestDto,
+  ApplyCouponRequestDto,
+  CartCouponParamsDto,
   CartLineParamsDto,
   CartMergeResponseDto,
   CartMutationResponseDto,
@@ -169,6 +172,35 @@ export class StoreCartController {
     @Headers(CART_TOKEN_HEADER) token?: string,
   ): Promise<CartMutationResponseDto> {
     return this.mutate(new ClearCartCommand(identityOf(customer, token)));
+  }
+
+  @Post('coupons')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({
+    summary: 'Ingresa un código de cupón',
+    description:
+      'Se valida (no se consume): 422 con el motivo si no se puede usar; si es válido pero hoy no da descuento (p. ej. falta el mínimo) se guarda y `coupons[]` dice por qué.',
+  })
+  @ApiOkResponse({ type: CartMutationResponseDto })
+  applyCoupon(
+    @MaybeCustomer() customer: VerifiedCustomer | null,
+    @Body() { code }: ApplyCouponRequestDto,
+    @Headers(CART_TOKEN_HEADER) token?: string,
+  ): Promise<CartMutationResponseDto> {
+    return this.mutate(new ApplyCartCouponCommand(identityOf(customer, token), code));
+  }
+
+  @Delete('coupons/:code')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ summary: 'Quita un código de cupón' })
+  @ApiOkResponse({ type: CartMutationResponseDto })
+  removeCoupon(
+    @MaybeCustomer() customer: VerifiedCustomer | null,
+    @Param() { code }: CartCouponParamsDto,
+    @Headers(CART_TOKEN_HEADER) token?: string,
+  ): Promise<CartMutationResponseDto> {
+    return this.mutate(new RemoveCartCouponCommand(identityOf(customer, token), code));
   }
 
   @Post('merge')

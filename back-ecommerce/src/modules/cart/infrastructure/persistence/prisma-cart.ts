@@ -15,6 +15,7 @@ import { type CartRepository } from '../../domain/repositories';
 
 const WITH_LINES = {
   lines: { orderBy: [{ addedAt: 'asc' }, { id: 'asc' }] },
+  coupons: { orderBy: [{ addedAt: 'asc' }, { id: 'asc' }] },
 } as const satisfies Prisma.CartInclude;
 
 type CartRow = Prisma.CartGetPayload<{ include: typeof WITH_LINES }>;
@@ -84,6 +85,13 @@ async function write(tx: Prisma.TransactionClient, cart: Cart): Promise<void> {
     });
     if (count === 0) throw new ConcurrencyConflictError('Cart', s.id);
     await tx.cartLine.deleteMany({ where: { cartId: s.id } });
+    await tx.cartCoupon.deleteMany({ where: { cartId: s.id } });
+  }
+  if (s.coupons.length > 0) {
+    // El estado (aplica o no) se calcula en cada recálculo: aquí solo el código ingresado.
+    await tx.cartCoupon.createMany({
+      data: s.coupons.map((coupon) => ({ cartId: s.id, code: coupon.code, addedAt: coupon.addedAt })),
+    });
   }
   if (s.lines.length > 0) {
     await tx.cartLine.createMany({
@@ -124,6 +132,7 @@ function toCart(row: CartRow): Cart {
       source: line.source,
       addedAt: line.addedAt,
     })),
+    coupons: row.coupons.map((coupon) => ({ code: coupon.code, addedAt: coupon.addedAt })),
   };
   return Cart.restore(props);
 }

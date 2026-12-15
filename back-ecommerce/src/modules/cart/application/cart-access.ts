@@ -10,10 +10,14 @@ import {
   type TaxCategory,
 } from '../domain/cart-pricing';
 import { CART_REPOSITORY, type CartRepository } from '../domain/repositories';
+import { type CouponOutcome } from '../../promotions/application/promotion-evaluator';
+import { type EngineResult } from '../../promotions/domain/promotion-engine';
 import {
   CART_CATALOG,
+  CART_PROMOTIONS,
   CART_TOKENS,
   type CartCatalog,
+  type CartPromotions,
   type CartTokens,
   TAX_RATES,
   type TaxRates,
@@ -26,6 +30,28 @@ import {
 export type CartIdentity =
   | { readonly kind: 'customer'; readonly customerId: string }
   | { readonly kind: 'guest'; readonly token: string | null };
+
+/** Descuento de una promoción en una línea (prorrateado: doc 03 §7). */
+export interface LineDiscountView {
+  readonly promotionId: string;
+  readonly name: string;
+  readonly couponCode: string | null;
+  readonly amountCents: number;
+}
+
+export interface AppliedPromotionView {
+  readonly promotionId: string;
+  readonly name: string;
+  readonly couponCode: string | null;
+  readonly discountCents: number;
+}
+
+export interface PromotionHintView {
+  readonly promotionId: string;
+  readonly name: string;
+  readonly missingCents: number;
+  readonly message: string;
+}
 
 export interface CartLineView {
   readonly id: string;
@@ -42,6 +68,9 @@ export interface CartLineView {
   readonly unitPriceCents: number | null;
   readonly compareAtPriceCents: number | null;
   readonly lineTotalCents: number | null;
+  readonly discountCents: number;
+  readonly netTotalCents: number | null;
+  readonly discounts: readonly LineDiscountView[];
   readonly taxCategory: TaxCategory | null;
   readonly quantityRules: QuantityRules | null;
   readonly isGift: boolean;
@@ -56,6 +85,12 @@ export interface CartView {
   readonly lines: readonly CartLineView[];
   readonly savedForLater: readonly CartLineView[];
   readonly totals: CartTotals;
+  /** Qué se aplicó y cuánto (doc 03 §5.4: transparencia). */
+  readonly promotions: readonly AppliedPromotionView[];
+  /** Códigos ingresados con su estado y, si no aplican, el motivo. */
+  readonly coupons: readonly CouponOutcome[];
+  /** «Te faltan S/ 23.10 para …». */
+  readonly promotionHints: readonly PromotionHintView[];
   readonly igvRateBasisPoints: number;
   readonly checkoutReady: boolean;
 }
@@ -74,6 +109,7 @@ export class CartAccess {
     @Inject(CART_CATALOG) private readonly catalog: CartCatalog,
     @Inject(TAX_RATES) private readonly taxRates: TaxRates,
     @Inject(CART_TOKENS) private readonly tokens: CartTokens,
+    @Inject(CART_PROMOTIONS) private readonly promotions: CartPromotions,
     @Inject(ID_GENERATOR) private readonly ids: IdGenerator,
   ) {}
 
@@ -116,20 +152,61 @@ export class CartAccess {
       this.catalog.offers([...new Set(lines.map((line) => line.variantId))], now),
       this.taxRates.igvBasisPoints(now),
     ]);
-    const priced = priceCart(lines, offers, rate);
+    // Pasos 3–5 del recálculo: promociones sobre las líneas que se pueden comprar (sin regalos).
+    const base = priceCart(lines, offers, rate);
+    const evaluation = await this.promotions.evaluate({
+      lines: base.lines.flatMap((priced) =>
+        priced.unitPriceCents === null || priced.offer === null || priced.line.isGift
+          ? []
+          : [
+              {
+                lineId: priced.line.id,
+                variantId: priced.line.variantId,
+                productId: priced.offer.productId,
+                unitPriceCents: priced.unitPriceCents,
+                quantity: priced.line.quantity,
+                compareAtPriceCents: priced.offer.compareAtPriceCents,
+              },
+            ],
+      ),
+      couponCodes: cart?.couponCodes ?? [],
+      customerId: cart?.customerId ?? null,
+      now,
+    });
+    const { result } = evaluation;
+    const discounts = new Map(result.lines.map((line) => [line.lineId, line.discountCents]));
+    const priced = priceCart(lines, offers, rate, discounts);
+    const names = promotionNames(result);
     return {
       id: cart?.id ?? null,
       currency: 'PEN',
-      lines: priced.lines.map(toLineView),
-      savedForLater: priced.savedForLater.map(toLineView),
+      lines: priced.lines.map((line) => toLineView(line, result, names)),
+      savedForLater: priced.savedForLater.map((line) => toLineView(line, result, names)),
       totals: priced.totals,
+      promotions: result.applied.map((applied) => ({
+        promotionId: applied.promotionId,
+        name: applied.publicName,
+        couponCode: applied.couponCode,
+        discountCents: applied.discountCents,
+      })),
+      coupons: evaluation.coupons,
+      promotionHints: result.hints.map((hint) => ({
+        promotionId: hint.promotionId,
+        name: hint.publicName,
+        missingCents: hint.missingCents,
+        message: hint.message,
+      })),
       igvRateBasisPoints: priced.igvRateBasisPoints,
       checkoutReady: priced.checkoutReady,
     };
   }
 }
 
-function toLineView(priced: PricedLine): CartLineView {
+function promotionNames(result: EngineResult): Map<string, string> {
+  return new Map(result.applied.map((applied) => [applied.promotionId, applied.publicName]));
+}
+
+function toLineView(priced: PricedLine, result: EngineResult, names: Map<string, string>): CartLineView {
   const { line, offer } = priced;
   return {
     id: line.id,
@@ -145,6 +222,17 @@ function toLineView(priced: PricedLine): CartLineView {
     unitPriceCents: priced.unitPriceCents,
     compareAtPriceCents: priced.unitPriceCents === null ? null : (offer?.compareAtPriceCents ?? null),
     lineTotalCents: priced.lineTotalCents,
+    discountCents: priced.discountCents,
+    netTotalCents: priced.netTotalCents,
+    discounts:
+      result.lines
+        .find((line) => line.lineId === priced.line.id)
+        ?.adjustments.map((adjustment) => ({
+          promotionId: adjustment.promotionId,
+          name: names.get(adjustment.promotionId) ?? '',
+          couponCode: adjustment.couponCode,
+          amountCents: adjustment.amountCents,
+        })) ?? [],
     taxCategory: offer?.taxCategory ?? null,
     quantityRules: offer?.rules ?? null,
     isGift: line.isGift,

@@ -24,6 +24,16 @@ import {
   PurgeGuestCartsHandler,
 } from './commands';
 import { type CartCatalog, type CartTokens, type TaxRates } from './ports';
+import {
+  ApplyCartCouponCommand,
+  ApplyCartCouponHandler,
+  RemoveCartCouponCommand,
+  RemoveCartCouponHandler,
+} from './coupons';
+import { type PromotionQueries } from '../../promotions/application/ports';
+import { PromotionEvaluator } from '../../promotions/application/promotion-evaluator';
+import { type CouponCodeRecord, type Shopper } from '../../promotions/domain/eligibility';
+import { type PromotionProps } from '../../promotions/domain/promotion';
 
 class InMemoryCarts implements CartRepository {
   readonly rows = new Map<string, CartProps>();
@@ -101,6 +111,88 @@ class FakeCatalog implements CartCatalog {
 
 const taxRates: TaxRates = { igvBasisPoints: () => Promise.resolve(1800) };
 
+/** Promociones en memoria (el motor y el evaluador son los reales). */
+class FakePromotions implements Pick<
+  PromotionQueries,
+  'activeAutomatic' | 'couponCodes' | 'shopper' | 'productFacts'
+> {
+  readonly promotions: PromotionProps[] = [];
+  readonly codes: CouponCodeRecord[] = [];
+
+  add(overrides: Partial<PromotionProps>, couponCode?: string): PromotionProps {
+    const promotion: PromotionProps = {
+      id: `promo-${this.promotions.length + 1}`,
+      code: `PROMO${this.promotions.length + 1}`,
+      name: 'Promo',
+      publicName: 'Promo',
+      description: null,
+      promotionClass: 'order',
+      trigger: couponCode === undefined ? 'automatic' : 'coupon',
+      priority: 0,
+      startsAt: new Date('2026-12-01T00:00:00Z'),
+      endsAt: new Date('2026-12-31T00:00:00Z'),
+      exclusive: false,
+      stopFurtherRules: false,
+      combinesWithProduct: false,
+      combinesWithOrder: false,
+      usageLimitTotal: null,
+      usageLimitPerCustomer: null,
+      maxApplicationsPerOrder: null,
+      maxDiscountCents: null,
+      budgetCents: null,
+      minimumUnitsAvailable: null,
+      termsVersionId: null,
+      excludeDiscountedItems: false,
+      conditionLogic: 'all',
+      conditions: [],
+      action: { type: 'percentage_off_order', percent: 10 },
+      targets: [],
+      eligibility: { requiresAccount: false, firstOrderOnly: false, customerIds: [] },
+      status: 'active',
+      usedCount: 0,
+      reservedCount: 0,
+      budgetUsedCents: 0,
+      createdByStaffId: null,
+      version: 0,
+      ...overrides,
+    };
+    this.promotions.push(promotion);
+    if (couponCode !== undefined) {
+      this.codes.push({
+        id: `code-${couponCode}`,
+        couponId: `coupon-${couponCode}`,
+        promotionId: promotion.id,
+        kind: 'generic',
+        code: couponCode,
+        customerId: null,
+        usedCount: 0,
+        reservedCount: 0,
+        usageLimitPerCode: null,
+        isActive: true,
+        expiresAt: null,
+      });
+    }
+    return promotion;
+  }
+
+  activeAutomatic(): Promise<PromotionProps[]> {
+    return Promise.resolve(this.promotions.filter((p) => p.trigger === 'automatic' && p.status === 'active'));
+  }
+  couponCodes(codes: readonly string[]): Promise<{ code: CouponCodeRecord; promotion: PromotionProps }[]> {
+    return Promise.resolve(
+      this.codes
+        .filter((code) => codes.includes(code.code))
+        .map((code) => ({ code, promotion: this.promotions.find((p) => p.id === code.promotionId)! })),
+    );
+  }
+  shopper(customerId: string): Promise<Shopper> {
+    return Promise.resolve({ customerId, paidOrders: 0, usageByPromotion: new Map() });
+  }
+  productFacts(): Promise<Map<string, { categoryIds: string[]; brandId: null; tags: string[] }>> {
+    return Promise.resolve(new Map());
+  }
+}
+
 class FakeTokens implements CartTokens {
   private counter = 0;
   issue() {
@@ -118,11 +210,16 @@ function setup() {
   const ids: IdGenerator = { next: () => `id-${++counter}` };
   const carts = new InMemoryCarts();
   const catalog = new FakeCatalog();
-  const access = new CartAccess(carts, catalog, taxRates, new FakeTokens(), ids);
+  const promotions = new FakePromotions();
+  const evaluator = new PromotionEvaluator(promotions as unknown as PromotionQueries);
+  const access = new CartAccess(carts, catalog, taxRates, new FakeTokens(), evaluator, ids);
   return {
     clock,
     carts,
     catalog,
+    promotions,
+    applyCoupon: new ApplyCartCouponHandler(access, carts, clock),
+    removeCoupon: new RemoveCartCouponHandler(access, carts, clock),
     get: new GetCartHandler(access, clock),
     add: new AddCartItemHandler(access, carts, catalog, clock),
     change: new ChangeCartLineHandler(access, carts, catalog, clock),
@@ -352,5 +449,131 @@ describe('cart application', () => {
 
     expect(await t.purge.execute(new PurgeGuestCartsCommand())).toEqual({ deleted: 1 });
     expect(t.carts.rows.size).toBe(1);
+  });
+
+  it('un cupón válido descuenta, prorratea y el IGV se desglosa sobre lo que se paga', async () => {
+    const t = setup();
+    t.catalog.set('v1');
+    t.catalog.set('v2', { priceCents: 2950 });
+    t.promotions.add({ publicName: '10 % en todo' }, 'DIEZ');
+    const created = value(await t.add.execute(new AddCartItemCommand(guest(null), 'v1', 1)));
+    const token = created.cartToken!;
+    await t.add.execute(new AddCartItemCommand(guest(token), 'v2', 2));
+
+    const applied = value(await t.applyCoupon.execute(new ApplyCartCouponCommand(guest(token), ' diez ')));
+    expect(applied.cart.coupons).toEqual([
+      { code: 'DIEZ', status: 'applied', reason: null, message: null, details: null },
+    ]);
+    expect(applied.cart.promotions).toEqual([
+      { promotionId: 'promo-1', name: '10 % en todo', couponCode: 'DIEZ', discountCents: 1180 },
+    ]);
+    expect(applied.cart.lines.map((line) => [line.discountCents, line.netTotalCents])).toEqual([
+      [590, 5310],
+      [590, 5310],
+    ]);
+    expect(applied.cart.lines[0]!.discounts).toEqual([
+      { promotionId: 'promo-1', name: '10 % en todo', couponCode: 'DIEZ', amountCents: 590 },
+    ]);
+    expect(applied.cart.totals).toMatchObject({
+      subtotalCents: 11800,
+      discountCents: 1180,
+      totalCents: 10620,
+      taxableCents: 9000,
+      igvCents: 1620,
+    });
+    // Repetirlo no duplica; quitarlo vuelve al precio completo.
+    value(await t.applyCoupon.execute(new ApplyCartCouponCommand(guest(token), 'DIEZ')));
+    const removed = value(await t.removeCoupon.execute(new RemoveCartCouponCommand(guest(token), 'diez')));
+    expect(removed.cart.coupons).toEqual([]);
+    expect(removed.cart.totals.discountCents).toBe(0);
+  });
+
+  it('un código que no existe responde 422 y no se guarda; uno sin mínimo se guarda sin aplicar', async () => {
+    const t = setup();
+    t.catalog.set('v1');
+    t.promotions.add(
+      {
+        action: { type: 'amount_off_order', amountCents: 3000 },
+        conditions: [{ type: 'min_subtotal', amountCents: 20000 }],
+      },
+      'GASTA200',
+    );
+    const unknown = await t.applyCoupon.execute(new ApplyCartCouponCommand(customer, 'NOEXISTE'));
+    expect(!unknown.ok && unknown.error.code).toBe('promotions.code_not_found');
+    const badFormat = await t.applyCoupon.execute(new ApplyCartCouponCommand(customer, '¡!'));
+    expect(!badFormat.ok && badFormat.error.code).toBe('promotions.code_not_found');
+    expect(t.carts.rows.size).toBe(0);
+
+    await t.add.execute(new AddCartItemCommand(customer, 'v1', 1));
+    const pending = value(await t.applyCoupon.execute(new ApplyCartCouponCommand(customer, 'GASTA200')));
+    expect(pending.cart.coupons[0]).toMatchObject({
+      status: 'not_applied',
+      reason: 'promotions.minimum_not_reached',
+      message: 'Requiere una compra mínima de S/ 200.00 (te faltan S/ 141.00)',
+    });
+    const enough = value(await t.add.execute(new AddCartItemCommand(customer, 'v1', 3)));
+    expect(enough.cart.coupons[0]!.status).toBe('applied');
+    expect(enough.cart.totals.discountCents).toBe(3000);
+  });
+
+  it('solo un cupón de pedido a la vez y avisos de las automáticas', async () => {
+    const t = setup();
+    t.catalog.set('v1');
+    t.promotions.add({ combinesWithOrder: true }, 'UNO');
+    t.promotions.add({ action: { type: 'amount_off_order', amountCents: 500 } }, 'DOS');
+    t.promotions.add({
+      publicName: 'S/ 20 desde S/ 300',
+      combinesWithOrder: true,
+      action: { type: 'amount_off_order', amountCents: 2000 },
+      conditions: [{ type: 'min_subtotal', amountCents: 30000 }],
+    });
+    await t.add.execute(new AddCartItemCommand(customer, 'v1', 1));
+    const first = value(await t.applyCoupon.execute(new ApplyCartCouponCommand(customer, 'UNO')));
+    expect(first.cart.promotionHints).toEqual([
+      expect.objectContaining({ name: 'S/ 20 desde S/ 300', missingCents: 24100 }),
+    ]);
+    const second = await t.applyCoupon.execute(new ApplyCartCouponCommand(customer, 'DOS'));
+    expect(!second.ok && second.error).toMatchObject({
+      code: 'promotions.one_order_coupon',
+      message: 'Solo puedes usar un cupón de descuento por pedido: quita UNO para usar este',
+    });
+    const missing = await t.removeCoupon.execute(new RemoveCartCouponCommand(customer, 'DOS'));
+    expect(!missing.ok && missing.error.code).toBe('cart.coupon_not_found');
+    const noCart = await t.removeCoupon.execute(new RemoveCartCouponCommand(guest(null), 'UNO'));
+    expect(!noCart.ok && noCart.error.code).toBe('cart.coupon_not_found');
+  });
+
+  it('la fusión conserva los códigos del invitado', async () => {
+    const t = setup();
+    t.catalog.set('v1');
+    t.promotions.add({}, 'DIEZ');
+    const created = value(await t.add.execute(new AddCartItemCommand(guest(null), 'v1', 1)));
+    value(await t.applyCoupon.execute(new ApplyCartCouponCommand(guest(created.cartToken), 'DIEZ')));
+    await t.add.execute(new AddCartItemCommand(customer, 'v1', 1));
+    const merged = value(await t.merge.execute(new MergeGuestCartCommand('customer-1', created.cartToken!)));
+    expect(merged.cart.coupons.map((coupon) => [coupon.code, coupon.status])).toEqual([['DIEZ', 'applied']]);
+  });
+
+  it('límite de códigos, promoción que aún no empieza y quitar un código mal escrito', async () => {
+    const t = setup();
+    t.catalog.set('v1');
+    t.promotions.add({ startsAt: new Date('2026-12-20T05:00:00Z') }, 'PRONTO');
+    ['A10', 'B20', 'C30'].forEach((code) =>
+      t.promotions.add({ promotionClass: 'product', action: { type: 'percentage_off', percent: 5 } }, code),
+    );
+    await t.add.execute(new AddCartItemCommand(customer, 'v1', 1));
+    const early = await t.applyCoupon.execute(new ApplyCartCouponCommand(customer, 'PRONTO'));
+    expect(!early.ok && early.error).toMatchObject({
+      code: 'promotions.not_started',
+      message: 'El código es válido desde el 20/12/2026',
+      details: { startsAt: '2026-12-20T05:00:00.000Z' },
+    });
+    for (const code of ['A10', 'B20', 'C30']) {
+      value(await t.applyCoupon.execute(new ApplyCartCouponCommand(customer, code)));
+    }
+    const fourth = await t.applyCoupon.execute(new ApplyCartCouponCommand(customer, 'PRONTO'));
+    expect(!fourth.ok && fourth.error.code).toBe('cart.too_many_coupons');
+    const typo = await t.removeCoupon.execute(new RemoveCartCouponCommand(customer, '¡!'));
+    expect(!typo.ok && typo.error.code).toBe('cart.coupon_not_found');
   });
 });

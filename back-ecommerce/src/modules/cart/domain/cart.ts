@@ -15,6 +15,8 @@ export const CART_LIMITS = {
   quantityPerLine: 99,
   /** Un carrito de invitado sin actividad durante este plazo vence (y se borra, doc 17 §5). */
   guestInactivityDays: 30,
+  /** Códigos de cupón ingresados (solo uno de clase pedido aplica: lo decide `promotions`). */
+  coupons: 3,
 } as const;
 
 const DAY_MS = 86_400_000;
@@ -45,6 +47,12 @@ export interface CartLineProps {
   readonly addedAt: Date;
 }
 
+/** Código de cupón ingresado (normalizado); si aplica o no se decide en cada recálculo. */
+export interface CartCouponProps {
+  readonly code: string;
+  readonly addedAt: Date;
+}
+
 export interface CartProps {
   readonly id: string;
   /** SHA-256 del token del invitado; null en un carrito de cliente. */
@@ -56,6 +64,7 @@ export interface CartProps {
   readonly createdAt: Date;
   readonly version: number;
   readonly lines: readonly CartLineProps[];
+  readonly coupons: readonly CartCouponProps[];
 }
 
 /** Resultado de fusionar el carrito de invitado al iniciar sesión. */
@@ -142,6 +151,7 @@ export class Cart extends AggregateRoot {
       createdAt: now,
       version: 0,
       lines: [],
+      coupons: [],
     });
   }
 
@@ -162,6 +172,10 @@ export class Cart extends AggregateRoot {
   }
   get savedLines(): readonly CartLineProps[] {
     return this.props.lines.filter((line) => line.savedForLater);
+  }
+  /** En el orden en que se ingresaron. */
+  get couponCodes(): readonly string[] {
+    return this.props.coupons.map((coupon) => coupon.code);
   }
 
   snapshot(): CartProps {
@@ -317,6 +331,42 @@ export class Cart extends AggregateRoot {
     return ok(undefined);
   }
 
+  /** Guarda un código ya normalizado (repetirlo no hace nada). */
+  addCoupon(code: string, now: Date): Result<void, DomainError> {
+    const active = this.assertActive();
+    if (!active.ok) return active;
+    if (this.props.coupons.some((coupon) => coupon.code === code)) return ok(undefined);
+    if (this.props.coupons.length >= CART_LIMITS.coupons) {
+      return err(
+        DomainError.businessRule(
+          'cart.too_many_coupons',
+          `Puedes ingresar hasta ${CART_LIMITS.coupons} códigos; quita uno para agregar otro`,
+          { max: CART_LIMITS.coupons },
+        ),
+      );
+    }
+    this.props = {
+      ...this.props,
+      coupons: [...this.props.coupons, { code, addedAt: now }],
+      lastActivityAt: now,
+    };
+    return ok(undefined);
+  }
+
+  removeCoupon(code: string, now: Date): Result<void, DomainError> {
+    const active = this.assertActive();
+    if (!active.ok) return active;
+    if (!this.props.coupons.some((coupon) => coupon.code === code)) {
+      return err(DomainError.notFound('cart.coupon_not_found', 'Ese código no está en tu carrito', { code }));
+    }
+    this.props = {
+      ...this.props,
+      coupons: this.props.coupons.filter((coupon) => coupon.code !== code),
+      lastActivityAt: now,
+    };
+    return ok(undefined);
+  }
+
   /** El carrito de invitado pasa a ser del cliente que inició sesión (no tenía uno activo). */
   adoptBy(customerId: string, now: Date): Result<void, DomainError> {
     const active = this.assertActive();
@@ -367,6 +417,13 @@ export class Cart extends AggregateRoot {
       lines.push({ ...incoming, id: input.newLineId(), quantity, addedAt: input.now });
     }
     this.setLines(lines, input.now);
+    // Los códigos del invitado se conservan mientras haya espacio (el recálculo decide si aplican).
+    const coupons = [...this.props.coupons];
+    for (const coupon of guest.props.coupons) {
+      if (coupons.length >= CART_LIMITS.coupons) break;
+      if (!coupons.some((existing) => existing.code === coupon.code)) coupons.push(coupon);
+    }
+    this.props = { ...this.props, coupons };
     guest.props = { ...guest.props, status: 'merged', mergedIntoCartId: this.id, lastActivityAt: input.now };
     return ok({ cappedVariantIds: capped, skippedVariantIds: skipped });
   }

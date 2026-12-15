@@ -12,8 +12,8 @@ Revisión de toda la documentación (`CLAUDE.md` de las 5 carpetas y docs 01–1
 | `identity` | CLAUDE.md | ✅ |
 | `customers` (perfil, consentimientos, ARCO, segmentos) | 08 | ✅ |
 | `catalog` (presentación, búsqueda, SEO) | 01 | ✅ — ciclo de alta entre sistemas implementado (§3.5) |
-| `cart` (+ wishlist, abandono) | 02 | ✅ — carrito implementado (invitado/cliente, fusión, guardar para después, recálculo con IGV); faltan wishlist, abandono y cupones |
-| `promotions` | 03 | ✅ |
+| `cart` (+ wishlist, abandono) | 02 | ✅ — carrito implementado (invitado/cliente, fusión, guardar para después, recálculo con IGV); cupones en el carrito; faltan wishlist y abandono |
+| `promotions` | 03 | ✅ — núcleo implementado (motor, cupones, backoffice); faltan canje con `orders`, envío gratis, regalos, lotes de códigos y aprobación |
 | `shipping` (cotización) | 05 | ✅ — courier pendiente (§3.12) |
 | `orders` | 04, 05 | ✅ |
 | `payments` (Culqi) | 04 | ✅ |

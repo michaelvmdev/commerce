@@ -1,3 +1,7 @@
+import {
+  type EvaluationInput,
+  type PromotionEvaluation,
+} from '../../promotions/application/promotion-evaluator';
 import { type VariantOffer } from '../domain/cart-pricing';
 
 /** Oferta vigente de cada variante (catálogo proyectado + disponibilidad del ERP). */
@@ -17,6 +21,12 @@ export interface CartTokens {
   hash(token: string): string;
 }
 
+/** Motor de promociones (módulo `promotions`): descuentos, cupones y avisos del carrito. */
+export interface CartPromotions {
+  evaluate(input: EvaluationInput): Promise<PromotionEvaluation>;
+}
+
+export const CART_PROMOTIONS = Symbol('CartPromotions');
 export const CART_CATALOG = Symbol('CartCatalog');
 export const TAX_RATES = Symbol('TaxRates');
 export const CART_TOKENS = Symbol('CartTokens');

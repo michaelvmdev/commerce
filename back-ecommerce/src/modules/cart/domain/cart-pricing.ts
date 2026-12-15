@@ -59,6 +59,10 @@ export interface PricedLine {
   /** Precio vigente con IGV; null si la variante ya no se vende. */
   readonly unitPriceCents: number | null;
   readonly lineTotalCents: number | null;
+  /** Descuento de promociones prorrateado a la línea (doc 03 §7). */
+  readonly discountCents: number;
+  /** Lo que se paga por la línea: total − descuento. */
+  readonly netTotalCents: number | null;
   readonly issues: readonly LineIssue[];
 }
 
@@ -66,7 +70,7 @@ export interface CartTotals {
   /** Unidades de las líneas que se pueden comprar. */
   readonly itemCount: number;
   readonly subtotalCents: number;
-  /** Descuentos de promociones y cupones (módulo `promotions`). */
+  /** Descuentos de promociones y cupones ya prorrateados a las líneas (módulo `promotions`). */
   readonly discountCents: number;
   /** Envío: se cotiza en el checkout con la dirección (módulo `shipping`). */
   readonly shippingCents: number | null;
@@ -116,37 +120,46 @@ function stockLimit(offer: VariantOffer): number | null {
   return Math.max(offer.availableQuantity, 0);
 }
 
+/**
+ * `discounts`: descuento por id de línea que calculó el motor de promociones (pasos 3–5); el
+ * IGV se desglosa sobre lo que efectivamente se paga por cada línea.
+ */
 export function priceCart(
   lines: readonly CartLineProps[],
   offers: ReadonlyMap<string, VariantOffer>,
   igvRateBasisPoints: number,
+  discounts: ReadonlyMap<string, number> = new Map(),
 ): PricedCart {
-  const active = lines.filter((line) => !line.savedForLater).map((line) => priceLine(line, offers, true));
-  const saved = lines.filter((line) => line.savedForLater).map((line) => priceLine(line, offers, false));
+  const active = lines
+    .filter((line) => !line.savedForLater)
+    .map((line) => priceLine(line, offers, true, discounts.get(line.id) ?? 0));
+  const saved = lines.filter((line) => line.savedForLater).map((line) => priceLine(line, offers, false, 0));
 
   let itemCount = 0;
   let subtotal = 0;
+  let discount = 0;
   let taxable = 0;
   let igv = 0;
   let exonerated = 0;
   let unaffected = 0;
   for (const priced of active) {
-    if (priced.lineTotalCents === null || priced.offer === null) continue;
+    if (priced.lineTotalCents === null || priced.netTotalCents === null || priced.offer === null) continue;
     itemCount += priced.line.quantity;
     subtotal += priced.lineTotalCents;
+    discount += priced.discountCents;
     switch (priced.offer.taxCategory) {
       case 'gravado': {
         // Por línea, como el comprobante: base = total / (1 + tasa), IGV = total − base.
-        const split = splitTaxIncluded(Money.cents(priced.lineTotalCents), igvRateBasisPoints);
+        const split = splitTaxIncluded(Money.cents(priced.netTotalCents), igvRateBasisPoints);
         taxable += split.base.cents;
         igv += split.tax.cents;
         break;
       }
       case 'exonerado':
-        exonerated += priced.lineTotalCents;
+        exonerated += priced.netTotalCents;
         break;
       case 'inafecto':
-        unaffected += priced.lineTotalCents;
+        unaffected += priced.netTotalCents;
         break;
     }
   }
@@ -157,9 +170,9 @@ export function priceCart(
     totals: {
       itemCount,
       subtotalCents: subtotal,
-      discountCents: 0,
+      discountCents: discount,
       shippingCents: null,
-      totalCents: subtotal,
+      totalCents: subtotal - discount,
       taxableCents: taxable,
       igvCents: igv,
       exoneratedCents: exonerated,
@@ -176,11 +189,23 @@ function priceLine(
   line: CartLineProps,
   offers: ReadonlyMap<string, VariantOffer>,
   inCart: boolean,
+  discountCents: number,
 ): PricedLine {
   const offer = offers.get(line.variantId) ?? null;
   if (offer === null || !offer.sellable || offer.priceCents === null) {
-    return { line, offer, unitPriceCents: null, lineTotalCents: null, issues: [{ code: 'unavailable' }] };
+    return {
+      line,
+      offer,
+      unitPriceCents: null,
+      lineTotalCents: null,
+      discountCents: 0,
+      netTotalCents: null,
+      issues: [{ code: 'unavailable' }],
+    };
   }
+  const total = offer.priceCents * line.quantity;
+  // Nunca más que el total de la línea (el motor ya lo garantiza; esto protege la suma).
+  const discount = Math.min(Math.max(discountCents, 0), total);
   const issues: LineIssue[] = [];
   if (offer.priceCents !== line.unitPriceSnapshotCents) {
     issues.push({
@@ -206,7 +231,9 @@ function priceLine(
     line,
     offer,
     unitPriceCents: offer.priceCents,
-    lineTotalCents: offer.priceCents * line.quantity,
+    lineTotalCents: total,
+    discountCents: discount,
+    netTotalCents: total - discount,
     issues,
   };
 }

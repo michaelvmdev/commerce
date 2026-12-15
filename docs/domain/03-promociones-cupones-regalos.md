@@ -259,6 +259,12 @@ entrada: carrito (líneas, cliente, canal, dirección, métodos de pago), códig
 
 El motor es **dominio puro** (sin BD ni Nest): recibe datos y devuelve resultados → 100 % testeable con TDD.
 
+**Precisiones de la implementación** (`back-ecommerce/src/modules/promotions/domain/promotion-engine.ts`):
+- En 4.a, a **igual prioridad** se evalúa primero la de mayor beneficio (empate: código interno), así el resultado no depende del orden de las líneas ni de la BD.
+- En 4.b, las condiciones de monto (`min_subtotal`) y los escalones se miden sobre el subtotal **después de los descuentos de producto**, pero antes de los demás descuentos de pedido: dos promociones de pedido combinables no se quitan el mínimo una a otra.
+- La combinabilidad se verifica **por unidad**: una de pedido simplemente no toca las unidades que ya tienen una de producto que no combina con pedido.
+- Una promoción `exclusive` se calcula sola y se compara con el resultado del resto; queda la opción que más descuenta.
+
 ---
 
 ## 7. Prorrateo (allocation) — por qué es obligatorio

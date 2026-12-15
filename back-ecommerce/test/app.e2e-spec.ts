@@ -1647,5 +1647,449 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
       // El carrito fusionado del invitado sigue (tiene actividad reciente).
       expect(await prisma().cart.count({ where: { status: 'merged' } })).toBe(1);
     });
+
+    describe('promociones y cupones', () => {
+      const BASE = '/api/v1/backoffice/promotions';
+      const DAY = 86_400_000;
+      let writer: string;
+      let termsVersionId: string;
+      const as = (token: string) => ({ Authorization: `Bearer ${token}` });
+      const window = () => ({
+        startsAt: new Date(Date.now() - DAY).toISOString(),
+        endsAt: new Date(Date.now() + 30 * DAY).toISOString(),
+      });
+
+      beforeAll(async () => {
+        writer = await issuer.sign({ permissions: ['ecommerce:promotions.write'] });
+        // Categoría con subcategoría: el filtro por «menaje» alcanza a las tazas.
+        const menaje = await prisma().category.create({
+          data: { name: 'Menaje', slug: 'menaje-promo', path: 'menaje-promo' },
+        });
+        const tazas = await prisma().category.create({
+          data: {
+            name: 'Tazas',
+            slug: 'tazas-promo',
+            path: 'menaje-promo/tazas-promo',
+            depth: 1,
+            parentId: menaje.id,
+          },
+        });
+        await prisma().product.update({ where: { id: MUG }, data: { primaryCategoryId: tazas.id } });
+        // T&C publicados (los publica la prueba de contenido).
+        const terms = await prisma().legalDocumentVersion.findFirstOrThrow({
+          where: { publishedAt: { not: null } },
+        });
+        termsVersionId = terms.id;
+      });
+
+      it('el backoffice exige el permiso, valida la definición y administra el ciclo de vida', async () => {
+        await http().get(BASE).expect(401);
+        const outsider = await issuer.sign({ permissions: ['ecommerce:catalog.write'] });
+        await http().get(BASE).set(as(outsider)).expect(403);
+
+        const coupon = {
+          code: 'verano-10',
+          name: 'Verano 10 %',
+          publicName: '10 % en tu compra',
+          promotionClass: 'order',
+          trigger: 'coupon',
+          ...window(),
+          action: { type: 'percentage_off_order', percent: 10 },
+        };
+        const invalid = await http()
+          .post(BASE)
+          .set(as(writer))
+          .send({ ...coupon, action: { type: 'percentage_off_order', percent: 150 } })
+          .expect(422);
+        expect(invalid.body.code).toBe('promotions.invalid_action');
+        await http()
+          .post(BASE)
+          .set(as(writer))
+          .send({ ...coupon, action: undefined })
+          .expect(422);
+
+        const created = await http().post(BASE).set(as(writer)).send(coupon).expect(201);
+        expect(created.body).toEqual({ id: expect.stringMatching(UUID_PATTERN), version: 0 });
+        const taken = await http().post(BASE).set(as(writer)).send(coupon).expect(409);
+        expect(taken.body.code).toBe('promotions.code_taken');
+
+        const code = await http()
+          .post(`${BASE}/${created.body.id}/coupon-codes`)
+          .set(as(writer))
+          .send({ code: 'verano 10' })
+          .expect(201);
+        expect(code.body.code).toBe('VERANO10');
+        await http()
+          .post(`${BASE}/${created.body.id}/coupon-codes`)
+          .set(as(writer))
+          .send({ code: 'VERANO10' })
+          .expect(409);
+
+        const activated = await http()
+          .post(`${BASE}/${created.body.id}/activate`)
+          .set(as(writer))
+          .send({ version: 0 })
+          .expect(200);
+        expect(activated.body.version).toBe(1);
+        const stale = await http()
+          .post(`${BASE}/${created.body.id}/pause`)
+          .set(as(writer))
+          .send({ version: 0 })
+          .expect(409);
+        expect(stale.body.code).toBe('promotions.version_mismatch');
+        const locked = await http()
+          .put(`${BASE}/${created.body.id}`)
+          .set(as(writer))
+          .send({ ...coupon, version: 1 })
+          .expect(409);
+        expect(locked.body.code).toBe('promotions.not_editable');
+
+        // 3x2 automático en toda la categoría «menaje» (incluye las tazas).
+        const bundle = {
+          code: 'TAZAS-3X2',
+          name: '3x2 en menaje',
+          publicName: '3x2 en tazas',
+          promotionClass: 'product',
+          trigger: 'automatic',
+          ...window(),
+          action: { type: 'buy_x_get_y', buy: 2, get: 1, getPercent: 100 },
+          targets: [
+            {
+              kind: 'category',
+              refId: (await prisma().category.findUniqueOrThrow({ where: { slug: 'menaje-promo' } })).id,
+            },
+          ],
+        };
+        const auto = await http().post(BASE).set(as(writer)).send(bundle).expect(201);
+        const missing = await http()
+          .post(`${BASE}/${auto.body.id}/activate`)
+          .set(as(writer))
+          .send({ version: 0 })
+          .expect(422);
+        expect(missing.body.code).toBe('promotions.activation_requirements');
+        expect(missing.body.details).toEqual({ missing: ['terms'] });
+        const badTerms = await http()
+          .put(`${BASE}/${auto.body.id}`)
+          .set(as(writer))
+          .send({ ...bundle, termsVersionId: '0193a1b2-c3d4-7e5f-8a6b-0000000000ff', version: 0 })
+          .expect(422);
+        expect(badTerms.body.code).toBe('promotions.terms_not_found');
+        await http()
+          .put(`${BASE}/${auto.body.id}`)
+          .set(as(writer))
+          .send({ ...bundle, termsVersionId, version: 0 })
+          .expect(200);
+        await http()
+          .post(`${BASE}/${auto.body.id}/activate`)
+          .set(as(writer))
+          .send({ version: 1 })
+          .expect(200);
+
+        const list = await http().get(BASE).query({ text: 'tazas' }).set(as(writer)).expect(200);
+        expect(list.body).toMatchObject({
+          total: 1,
+          page: 1,
+          items: [{ code: 'TAZAS-3X2', status: 'active' }],
+        });
+        const detail = await http().get(`${BASE}/${created.body.id}`).set(as(writer)).expect(200);
+        expect(detail.body).toMatchObject({
+          code: 'VERANO-10',
+          effectiveStatus: 'active',
+          action: { type: 'percentage_off_order', percent: 10 },
+          couponCodes: [{ code: 'VERANO10', kind: 'generic', isActive: true }],
+        });
+        await http().get(`${BASE}/0193a1b2-c3d4-7e5f-8a6b-0000000000ff`).set(as(writer)).expect(404);
+      });
+
+      it('el carrito aplica la automática y el cupón, prorratea y desglosa el IGV de lo que se paga', async () => {
+        // (La taza azul quedó rebajada con precio tachado en otra prueba: no entra en promociones.)
+        const created = await cart().add(MUG_RED, 3).expect(200);
+        const token = created.body.cartToken as string;
+        // 3 tazas de S/ 29.50: una gratis, repartida entre las tres.
+        expect(created.body.cart.promotions).toEqual([
+          expect.objectContaining({ name: '3x2 en tazas', couponCode: null, discountCents: 2950 }),
+        ]);
+        expect(created.body.cart.lines[0]).toMatchObject({
+          lineTotalCents: 8850,
+          discountCents: 2950,
+          netTotalCents: 5900,
+          discounts: [expect.objectContaining({ name: '3x2 en tazas', amountCents: 2950 })],
+        });
+        expect(created.body.cart.totals).toMatchObject({
+          subtotalCents: 8850,
+          discountCents: 2950,
+          totalCents: 5900,
+          taxableCents: 5000,
+          igvCents: 900,
+        });
+
+        await cart(token).add(BOOK_V, 1).expect(200);
+        const unknown = await cart(token).post('/coupons').send({ code: 'NOEXISTE' }).expect(422);
+        expect(unknown.body).toMatchObject({
+          code: 'promotions.code_not_found',
+          detail: 'El código no existe',
+        });
+        // El 3x2 no combina con cupones de pedido: el 10 % va solo sobre el libro.
+        const applied = await cart(token).post('/coupons').send({ code: 'verano10' }).expect(200);
+        expect(applied.body.cart.coupons).toEqual([
+          { code: 'VERANO10', status: 'applied', reason: null, message: null, details: null },
+        ]);
+        expect(applied.body.cart.totals).toMatchObject({
+          subtotalCents: 16850,
+          discountCents: 3750,
+          totalCents: 13100,
+          exoneratedCents: 7200,
+        });
+        const row = await prisma().cart.findUniqueOrThrow({
+          where: { id: applied.body.cart.id },
+          include: { coupons: true },
+        });
+        expect(row.coupons.map((c) => c.code)).toEqual(['VERANO10']);
+
+        const removed = await cart(token).delete('/coupons/verano10').expect(200);
+        expect(removed.body.cart.coupons).toEqual([]);
+        expect(removed.body.cart.totals.discountCents).toBe(2950);
+        await cart(token).delete('/coupons/VERANO10').expect(404);
+
+        // Un código desactivado ya no se acepta.
+        const promotion = await prisma().promotion.findUniqueOrThrow({
+          where: { code: 'VERANO-10' },
+          include: { coupons: { include: { codes: true } } },
+        });
+        const codeId = promotion.coupons[0]!.codes[0]!.id;
+        await http()
+          .patch(`${BASE}/${promotion.id}/coupon-codes/${codeId}`)
+          .set(as(writer))
+          .send({ isActive: false })
+          .expect(204);
+        const inactive = await cart(token).post('/coupons').send({ code: 'VERANO10' }).expect(422);
+        expect(inactive.body.code).toBe('promotions.inactive');
+
+        // Pausar la automática la quita del recálculo.
+        const auto = await prisma().promotion.findUniqueOrThrow({ where: { code: 'TAZAS-3X2' } });
+        await http()
+          .post(`${BASE}/${auto.id}/pause`)
+          .set(as(writer))
+          .send({ version: auto.version })
+          .expect(200);
+        const paused = await cart(token).get().expect(200);
+        expect(paused.body.totals.discountCents).toBe(0);
+      });
+
+      it('guarda y relee la definición completa; editar reemplaza condiciones, filtros y elegibilidad', async () => {
+        const rosa = await prisma().customer.findFirstOrThrow({ where: { email: 'rosa.quispe@correo.pe' } });
+        const full = {
+          code: 'escalonada-navidad',
+          name: 'Navidad escalonada',
+          publicName: 'Hasta S/ 60 de descuento',
+          description: 'Más compras, más ahorras',
+          promotionClass: 'order',
+          trigger: 'coupon',
+          priority: 7,
+          ...window(),
+          exclusive: true,
+          stopFurtherRules: true,
+          usageLimitTotal: 500,
+          usageLimitPerCustomer: 2,
+          maxDiscountCents: 6000,
+          budgetCents: 300000,
+          minimumUnitsAvailable: 50,
+          excludeDiscountedItems: false,
+          conditionLogic: 'any',
+          conditions: [
+            { type: 'min_subtotal', amountCents: 10000 },
+            { type: 'min_quantity', quantity: 3 },
+          ],
+          action: {
+            type: 'tiered_order',
+            tiers: [
+              { minSubtotalCents: 10000, amountCents: 2000 },
+              { minSubtotalCents: 30000, amountCents: 6000 },
+            ],
+          },
+          targets: [
+            { kind: 'product', refId: MUG },
+            { kind: 'variant', refId: BOOK_V, exclude: true },
+            { kind: 'tag', refId: 'Navidad' },
+          ],
+          eligibility: { firstOrderOnly: true, customerIds: [rosa.id] },
+        };
+        const created = await http().post(BASE).set(as(writer)).send(full).expect(201);
+        const detail = await http().get(`${BASE}/${created.body.id}`).set(as(writer)).expect(200);
+        expect(detail.body).toMatchObject({
+          code: 'ESCALONADA-NAVIDAD',
+          status: 'draft',
+          effectiveStatus: 'draft',
+          description: 'Más compras, más ahorras',
+          priority: 7,
+          exclusive: true,
+          stopFurtherRules: true,
+          usageLimitTotal: 500,
+          usageLimitPerCustomer: 2,
+          maxDiscountCents: 6000,
+          budgetCents: 300000,
+          minimumUnitsAvailable: 50,
+          excludeDiscountedItems: false,
+          conditionLogic: 'any',
+          conditions: full.conditions,
+          action: {
+            type: 'tiered_order',
+            tiers: [
+              { minSubtotalCents: 10000, amountCents: 2000, percent: null },
+              { minSubtotalCents: 30000, amountCents: 6000, percent: null },
+            ],
+          },
+          targets: [
+            { role: 'apply', kind: 'product', refId: MUG, exclude: false },
+            { role: 'apply', kind: 'variant', refId: BOOK_V, exclude: true },
+            { role: 'apply', kind: 'tag', refId: 'navidad', exclude: false },
+          ],
+          eligibility: { requiresAccount: true, firstOrderOnly: true, customerIds: [rosa.id] },
+          couponCodes: [],
+        });
+
+        // Editar reemplaza los hijos; cambiar el código a uno usado responde 409.
+        const taken = await http()
+          .put(`${BASE}/${created.body.id}`)
+          .set(as(writer))
+          .send({ ...full, code: 'VERANO-10', version: 0 })
+          .expect(409);
+        expect(taken.body.code).toBe('promotions.code_taken');
+        const bxgy = {
+          ...full,
+          promotionClass: 'product',
+          exclusive: false,
+          stopFurtherRules: false,
+          maxApplicationsPerOrder: 1,
+          conditions: [],
+          action: { type: 'buy_x_get_y', buy: 1, get: 1, getPercent: 50 },
+          targets: [
+            { role: 'buy', kind: 'product', refId: BOOK },
+            { role: 'get', kind: 'product', refId: MUG },
+          ],
+          eligibility: {},
+        };
+        await http()
+          .put(`${BASE}/${created.body.id}`)
+          .set(as(writer))
+          .send({ ...bxgy, version: 0 })
+          .expect(200);
+        const edited = await http().get(`${BASE}/${created.body.id}`).set(as(writer)).expect(200);
+        expect(edited.body).toMatchObject({
+          version: 1,
+          maxApplicationsPerOrder: 1,
+          conditions: [],
+          action: { type: 'buy_x_get_y', buy: 1, get: 1, getPercent: 50 },
+          targets: [
+            { role: 'buy', kind: 'product', refId: BOOK, exclude: false },
+            { role: 'get', kind: 'product', refId: MUG, exclude: false },
+          ],
+          eligibility: { requiresAccount: false, firstOrderOnly: false, customerIds: [] },
+        });
+
+        // Estados que solo existen en la BD: programada → activa; en aprobación → borrador.
+        await prisma().promotion.update({ where: { id: created.body.id }, data: { status: 'scheduled' } });
+        expect((await http().get(`${BASE}/${created.body.id}`).set(as(writer)).expect(200)).body.status).toBe(
+          'active',
+        );
+        await prisma().promotion.update({
+          where: { id: created.body.id },
+          data: { status: 'pending_approval' },
+        });
+        expect((await http().get(`${BASE}/${created.body.id}`).set(as(writer)).expect(200)).body.status).toBe(
+          'draft',
+        );
+
+        await http()
+          .post(`${BASE}/${created.body.id}/archive`)
+          .set(as(writer))
+          .send({ version: 1 })
+          .expect(200);
+        const archived = await http().get(BASE).query({ status: 'archived' }).set(as(writer)).expect(200);
+        expect(archived.body.items.map((p: { code: string }) => p.code)).toEqual(['ESCALONADA-NAVIDAD']);
+        const noCodes = await http()
+          .post(`${BASE}/${created.body.id}/coupon-codes`)
+          .set(as(writer))
+          .send({ code: 'NAVIDAD' })
+          .expect(409);
+        expect(noCodes.body.code).toBe('promotions.archived');
+        await http()
+          .patch(`${BASE}/${created.body.id}/coupon-codes/0193a1b2-c3d4-7e5f-8a6b-0000000000ff`)
+          .set(as(writer))
+          .send({ isActive: true })
+          .expect(404);
+      });
+
+      it('códigos personales y avisos de las automáticas de pedido', async () => {
+        const rosa = await prisma().customer.findFirstOrThrow({ where: { email: 'rosa.quispe@correo.pe' } });
+        const personal = await http()
+          .post(BASE)
+          .set(as(writer))
+          .send({
+            code: 'COMPENSACION-ROSA',
+            name: 'Compensación por retraso',
+            publicName: 'S/ 15 de compensación',
+            promotionClass: 'order',
+            trigger: 'coupon',
+            ...window(),
+            usageLimitPerCustomer: 1,
+            action: { type: 'amount_off_order', amountCents: 1500 },
+          })
+          .expect(201);
+        await http()
+          .post(`${BASE}/${personal.body.id}/coupon-codes`)
+          .set(as(writer))
+          .send({ code: 'PERDON-ROSA', customerId: rosa.id, usageLimitPerCode: 1 })
+          .expect(201);
+        await http()
+          .post(`${BASE}/${personal.body.id}/activate`)
+          .set(as(writer))
+          .send({ version: 0 })
+          .expect(200);
+
+        const hint = await http()
+          .post(BASE)
+          .set(as(writer))
+          .send({
+            code: 'ENVIO-500',
+            name: 'S/ 50 desde S/ 500',
+            publicName: 'S/ 50 de descuento',
+            promotionClass: 'order',
+            trigger: 'automatic',
+            combinesWithOrder: true,
+            ...window(),
+            termsVersionId,
+            conditions: [{ type: 'min_subtotal', amountCents: 50000 }],
+            action: { type: 'amount_off_order', amountCents: 5000 },
+          })
+          .expect(201);
+        await http()
+          .post(`${BASE}/${hint.body.id}/activate`)
+          .set(as(writer))
+          .send({ version: 0 })
+          .expect(200);
+
+        const guestCart = await cart().add(BOOK_V, 1).expect(200);
+        const guest = await cart(guestCart.body.cartToken)
+          .post('/coupons')
+          .send({ code: 'PERDON-ROSA' })
+          .expect(422);
+        expect(guest.body.code).toBe('promotions.login_required');
+        expect(guestCart.body.cart.promotionHints).toEqual([
+          expect.objectContaining({ name: 'S/ 50 de descuento', missingCents: 42000 }),
+        ]);
+
+        await asCustomer(cart().add(BOOK_V, 1)).expect(200);
+        const own = await asCustomer(http().post('/api/v1/store/cart/coupons'))
+          .send({ code: 'perdon-rosa' })
+          .expect(200);
+        expect(own.body.cart.coupons[0]).toMatchObject({ code: 'PERDONROSA', status: 'applied' });
+        expect(own.body.cart.promotions).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ name: 'S/ 15 de compensación', discountCents: 1500 }),
+          ]),
+        );
+      });
+    });
   });
 });

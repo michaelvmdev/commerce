@@ -272,7 +272,72 @@ describe('Cart', () => {
   });
 });
 
+describe('Cart: cupones', () => {
+  it('guarda códigos sin repetir, hasta el límite, y los quita', () => {
+    const cart = guestCart();
+    expect(cart.addCoupon('DIEZ', LATER).ok).toBe(true);
+    expect(cart.addCoupon('DIEZ', LATER).ok).toBe(true);
+    expect(cart.addCoupon('VEINTE', LATER).ok).toBe(true);
+    expect(cart.addCoupon('TREINTA', LATER).ok).toBe(true);
+    expect(cart.couponCodes).toEqual(['DIEZ', 'VEINTE', 'TREINTA']);
+    expect(errorCode(cart.addCoupon('CUARENTA', LATER))).toBe('cart.too_many_coupons');
+    expect(cart.removeCoupon('VEINTE', LATER).ok).toBe(true);
+    expect(errorCode(cart.removeCoupon('VEINTE', LATER))).toBe('cart.coupon_not_found');
+    expect(cart.couponCodes).toEqual(['DIEZ', 'TREINTA']);
+    expect(cart.snapshot().lastActivityAt).toEqual(LATER);
+  });
+
+  it('un carrito que ya no está activo no acepta ni quita códigos', () => {
+    const guest = guestCart();
+    guest.addCoupon('DIEZ', NOW);
+    customerCart().mergeGuest(guest, { rules: new Map(), newLineId: nextId, now: LATER });
+    expect(errorCode(guest.addCoupon('OTRO', LATER))).toBe('cart.not_active');
+    expect(errorCode(guest.removeCoupon('DIEZ', LATER))).toBe('cart.not_active');
+  });
+
+  it('la fusión suma los códigos del invitado sin repetir y respetando el límite', () => {
+    const guest = guestCart();
+    ['A10', 'B20', 'C30'].forEach((code) => guest.addCoupon(code, NOW));
+    const customer = customerCart();
+    ['B20', 'D40'].forEach((code) => customer.addCoupon(code, NOW));
+    expect(customer.mergeGuest(guest, { rules: new Map(), newLineId: nextId, now: LATER }).ok).toBe(true);
+    expect(customer.couponCodes).toEqual(['B20', 'D40', 'A10']);
+  });
+});
+
 describe('priceCart', () => {
+  it('aplica los descuentos de promociones por línea y desglosa el IGV sobre lo que se paga', () => {
+    const cart = guestCart();
+    add(cart, 'v1', 2, RULES, 5900);
+    add(cart, 'v2', 1, RULES, 5900);
+    const lines = cart.lines;
+    const offers = new Map([
+      ['v1', offer('v1', { priceCents: 5900 })],
+      ['v2', offer('v2', { priceCents: 5900, taxCategory: 'exonerado' })],
+    ]);
+    const priced = priceCart(
+      lines,
+      offers,
+      1800,
+      new Map([
+        [lines[0]!.id, 1180],
+        [lines[1]!.id, 99999],
+      ]),
+    );
+    expect(priced.lines.map((line) => [line.discountCents, line.netTotalCents])).toEqual([
+      [1180, 10620],
+      [5900, 0],
+    ]);
+    expect(priced.totals).toMatchObject({
+      subtotalCents: 17700,
+      discountCents: 7080,
+      totalCents: 10620,
+      taxableCents: 9000,
+      igvCents: 1620,
+      exoneratedCents: 0,
+    });
+  });
+
   function cartWith(...entries: [string, number, number?][]): CartLineProps[] {
     const cart = guestCart();
     for (const [variantId, quantity, price] of entries)
