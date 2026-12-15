@@ -1,5 +1,15 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsInt, IsString, IsUUID, Max, MaxLength, Min } from 'class-validator';
+import {
+  IsInt,
+  IsOptional,
+  IsString,
+  IsUUID,
+  Matches,
+  Max,
+  MaxLength,
+  Min,
+  ValidateIf,
+} from 'class-validator';
 import { type CartLineView, type CartMutation, type CartView } from '../../application/cart-access';
 import { type MergeResult } from '../../application/commands';
 
@@ -21,6 +31,22 @@ export class ApplyCouponRequestDto {
   @IsString()
   @MaxLength(60)
   code!: string;
+}
+
+export class ChooseShippingRequestDto {
+  @ApiProperty({ example: '150122', description: 'Ubigeo del distrito de entrega (6 dígitos)' })
+  @Matches(/^\d{6}$/)
+  ubigeoCode!: string;
+  @ApiPropertyOptional({
+    nullable: true,
+    example: 'standard',
+    description: 'Método elegido; sin él, el más barato (con su promoción)',
+  })
+  @IsOptional()
+  @ValidateIf((_o: object, value: unknown) => value !== null)
+  @IsString()
+  @MaxLength(40)
+  methodCode?: string | null;
 }
 
 export class CartCouponParamsDto {
@@ -47,6 +73,7 @@ class LineDiscountDto {
 class AppliedPromotionDto {
   @ApiProperty({ format: 'uuid' }) promotionId!: string;
   @ApiProperty() name!: string;
+  @ApiProperty({ enum: ['product', 'order', 'shipping'] }) promotionClass!: 'product' | 'order' | 'shipping';
   @ApiProperty({ nullable: true, type: String }) couponCode!: string | null;
   @ApiProperty() discountCents!: number;
 }
@@ -74,6 +101,44 @@ class PromotionHintDto {
   @ApiProperty() name!: string;
   @ApiProperty() missingCents!: number;
   @ApiProperty({ example: 'Te faltan S/ 23.10 para obtener Envío gratis' }) message!: string;
+}
+
+class UbigeoPlaceDto {
+  @ApiProperty({ example: '150122' }) code!: string;
+  @ApiProperty({ example: 'LIMA' }) department!: string;
+  @ApiProperty({ example: 'LIMA' }) province!: string;
+  @ApiProperty({ example: 'MIRAFLORES' }) district!: string;
+}
+
+class DeliveryWindowDto {
+  @ApiProperty({ example: '2026-12-16', description: 'Fecha de Lima' }) from!: string;
+  @ApiProperty({ example: '2026-12-18' }) to!: string;
+}
+
+class ShippingOptionDto {
+  @ApiProperty({ format: 'uuid' }) methodId!: string;
+  @ApiProperty({ example: 'standard' }) methodCode!: string;
+  @ApiProperty({ example: 'Envío a domicilio' }) name!: string;
+  @ApiProperty({ example: 'home_delivery' }) kind!: string;
+  @ApiProperty({ nullable: true, type: String }) description!: string | null;
+  @ApiProperty({ description: 'Con IGV, antes de promociones' }) priceCents!: number;
+  @ApiProperty() discountCents!: number;
+  @ApiProperty() finalPriceCents!: number;
+  @ApiProperty({ type: DeliveryWindowDto, description: 'Entrega estimada en días hábiles' })
+  delivery!: DeliveryWindowDto;
+  @ApiProperty({ nullable: true, type: String, description: 'Promoción de envío que lo descuenta' })
+  promotionId!: string | null;
+  @ApiProperty({ nullable: true, type: String }) couponCode!: string | null;
+}
+
+class CartShippingDto {
+  @ApiProperty({ type: UbigeoPlaceDto }) ubigeo!: UbigeoPlaceDto;
+  @ApiProperty({ description: 'Alguna zona de envío cubre el distrito' }) covered!: boolean;
+  @ApiProperty({ nullable: true, type: String, description: 'Zona que cubre el distrito' })
+  zoneCode!: string | null;
+  @ApiProperty({ type: [ShippingOptionDto] }) options!: ShippingOptionDto[];
+  @ApiProperty({ nullable: true, type: String, description: 'El elegido o, si no, el más barato' })
+  selectedMethodId!: string | null;
 }
 
 class CartOptionDto {
@@ -142,7 +207,11 @@ class CartTotalsDto {
   @ApiProperty({ description: 'Unidades que se pueden comprar' }) itemCount!: number;
   @ApiProperty() subtotalCents!: number;
   @ApiProperty({ description: 'Promociones y cupones' }) discountCents!: number;
-  @ApiProperty({ nullable: true, type: Number, description: 'Se cotiza en el checkout' })
+  @ApiProperty({
+    nullable: true,
+    type: Number,
+    description: 'Envío del método elegido, ya con su promoción; null sin destino o sin cobertura',
+  })
   shippingCents!: number | null;
   @ApiProperty() totalCents!: number;
   @ApiProperty({ description: 'Base imponible de lo gravado' }) taxableCents!: number;
@@ -164,6 +233,8 @@ export class CartResponseDto {
   coupons!: CouponOutcomeDto[];
   @ApiProperty({ type: [PromotionHintDto], description: '«Te faltan S/ … para …»' })
   promotionHints!: PromotionHintDto[];
+  @ApiProperty({ type: CartShippingDto, nullable: true, description: 'Destino elegido y métodos cotizados' })
+  shipping!: CartShippingDto | null;
   @ApiProperty({ example: 1800, description: 'Tasa del IGV en puntos básicos' }) igvRateBasisPoints!: number;
   @ApiProperty({ description: 'Tiene líneas y ninguna con un aviso bloqueante' }) checkoutReady!: boolean;
 
@@ -180,6 +251,19 @@ export class CartResponseDto {
         details: coupon.details === null ? null : { ...coupon.details },
       })),
       promotionHints: view.promotionHints.map((hint) => ({ ...hint })),
+      shipping:
+        view.shipping === null
+          ? null
+          : {
+              ubigeo: { ...view.shipping.ubigeo },
+              covered: view.shipping.covered,
+              zoneCode: view.shipping.zoneCode,
+              options: view.shipping.options.map((option) => ({
+                ...option,
+                delivery: { ...option.delivery },
+              })),
+              selectedMethodId: view.shipping.selectedMethodId,
+            },
       igvRateBasisPoints: view.igvRateBasisPoints,
       checkoutReady: view.checkoutReady,
     };

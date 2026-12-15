@@ -34,6 +34,8 @@ export interface VariantOffer {
   /** Unidades disponibles según el ERP; null = sin dato (no limita hasta la fase 3). */
   readonly availableQuantity: number | null;
   readonly allowBackorder: boolean;
+  /** Peso unitario para cotizar el envío; null = sin dato. */
+  readonly weightGrams: number | null;
 }
 
 export type LineIssue =
@@ -72,7 +74,10 @@ export interface CartTotals {
   readonly subtotalCents: number;
   /** Descuentos de promociones y cupones ya prorrateados a las líneas (módulo `promotions`). */
   readonly discountCents: number;
-  /** Envío: se cotiza en el checkout con la dirección (módulo `shipping`). */
+  /**
+   * Envío del método elegido ya con su promoción (módulo `shipping`); null mientras no haya
+   * destino o no se cubra. Se suma al total y, como servicio gravado, al desglose del IGV.
+   */
   readonly shippingCents: number | null;
   readonly totalCents: number;
   /** Base imponible de lo gravado (valor de venta sin IGV). */
@@ -129,6 +134,7 @@ export function priceCart(
   offers: ReadonlyMap<string, VariantOffer>,
   igvRateBasisPoints: number,
   discounts: ReadonlyMap<string, number> = new Map(),
+  shippingCents: number | null = null,
 ): PricedCart {
   const active = lines
     .filter((line) => !line.savedForLater)
@@ -164,6 +170,14 @@ export function priceCart(
     }
   }
 
+  // El envío es un servicio gravado (⚠️ confirmar con el contador si se vende exonerado).
+  const shipping = itemCount > 0 ? shippingCents : null;
+  if (shipping !== null && shipping > 0) {
+    const split = splitTaxIncluded(Money.cents(shipping), igvRateBasisPoints);
+    taxable += split.base.cents;
+    igv += split.tax.cents;
+  }
+
   return {
     lines: active,
     savedForLater: saved,
@@ -171,8 +185,8 @@ export function priceCart(
       itemCount,
       subtotalCents: subtotal,
       discountCents: discount,
-      shippingCents: null,
-      totalCents: subtotal - discount,
+      shippingCents: shipping,
+      totalCents: subtotal - discount + (shipping ?? 0),
       taxableCents: taxable,
       igvCents: igv,
       exoneratedCents: exonerated,

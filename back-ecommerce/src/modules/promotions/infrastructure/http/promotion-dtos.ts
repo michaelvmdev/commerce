@@ -21,6 +21,7 @@ import { PaginationQueryDto } from '../../../../shared/infrastructure/http/pagin
 import {
   type OrderTier,
   type PromotionAction,
+  type PromotionClass,
   type PromotionCondition,
   type PromotionDefinition,
   PROMOTION_LIMITS,
@@ -39,6 +40,8 @@ const ACTION_TYPES = [
   'percentage_off_order',
   'amount_off_order',
   'tiered_order',
+  'free_shipping',
+  'amount_off_shipping',
 ] as const;
 const CONDITION_TYPES = ['min_subtotal', 'min_quantity'] as const;
 const TARGET_ROLES: readonly TargetRole[] = ['apply', 'buy', 'get'];
@@ -92,7 +95,7 @@ export class ActionDto {
   @IsOptional()
   @IsInt()
   percent?: number;
-  @ApiPropertyOptional({ description: 'amount_off_each, amount_off_order' })
+  @ApiPropertyOptional({ description: 'amount_off_each, amount_off_order, amount_off_shipping' })
   @IsOptional()
   @IsInt()
   amountCents?: number;
@@ -116,6 +119,16 @@ export class ActionDto {
   @ValidateNested({ each: true })
   @Type(() => TierDto)
   tiers?: TierDto[];
+  @ApiPropertyOptional({
+    type: [String],
+    example: ['standard'],
+    description: 'free_shipping, amount_off_shipping: códigos de método (vacío = todos)',
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(PROMOTION_LIMITS.methodCodes)
+  @IsString({ each: true })
+  methodCodes?: string[];
 }
 
 export class ConditionDto {
@@ -146,6 +159,16 @@ export class EligibilityDto {
   @ArrayMaxSize(PROMOTION_LIMITS.customers)
   @IsUUID('all', { each: true })
   customerIds?: string[];
+  @ApiPropertyOptional({
+    type: [String],
+    example: ['15', '0701'],
+    description: 'Solo promociones de envío: destinos por prefijo de Ubigeo (vacío = todo el país)',
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(PROMOTION_LIMITS.ubigeoPrefixes)
+  @IsString({ each: true })
+  ubigeoPrefixes?: string[];
 }
 
 export class PromotionDefinitionDto {
@@ -157,8 +180,9 @@ export class PromotionDefinitionDto {
   @ApiProperty({ example: '3x2 en polos' }) @IsString() @MaxLength(PROMOTION_LIMITS.name) publicName!: string;
   @ApiPropertyOptional({ nullable: true }) @IsOptional() @ValidateIf(nullable) @IsString() description?:
     string | null;
-  @ApiProperty({ enum: ['product', 'order'] }) @IsIn(['product', 'order']) promotionClass!:
-    'product' | 'order';
+  @ApiProperty({ enum: ['product', 'order', 'shipping'] })
+  @IsIn(['product', 'order', 'shipping'])
+  promotionClass!: PromotionClass;
   @ApiProperty({ enum: ['automatic', 'coupon'], description: 'No se cambia después de crearla' })
   @IsIn(['automatic', 'coupon'])
   trigger!: 'automatic' | 'coupon';
@@ -314,6 +338,7 @@ export function toDefinition(dto: PromotionDefinitionDto): PromotionDefinition {
       requiresAccount: dto.eligibility?.requiresAccount ?? false,
       firstOrderOnly: dto.eligibility?.firstOrderOnly ?? false,
       customerIds: dto.eligibility?.customerIds ?? [],
+      ubigeoPrefixes: dto.eligibility?.ubigeoPrefixes ?? [],
     },
   };
 }
@@ -338,6 +363,14 @@ function toAction(a: ActionDto): PromotionAction {
           amountCents: t.amountCents ?? null,
           percent: t.percent ?? null,
         })),
+      };
+    case 'free_shipping':
+      return { type: 'free_shipping', methodCodes: a.methodCodes ?? [] };
+    case 'amount_off_shipping':
+      return {
+        type: 'amount_off_shipping',
+        amountCents: a.amountCents ?? NAN,
+        methodCodes: a.methodCodes ?? [],
       };
   }
 }

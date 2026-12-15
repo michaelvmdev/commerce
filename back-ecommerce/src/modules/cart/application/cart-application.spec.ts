@@ -23,7 +23,16 @@ import {
   PurgeGuestCartsCommand,
   PurgeGuestCartsHandler,
 } from './commands';
-import { type CartCatalog, type CartTokens, type TaxRates } from './ports';
+import { type CartCatalog, type CartShipping, type CartTokens, type TaxRates } from './ports';
+import {
+  ChooseCartShippingCommand,
+  ChooseCartShippingHandler,
+  ClearCartShippingCommand,
+  ClearCartShippingHandler,
+} from './shipping';
+import { type UbigeoDirectory } from '../../../shared/application/geography';
+import { type QuoteRequest } from '../../shipping/application/shipping-quoter';
+import { type ShippingQuote } from '../../shipping/domain/shipping-quote';
 import {
   ApplyCartCouponCommand,
   ApplyCartCouponHandler,
@@ -98,6 +107,7 @@ class FakeCatalog implements CartCatalog {
       rules: { min: 1, max: null, step: 1 },
       availableQuantity: null,
       allowBackorder: false,
+      weightGrams: null,
       ...overrides,
     });
   }
@@ -147,7 +157,7 @@ class FakePromotions implements Pick<
       conditions: [],
       action: { type: 'percentage_off_order', percent: 10 },
       targets: [],
-      eligibility: { requiresAccount: false, firstOrderOnly: false, customerIds: [] },
+      eligibility: { requiresAccount: false, firstOrderOnly: false, customerIds: [], ubigeoPrefixes: [] },
       status: 'active',
       usedCount: 0,
       reservedCount: 0,
@@ -185,7 +195,7 @@ class FakePromotions implements Pick<
         .map((code) => ({ code, promotion: this.promotions.find((p) => p.id === code.promotionId)! })),
     );
   }
-  shopper(customerId: string): Promise<Shopper> {
+  shopper({ customerId }: { customerId: string | null }): Promise<Shopper> {
     return Promise.resolve({ customerId, paidOrders: 0, usageByPromotion: new Map() });
   }
   productFacts(): Promise<Map<string, { categoryIds: string[]; brandId: null; tags: string[] }>> {
@@ -204,6 +214,40 @@ class FakeTokens implements CartTokens {
   }
 }
 
+const ubigeos: UbigeoDirectory = {
+  find: async (code) =>
+    code === '150122' ? { code, department: 'LIMA', province: 'LIMA', district: 'MIRAFLORES' } : null,
+  departments: async () => [],
+  provinces: async () => [],
+  districts: async () => [],
+};
+
+/** Lima: estándar S/ 10 (S/ 0 desde S/ 300 de mercadería) y express S/ 20; fuera de Lima, sin cobertura. */
+class FakeShipping implements CartShipping {
+  readonly requests: QuoteRequest[] = [];
+
+  async quote(request: QuoteRequest): Promise<ShippingQuote> {
+    this.requests.push(request);
+    if (!request.ubigeoCode.startsWith('15')) return { zone: null, options: [] };
+    const option = (methodId: string, methodCode: string, priceCents: number) => ({
+      methodId,
+      methodCode,
+      name: methodCode,
+      kind: 'home_delivery' as const,
+      description: null,
+      priceCents,
+      delivery: { from: '2026-12-16', to: '2026-12-17' },
+    });
+    return {
+      zone: { id: 'z-lima', code: 'LIMA', name: 'Lima' },
+      options: [
+        option('m-standard', 'standard', request.parcel.merchandiseCents >= 30000 ? 0 : 1000),
+        option('m-express', 'express', 2000),
+      ],
+    };
+  }
+}
+
 function setup() {
   const clock = new FixedClock(new Date('2026-12-14T15:00:00Z'));
   let counter = 0;
@@ -212,7 +256,17 @@ function setup() {
   const catalog = new FakeCatalog();
   const promotions = new FakePromotions();
   const evaluator = new PromotionEvaluator(promotions as unknown as PromotionQueries);
-  const access = new CartAccess(carts, catalog, taxRates, new FakeTokens(), evaluator, ids);
+  const shipping = new FakeShipping();
+  const access = new CartAccess(
+    carts,
+    catalog,
+    taxRates,
+    new FakeTokens(),
+    evaluator,
+    shipping,
+    ubigeos,
+    ids,
+  );
   return {
     clock,
     carts,
@@ -226,6 +280,9 @@ function setup() {
     clear: new ClearCartHandler(access, carts, clock),
     merge: new MergeGuestCartHandler(access, carts, catalog, clock),
     purge: new PurgeGuestCartsHandler(carts, clock),
+    shipping,
+    chooseShipping: new ChooseCartShippingHandler(access, carts, ubigeos, clock),
+    clearShipping: new ClearCartShippingHandler(access, carts, clock),
   };
 }
 
@@ -371,6 +428,14 @@ describe('cart application', () => {
       t.carts.rows.set(id, { ...t.carts.rows.get(id)!, status: 'converted' });
     }
     expect(code(await t.clear.execute(new ClearCartCommand(customer)))).toBe('cart.not_active');
+    expect(
+      code(await t.chooseShipping.execute(new ChooseCartShippingCommand(customer, '150122', null))),
+    ).toBe('cart.not_active');
+    const converted = t.carts.rows.get(mine.cart.id!)!;
+    t.carts.rows.set(mine.cart.id!, { ...converted, shipping: { ubigeoCode: '150122', methodId: null } });
+    expect(code(await t.clearShipping.execute(new ClearCartShippingCommand(customer)))).toBe(
+      'cart.not_active',
+    );
     expect(code(await t.merge.execute(new MergeGuestCartCommand('customer-1', guestCart.cartToken!)))).toBe(
       'cart.not_active',
     );
@@ -465,7 +530,13 @@ describe('cart application', () => {
       { code: 'DIEZ', status: 'applied', reason: null, message: null, details: null },
     ]);
     expect(applied.cart.promotions).toEqual([
-      { promotionId: 'promo-1', name: '10 % en todo', couponCode: 'DIEZ', discountCents: 1180 },
+      {
+        promotionId: 'promo-1',
+        name: '10 % en todo',
+        promotionClass: 'order',
+        couponCode: 'DIEZ',
+        discountCents: 1180,
+      },
     ]);
     expect(applied.cart.lines.map((line) => [line.discountCents, line.netTotalCents])).toEqual([
       [590, 5310],
@@ -575,5 +646,128 @@ describe('cart application', () => {
     expect(!fourth.ok && fourth.error.code).toBe('cart.too_many_coupons');
     const typo = await t.removeCoupon.execute(new RemoveCartCouponCommand(customer, '¡!'));
     expect(!typo.ok && typo.error.code).toBe('cart.coupon_not_found');
+  });
+
+  it('cotiza el envío al distrito elegido, aplica el envío gratis y lo suma al total con su IGV', async () => {
+    const t = setup();
+    t.catalog.set('v1', { priceCents: 11800, weightGrams: 500 });
+    t.promotions.add({
+      code: 'ENVIO-GRATIS',
+      publicName: 'Envío gratis',
+      promotionClass: 'shipping',
+      action: { type: 'free_shipping', methodCodes: ['standard'] },
+      conditions: [{ type: 'min_subtotal', amountCents: 20000 }],
+      eligibility: { requiresAccount: false, firstOrderOnly: false, customerIds: [], ubigeoPrefixes: ['15'] },
+    });
+    const unknown = await t.chooseShipping.execute(new ChooseCartShippingCommand(customer, '999999', null));
+    expect(!unknown.ok && unknown.error.code).toBe('cart.ubigeo_not_found');
+
+    value(await t.add.execute(new AddCartItemCommand(customer, 'v1', 1)));
+    const chosen = value(
+      await t.chooseShipping.execute(new ChooseCartShippingCommand(customer, '150122', null)),
+    );
+    expect(t.shipping.requests.at(-1)).toMatchObject({
+      ubigeoCode: '150122',
+      parcel: { weightGrams: 500, merchandiseCents: 11800 },
+    });
+    expect(chosen.cart.shipping).toMatchObject({
+      ubigeo: { district: 'MIRAFLORES' },
+      covered: true,
+      selectedMethodId: 'm-standard',
+      options: [
+        { methodCode: 'standard', priceCents: 1000, discountCents: 0, finalPriceCents: 1000 },
+        { methodCode: 'express', priceCents: 2000, finalPriceCents: 2000 },
+      ],
+    });
+    // 118 + 10 de envío; IGV: 18 + 1.53 (envío gravado: base 8.47).
+    expect(chosen.cart.totals).toMatchObject({
+      shippingCents: 1000,
+      totalCents: 12800,
+      taxableCents: 10847,
+      igvCents: 1953,
+    });
+    expect(chosen.cart.promotionHints.map((hint) => hint.message)).toEqual([
+      'Te faltan S/ 82.00 para obtener Envío gratis',
+    ]);
+
+    // Con el mínimo: el estándar queda gratis y es el que se elige.
+    const two = value(await t.add.execute(new AddCartItemCommand(customer, 'v1', 1)));
+    expect(two.cart.shipping?.options.map((o) => [o.methodCode, o.finalPriceCents, o.promotionId])).toEqual([
+      ['standard', 0, 'promo-1'],
+      ['express', 2000, null],
+    ]);
+    expect(two.cart.totals).toMatchObject({ shippingCents: 0, totalCents: 23600 });
+    expect(two.cart.promotions).toEqual([
+      {
+        promotionId: 'promo-1',
+        name: 'Envío gratis',
+        promotionClass: 'shipping',
+        couponCode: null,
+        discountCents: 1000,
+      },
+    ]);
+    expect(t.shipping.requests.at(-1)?.parcel).toEqual({ weightGrams: 1000, merchandiseCents: 23600 });
+
+    // El cliente prefiere express: se respeta y paga su precio.
+    const express = value(
+      await t.chooseShipping.execute(new ChooseCartShippingCommand(customer, '150122', 'EXPRESS')),
+    );
+    expect(express.cart.shipping?.selectedMethodId).toBe('m-express');
+    expect(express.cart.totals.shippingCents).toBe(2000);
+    expect(express.cart.promotions).toEqual([]);
+    const unavailable = await t.chooseShipping.execute(
+      new ChooseCartShippingCommand(customer, '150122', 'drone'),
+    );
+    expect(!unavailable.ok && unavailable.error.code).toBe('cart.shipping_method_unavailable');
+
+    const cleared = value(await t.clearShipping.execute(new ClearCartShippingCommand(customer)));
+    expect(cleared.cart.shipping).toBeNull();
+    expect(cleared.cart.totals).toMatchObject({ shippingCents: null, totalCents: 23600 });
+    const again = value(await t.clearShipping.execute(new ClearCartShippingCommand(customer)));
+    expect(again.cart.shipping).toBeNull();
+  });
+
+  it('un cupón de envío necesita destino; fuera de cobertura no hay opciones y el peso desconocido se informa', async () => {
+    const t = setup();
+    t.catalog.set('v1');
+    t.promotions.add(
+      {
+        promotionClass: 'shipping',
+        action: { type: 'amount_off_shipping', amountCents: 500, methodCodes: [] },
+      },
+      'ENVIO5',
+    );
+    t.promotions.add(
+      { promotionClass: 'shipping', action: { type: 'free_shipping', methodCodes: [] } },
+      'ENVIOFREE',
+    );
+    value(await t.add.execute(new AddCartItemCommand(customer, 'v1', 1)));
+    const pending = value(await t.applyCoupon.execute(new ApplyCartCouponCommand(customer, 'ENVIO5')));
+    expect(pending.cart.coupons).toEqual([
+      expect.objectContaining({
+        code: 'ENVIO5',
+        status: 'not_applied',
+        reason: 'promotions.shipping_not_selected',
+      }),
+    ]);
+    const second = await t.applyCoupon.execute(new ApplyCartCouponCommand(customer, 'ENVIOFREE'));
+    expect(!second.ok && second.error.code).toBe('promotions.one_shipping_coupon');
+
+    const lima = value(
+      await t.chooseShipping.execute(new ChooseCartShippingCommand(customer, '150122', null)),
+    );
+    expect(lima.cart.coupons[0]?.status).toBe('applied');
+    expect(lima.cart.totals.shippingCents).toBe(500);
+    expect(t.shipping.requests.at(-1)?.parcel.weightGrams).toBeNull();
+
+    const guestCart = value(
+      await t.chooseShipping.execute(new ChooseCartShippingCommand(guest(null), '150122', null)),
+    );
+    expect(guestCart.cartToken).not.toBeNull();
+    expect(guestCart.cart.totals.shippingCents).toBeNull();
+    const merged = value(
+      await t.merge.execute(new MergeGuestCartCommand('customer-1', guestCart.cartToken!)),
+    );
+    expect(merged.cart.shipping?.ubigeo.code).toBe('150122');
   });
 });

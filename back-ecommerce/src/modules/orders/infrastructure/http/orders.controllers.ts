@@ -1,0 +1,304 @@
+import { createHash, timingSafeEqual } from 'node:crypto';
+import {
+  Body,
+  Controller,
+  Get,
+  Header,
+  Headers,
+  HttpCode,
+  Param,
+  Post,
+  Query,
+  Req,
+  Res,
+  UnauthorizedException,
+} from '@nestjs/common';
+import { CommandBus, QueryBus } from '@nestjs/cqrs';
+import {
+  ApiConflictResponse,
+  ApiCreatedResponse,
+  ApiExcludeController,
+  ApiHeader,
+  ApiNotFoundResponse,
+  ApiOkResponse,
+  ApiOperation,
+  ApiTags,
+  ApiUnprocessableEntityResponse,
+} from '@nestjs/swagger';
+import { DomainError, type Result } from '@commerce/kernel';
+import { type Request, type Response } from 'express';
+
+import { AppConfig } from '../../../../config/app-config';
+import { type AuthenticatedStaff } from '../../../../shared/application/auth';
+import {
+  CurrentStaff,
+  Public,
+  RequirePermissions,
+  StaffAuth,
+} from '../../../../shared/infrastructure/auth/staff-auth';
+import { DomainErrorException, unwrapOrThrow } from '../../../../shared/infrastructure/http/problem-details';
+import {
+  IDEMPOTENCY_KEY_HEADER,
+  IdempotentRequests,
+} from '../../../../shared/infrastructure/idempotency/idempotent-requests';
+import { type CartIdentity } from '../../../cart/application/cart-access';
+import { CART_TOKEN_HEADER } from '../../../cart/infrastructure/http/cart.controllers';
+import {
+  clientContext,
+  CurrentCustomer,
+  CustomerAuth,
+  MaybeCustomer,
+  OptionalCustomerAuth,
+} from '../../../customers/infrastructure/http/customer-auth';
+import { type VerifiedCustomer } from '../../../customers/infrastructure/security/customer-security';
+import { PlaceOrderCommand } from '../../application/checkout';
+import {
+  CancelOrderCommand,
+  type ExpireOrdersResult,
+  ExpireOrdersCommand,
+  GetOrderQuery,
+  ListOrdersQuery,
+  type OrderRequester,
+} from '../../application/order-commands';
+import { type OrderSummary } from '../../application/ports';
+import { type OrderProps } from '../../domain/order';
+import {
+  BackofficeOrderResponseDto,
+  CheckoutRequestDto,
+  ListOrdersQueryDto,
+  OrderListResponseDto,
+  OrderParamsDto,
+  OrderResponseDto,
+  StaffCancelOrderRequestDto,
+  StoreCancelOrderRequestDto,
+} from './order-dtos';
+
+function requesterOf(customer: VerifiedCustomer | null, token: string | undefined): OrderRequester {
+  return customer !== null
+    ? { kind: 'customer', customerId: customer.customerId }
+    : { kind: 'guest', cartToken: token?.trim() || null };
+}
+
+/**
+ * Checkout de la tienda (doc 04): crea el pedido `pending_payment` desde el carrito de quien pide
+ * (cliente con JWT o invitado con `X-Cart-Token`). Exige `Idempotency-Key` (un UUID por intento):
+ * repetir la petición devuelve el mismo pedido sin crear otro.
+ */
+@ApiTags('store-checkout')
+@Controller('store/checkout')
+@OptionalCustomerAuth()
+@ApiHeader({ name: 'X-Cart-Token', required: false, description: 'Token del carrito de invitado' })
+@ApiHeader({ name: 'Idempotency-Key', required: true, description: 'UUID nuevo por intento de confirmación' })
+export class StoreCheckoutController {
+  constructor(
+    private readonly commands: CommandBus,
+    private readonly idempotency: IdempotentRequests,
+  ) {}
+
+  @Post()
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({
+    summary: 'Confirma el carrito y crea el pedido pendiente de pago',
+    description:
+      'Recalcula precios, promociones (con el correo del invitado) y envío; si el total no es el que el cliente vio (`expectedTotalCents`) responde 409 `checkout.total_changed`. Congela líneas, descuentos, IGV, dirección, comprobante y envío, reserva los canjes de promociones y convierte el carrito. El pedido vence a los 30 minutos si no se paga.',
+  })
+  @ApiCreatedResponse({ type: OrderResponseDto })
+  @ApiConflictResponse({
+    description: 'Total cambiado, carrito cambiado, promoción agotada o petición en curso',
+  })
+  @ApiUnprocessableEntityResponse({ description: 'Datos inválidos, carrito no listo o sin envío' })
+  async place(
+    @MaybeCustomer() customer: VerifiedCustomer | null,
+    @Body() body: CheckoutRequestDto,
+    @Req() request: Request,
+    @Res({ passthrough: true }) response: Response,
+    @Headers(CART_TOKEN_HEADER) token?: string,
+    @Headers(IDEMPOTENCY_KEY_HEADER) idempotencyKey?: string,
+  ): Promise<OrderResponseDto> {
+    const checkout = CheckoutRequestDto.toRequest(body);
+    if (checkout === null) {
+      throw new DomainErrorException(
+        DomainError.validation(
+          'checkout.address_required',
+          'Indica la dirección de entrega: `shippingAddressId` (de tu libreta) o `shippingAddress`',
+        ),
+      );
+    }
+    const identity: CartIdentity =
+      customer !== null
+        ? { kind: 'customer', customerId: customer.customerId }
+        : { kind: 'guest', token: token?.trim() || null };
+    // La huella incluye quién pide (el token, hasheado) para que nadie repita la clave de otro.
+    const who =
+      identity.kind === 'customer'
+        ? `customer:${identity.customerId}`
+        : `guest:${createHash('sha256')
+            .update(identity.token ?? '')
+            .digest('hex')}`;
+    const outcome = await this.idempotency.run('checkout', idempotencyKey, { who, body }, 201, async () => {
+      const result = await this.commands.execute<PlaceOrderCommand, Result<OrderProps, DomainError>>(
+        new PlaceOrderCommand(identity, checkout, clientContext(request)),
+      );
+      return OrderResponseDto.from(unwrapOrThrow(result));
+    });
+    if (outcome.replayed) response.setHeader('Idempotent-Replayed', 'true');
+    return outcome.body;
+  }
+}
+
+/** Pedidos del cliente (con sesión) o del invitado (con el token del carrito que los originó). */
+@ApiTags('store-orders')
+@Controller('store/orders')
+@OptionalCustomerAuth()
+@ApiHeader({ name: 'X-Cart-Token', required: false, description: 'Token del carrito de invitado' })
+export class StoreOrdersController {
+  constructor(
+    private readonly commands: CommandBus,
+    private readonly queries: QueryBus,
+  ) {}
+
+  @Get()
+  @CustomerAuth()
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ summary: 'Mis pedidos (más recientes primero)' })
+  @ApiOkResponse({ type: OrderListResponseDto })
+  async list(
+    @CurrentCustomer() customer: VerifiedCustomer,
+    @Query() query: ListOrdersQueryDto,
+  ): Promise<OrderListResponseDto> {
+    const result = await this.queries.execute<ListOrdersQuery, { items: OrderSummary[]; total: number }>(
+      new ListOrdersQuery(
+        customer.customerId,
+        query.status ?? null,
+        query.q ?? null,
+        query.page,
+        query.pageSize,
+      ),
+    );
+    return OrderListResponseDto.from(result, query);
+  }
+
+  @Get(':orderId')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ summary: 'Detalle del pedido (página de confirmación y «mis pedidos»)' })
+  @ApiOkResponse({ type: OrderResponseDto })
+  @ApiNotFoundResponse({ description: 'No existe o no es de quien pide' })
+  async get(
+    @MaybeCustomer() customer: VerifiedCustomer | null,
+    @Param() params: OrderParamsDto,
+    @Headers(CART_TOKEN_HEADER) token?: string,
+  ): Promise<OrderResponseDto> {
+    const result = await this.queries.execute<GetOrderQuery, Result<OrderProps, DomainError>>(
+      new GetOrderQuery(params.orderId, requesterOf(customer, token)),
+    );
+    return OrderResponseDto.from(unwrapOrThrow(result));
+  }
+
+  @Post(':orderId/cancel')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ summary: 'Cancela un pedido pendiente de pago (libera los cupones)' })
+  @ApiOkResponse({ type: OrderResponseDto })
+  @ApiUnprocessableEntityResponse({ description: 'Ya pagado o ya cancelado' })
+  async cancel(
+    @MaybeCustomer() customer: VerifiedCustomer | null,
+    @Param() params: OrderParamsDto,
+    @Body() body: StoreCancelOrderRequestDto,
+    @Headers(CART_TOKEN_HEADER) token?: string,
+  ): Promise<OrderResponseDto> {
+    const result = await this.commands.execute<CancelOrderCommand, Result<OrderProps, DomainError>>(
+      new CancelOrderCommand(params.orderId, requesterOf(customer, token), body.reason ?? null, null),
+    );
+    return OrderResponseDto.from(unwrapOrThrow(result));
+  }
+}
+
+const READ = 'ecommerce:orders.read';
+const MANAGE = 'ecommerce:orders.manage';
+
+/** Pedidos en el backoffice (atención al cliente, ventas). */
+@ApiTags('backoffice · pedidos')
+@StaffAuth()
+@Controller('backoffice/orders')
+export class BackofficeOrdersController {
+  constructor(
+    private readonly commands: CommandBus,
+    private readonly queries: QueryBus,
+  ) {}
+
+  @Get()
+  @RequirePermissions(READ)
+  @ApiOperation({ summary: 'Busca pedidos por número o correo y estado' })
+  @ApiOkResponse({ type: OrderListResponseDto })
+  async list(@Query() query: ListOrdersQueryDto): Promise<OrderListResponseDto> {
+    const result = await this.queries.execute<ListOrdersQuery, { items: OrderSummary[]; total: number }>(
+      new ListOrdersQuery(null, query.status ?? null, query.q ?? null, query.page, query.pageSize),
+    );
+    return OrderListResponseDto.from(result, query);
+  }
+
+  @Get(':orderId')
+  @RequirePermissions(READ)
+  @ApiOperation({ summary: 'Pedido con historial completo y canjes' })
+  @ApiOkResponse({ type: BackofficeOrderResponseDto })
+  async get(
+    @CurrentStaff() staff: AuthenticatedStaff,
+    @Param() params: OrderParamsDto,
+  ): Promise<BackofficeOrderResponseDto> {
+    const result = await this.queries.execute<GetOrderQuery, Result<OrderProps, DomainError>>(
+      new GetOrderQuery(params.orderId, { kind: 'staff', staffId: staff.userId }),
+    );
+    return BackofficeOrderResponseDto.from(unwrapOrThrow(result));
+  }
+
+  @Post(':orderId/cancel')
+  @HttpCode(200)
+  @RequirePermissions(MANAGE)
+  @ApiOperation({ summary: 'Cancela un pedido pendiente de pago (con motivo y versión)' })
+  @ApiOkResponse({ type: BackofficeOrderResponseDto })
+  @ApiConflictResponse({ description: 'El pedido cambió (`orders.version_mismatch`)' })
+  async cancel(
+    @CurrentStaff() staff: AuthenticatedStaff,
+    @Param() params: OrderParamsDto,
+    @Body() body: StaffCancelOrderRequestDto,
+  ): Promise<BackofficeOrderResponseDto> {
+    const result = await this.commands.execute<CancelOrderCommand, Result<OrderProps, DomainError>>(
+      new CancelOrderCommand(
+        params.orderId,
+        { kind: 'staff', staffId: staff.userId },
+        body.reason,
+        body.version,
+      ),
+    );
+    return BackofficeOrderResponseDto.from(unwrapOrThrow(result));
+  }
+}
+
+/**
+ * Vencimiento de pedidos impagos para **Vercel Cron** (`vercel.json`), con
+ * `Authorization: Bearer $CRON_SECRET`. Sin secreto responde siempre 401.
+ */
+@ApiExcludeController()
+@Controller('internal/orders')
+export class OrderMaintenanceController {
+  constructor(
+    private readonly config: AppConfig,
+    private readonly commands: CommandBus,
+  ) {}
+
+  @Public()
+  @Get('expire')
+  async expire(@Headers('authorization') authorization?: string): Promise<ExpireOrdersResult> {
+    const secret = this.config.cronSecret;
+    if (secret === null || !sameText(authorization ?? '', `Bearer ${secret}`)) {
+      throw new UnauthorizedException('Token del Cron inválido');
+    }
+    return this.commands.execute<ExpireOrdersCommand, ExpireOrdersResult>(new ExpireOrdersCommand());
+  }
+}
+
+function sameText(a: string, b: string): boolean {
+  const left = Buffer.from(a);
+  const right = Buffer.from(b);
+  return left.length === right.length && timingSafeEqual(left, right);
+}

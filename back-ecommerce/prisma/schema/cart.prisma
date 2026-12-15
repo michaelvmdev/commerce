@@ -13,27 +13,32 @@ enum CartStatus {
 }
 
 model Cart {
-  id               String     @id @default(uuid(7)) @db.Uuid
+  id                 String     @id @default(uuid(7)) @db.Uuid
   /// Hash del token del invitado (cookie httpOnly vía BFF). Nulo si es autenticado.
-  tokenHash        String?    @unique @map("token_hash") @db.Char(64)
-  customerId       String?    @map("customer_id") @db.Uuid
-  status           CartStatus @default(active)
-  currency         String     @default("PEN") @db.Char(3)
-  channel          String     @default("web") @db.VarChar(20)
+  tokenHash          String?    @unique @map("token_hash") @db.Char(64)
+  customerId         String?    @map("customer_id") @db.Uuid
+  status             CartStatus @default(active)
+  currency           String     @default("PEN") @db.Char(3)
+  channel            String     @default("web") @db.VarChar(20)
   /// Email capturado en el checkout (campañas de abandono solo con consentimiento).
-  email            String?    @db.VarChar(254)
-  utm              Json?
-  lastActivityAt   DateTime   @default(now()) @map("last_activity_at") @db.Timestamptz(6)
-  abandonedAt      DateTime?  @map("abandoned_at") @db.Timestamptz(6)
-  convertedOrderId String?    @map("converted_order_id") @db.Uuid
-  mergedIntoCartId String?    @map("merged_into_cart_id") @db.Uuid
-  createdAt        DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt        DateTime   @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
-  version          Int        @default(0)
+  email              String?    @db.VarChar(254)
+  utm                Json?
+  lastActivityAt     DateTime   @default(now()) @map("last_activity_at") @db.Timestamptz(6)
+  abandonedAt        DateTime?  @map("abandoned_at") @db.Timestamptz(6)
+  convertedOrderId   String?    @map("converted_order_id") @db.Uuid
+  mergedIntoCartId   String?    @map("merged_into_cart_id") @db.Uuid
+  /// Destino elegido para cotizar el envío (distrito) y método; el checkout pide la dirección completa.
+  shippingUbigeoCode String?    @map("shipping_ubigeo_code") @db.Char(6)
+  shippingMethodId   String?    @map("shipping_method_id") @db.Uuid
+  createdAt          DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime   @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  version            Int        @default(0)
 
-  customer Customer?    @relation(fields: [customerId], references: [id])
-  lines    CartLine[]
-  coupons  CartCoupon[]
+  customer       Customer?       @relation(fields: [customerId], references: [id])
+  shippingUbigeo Ubigeo?         @relation(fields: [shippingUbigeoCode], references: [code])
+  shippingMethod ShippingMethod? @relation(fields: [shippingMethodId], references: [id], onDelete: SetNull)
+  lines          CartLine[]
+  coupons        CartCoupon[]
 
   @@unique([customerId], where: raw("status = 'active' AND customer_id IS NOT NULL"), map: "carts_one_active_per_customer_key")
   @@index([lastActivityAt], where: raw("status = 'active'"), map: "carts_active_activity_idx")

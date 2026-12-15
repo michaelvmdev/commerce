@@ -1,6 +1,13 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { type IdGenerator } from '@commerce/kernel';
+import {
+  UBIGEO_DIRECTORY,
+  type UbigeoDirectory,
+  type UbigeoPlace,
+} from '../../../shared/application/geography';
 import { ID_GENERATOR } from '../../../shared/application/tokens';
+import { type DeliveryWindow, type ShippingQuote } from '../../shipping/domain/shipping-quote';
+import { type ShippingMethodKind } from '../../shipping/domain/shipping-method';
 import { Cart, type QuantityRules } from '../domain/cart';
 import {
   type CartTotals,
@@ -10,14 +17,20 @@ import {
   type TaxCategory,
 } from '../domain/cart-pricing';
 import { CART_REPOSITORY, type CartRepository } from '../domain/repositories';
-import { type CouponOutcome } from '../../promotions/application/promotion-evaluator';
+import {
+  type CouponOutcome,
+  type PromotionEvaluation,
+  type ShippingRequest,
+} from '../../promotions/application/promotion-evaluator';
 import { type EngineResult } from '../../promotions/domain/promotion-engine';
 import {
   CART_CATALOG,
   CART_PROMOTIONS,
+  CART_SHIPPING,
   CART_TOKENS,
   type CartCatalog,
   type CartPromotions,
+  type CartShipping,
   type CartTokens,
   TAX_RATES,
   type TaxRates,
@@ -42,6 +55,7 @@ export interface LineDiscountView {
 export interface AppliedPromotionView {
   readonly promotionId: string;
   readonly name: string;
+  readonly promotionClass: 'product' | 'order' | 'shipping';
   readonly couponCode: string | null;
   readonly discountCents: number;
 }
@@ -78,6 +92,34 @@ export interface CartLineView {
   readonly issues: readonly LineIssue[];
 }
 
+/** Método de envío cotizado para el destino del carrito, con su promoción si la hay. */
+export interface ShippingOptionView {
+  readonly methodId: string;
+  readonly methodCode: string;
+  readonly name: string;
+  readonly kind: ShippingMethodKind;
+  readonly description: string | null;
+  /** Con IGV, antes de promociones. */
+  readonly priceCents: number;
+  readonly discountCents: number;
+  readonly finalPriceCents: number;
+  /** Entrega estimada en días hábiles (fechas de Lima). */
+  readonly delivery: DeliveryWindow;
+  readonly promotionId: string | null;
+  readonly couponCode: string | null;
+}
+
+export interface CartShippingView {
+  readonly ubigeo: UbigeoPlace;
+  /** Alguna zona activa cubre el distrito. */
+  readonly covered: boolean;
+  /** Zona que cubre el distrito (el pedido la guarda). */
+  readonly zoneCode: string | null;
+  readonly options: readonly ShippingOptionView[];
+  /** El elegido si sigue disponible; si no, el más barato con su promoción. */
+  readonly selectedMethodId: string | null;
+}
+
 export interface CartView {
   /** null mientras no exista el carrito. */
   readonly id: string | null;
@@ -91,6 +133,8 @@ export interface CartView {
   readonly coupons: readonly CouponOutcome[];
   /** «Te faltan S/ 23.10 para …». */
   readonly promotionHints: readonly PromotionHintView[];
+  /** Destino elegido para cotizar el envío y sus métodos; null si aún no hay. */
+  readonly shipping: CartShippingView | null;
   readonly igvRateBasisPoints: number;
   readonly checkoutReady: boolean;
 }
@@ -110,6 +154,8 @@ export class CartAccess {
     @Inject(TAX_RATES) private readonly taxRates: TaxRates,
     @Inject(CART_TOKENS) private readonly tokens: CartTokens,
     @Inject(CART_PROMOTIONS) private readonly promotions: CartPromotions,
+    @Inject(CART_SHIPPING) private readonly shipping: CartShipping,
+    @Inject(UBIGEO_DIRECTORY) private readonly ubigeos: UbigeoDirectory,
     @Inject(ID_GENERATOR) private readonly ids: IdGenerator,
   ) {}
 
@@ -146,14 +192,38 @@ export class CartAccess {
     return this.ids.next();
   }
 
-  async view(cart: Cart | null, now: Date): Promise<CartView> {
+  /** `email`: el del invitado en el checkout, para revalidar la elegibilidad de las promociones. */
+  async view(cart: Cart | null, now: Date, email: string | null = null): Promise<CartView> {
     const lines = cart?.lines ?? [];
-    const [offers, rate] = await Promise.all([
+    const selection = cart?.shipping ?? null;
+    const [offers, rate, place] = await Promise.all([
       this.catalog.offers([...new Set(lines.map((line) => line.variantId))], now),
       this.taxRates.igvBasisPoints(now),
+      selection === null ? Promise.resolve(null) : this.ubigeos.find(selection.ubigeoCode),
     ]);
-    // Pasos 3–5 del recálculo: promociones sobre las líneas que se pueden comprar (sin regalos).
+    // Pasos 3–6 del recálculo: promociones sobre las líneas que se pueden comprar (sin regalos)
+    // y envío al destino elegido, cotizado con la mercadería ya descontada.
     const base = priceCart(lines, offers, rate);
+    const quoted: { value: ShippingQuote | null } = { value: null };
+    const shippingRequest: ShippingRequest | null =
+      selection === null
+        ? null
+        : {
+            ubigeoCode: selection.ubigeoCode,
+            selectedMethodId: selection.methodId,
+            quote: async (merchandiseNetCents) => {
+              quoted.value = await this.shipping.quote({
+                ubigeoCode: selection.ubigeoCode,
+                parcel: { weightGrams: parcelWeight(base.lines), merchandiseCents: merchandiseNetCents },
+                now,
+              });
+              return quoted.value.options.map((option) => ({
+                methodId: option.methodId,
+                methodCode: option.methodCode,
+                priceCents: option.priceCents,
+              }));
+            },
+          };
     const evaluation = await this.promotions.evaluate({
       lines: base.lines.flatMap((priced) =>
         priced.unitPriceCents === null || priced.offer === null || priced.line.isGift
@@ -171,11 +241,18 @@ export class CartAccess {
       ),
       couponCodes: cart?.couponCodes ?? [],
       customerId: cart?.customerId ?? null,
+      email,
       now,
+      shipping: shippingRequest,
     });
     const { result } = evaluation;
     const discounts = new Map(result.lines.map((line) => [line.lineId, line.discountCents]));
-    const priced = priceCart(lines, offers, rate, discounts);
+    const shippingView =
+      selection === null
+        ? null
+        : toShippingView(selection.ubigeoCode, place, quoted.value, evaluation.shipping);
+    const chosen = shippingView?.options.find((option) => option.methodId === shippingView.selectedMethodId);
+    const priced = priceCart(lines, offers, rate, discounts, chosen?.finalPriceCents ?? null);
     const names = promotionNames(result);
     return {
       id: cart?.id ?? null,
@@ -186,6 +263,7 @@ export class CartAccess {
       promotions: result.applied.map((applied) => ({
         promotionId: applied.promotionId,
         name: applied.publicName,
+        promotionClass: applied.promotionClass,
         couponCode: applied.couponCode,
         discountCents: applied.discountCents,
       })),
@@ -196,10 +274,54 @@ export class CartAccess {
         missingCents: hint.missingCents,
         message: hint.message,
       })),
+      shipping: shippingView,
       igvRateBasisPoints: priced.igvRateBasisPoints,
       checkoutReady: priced.checkoutReady,
     };
   }
+}
+
+/** Peso del paquete: suma de las líneas que se pueden comprar; null si alguna no tiene peso. */
+function parcelWeight(lines: readonly PricedLine[]): number | null {
+  let total = 0;
+  for (const { line, offer, unitPriceCents } of lines) {
+    if (offer === null || unitPriceCents === null) continue;
+    if (offer.weightGrams === null) return null;
+    total += offer.weightGrams * line.quantity;
+  }
+  return total;
+}
+
+function toShippingView(
+  ubigeoCode: string,
+  place: UbigeoPlace | null,
+  quote: ShippingQuote | null,
+  promotions: PromotionEvaluation['shipping'],
+): CartShippingView {
+  const byMethod = new Map(promotions.offers.map((offer) => [offer.methodId, offer]));
+  return {
+    ubigeo: place ?? { code: ubigeoCode, department: '', province: '', district: '' },
+    covered: quote !== null && quote.zone !== null,
+    zoneCode: quote?.zone?.code ?? null,
+    options: (quote?.options ?? []).map((option) => {
+      const discount = byMethod.get(option.methodId);
+      const discountCents = discount?.discountCents ?? 0;
+      return {
+        methodId: option.methodId,
+        methodCode: option.methodCode,
+        name: option.name,
+        kind: option.kind,
+        description: option.description,
+        priceCents: option.priceCents,
+        discountCents,
+        finalPriceCents: option.priceCents - discountCents,
+        delivery: option.delivery,
+        promotionId: discount?.promotionId ?? null,
+        couponCode: discount?.couponCode ?? null,
+      };
+    }),
+    selectedMethodId: promotions.selectedMethodId,
+  };
 }
 
 function promotionNames(result: EngineResult): Map<string, string> {

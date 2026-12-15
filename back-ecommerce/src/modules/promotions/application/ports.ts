@@ -44,6 +44,12 @@ export interface ProductFacts {
   readonly tags: readonly string[];
 }
 
+/** Cliente con cuenta, o invitado identificado solo por el correo que da en el checkout. */
+export interface ShopperIdentity {
+  readonly customerId: string | null;
+  readonly email: string | null;
+}
+
 export interface PromotionSummary {
   readonly id: string;
   readonly code: string;
@@ -85,8 +91,11 @@ export interface PromotionQueries {
   activeAutomatic(now: Date): Promise<PromotionProps[]>;
   /** Códigos existentes (normalizados) con su promoción. */
   couponCodes(codes: readonly string[]): Promise<{ code: CouponCodeRecord; promotion: PromotionProps }[]>;
-  /** Pedidos pagados del cliente y sus canjes (reservados o confirmados) por promoción. */
-  shopper(customerId: string, promotionIds: readonly string[]): Promise<Shopper>;
+  /**
+   * Pedidos pagados y canjes (reservados o confirmados) por promoción: del cliente o, para un
+   * invitado en el checkout, de su correo (doc 03 §4.3).
+   */
+  shopper(who: ShopperIdentity, promotionIds: readonly string[]): Promise<Shopper>;
   productFacts(productIds: readonly string[]): Promise<Map<string, ProductFacts>>;
   list(filter: PromotionListFilter, now: Date): Promise<{ items: PromotionSummary[]; total: number }>;
   couponCodesOf(promotionId: string): Promise<CouponCodeView[]>;

@@ -74,6 +74,8 @@ async function write(tx: Prisma.TransactionClient, cart: Cart): Promise<void> {
     status: s.status,
     lastActivityAt: s.lastActivityAt,
     mergedIntoCartId: s.mergedIntoCartId,
+    shippingUbigeoCode: s.shipping?.ubigeoCode ?? null,
+    shippingMethodId: s.shipping?.methodId ?? null,
   };
   const exists = await tx.cart.findUnique({ where: { id: s.id }, select: { id: true } });
   if (exists === null) {
@@ -133,6 +135,10 @@ function toCart(row: CartRow): Cart {
       addedAt: line.addedAt,
     })),
     coupons: row.coupons.map((coupon) => ({ code: coupon.code, addedAt: coupon.addedAt })),
+    shipping:
+      row.shippingUbigeoCode === null
+        ? null
+        : { ubigeoCode: row.shippingUbigeoCode, methodId: row.shippingMethodId },
   };
   return Cart.restore(props);
 }
@@ -188,6 +194,7 @@ export class PrismaCartCatalog implements CartCatalog {
           rules: { min: row.minPerOrder, max: row.maxPerOrder, step: row.quantityStep },
           availableQuantity: row.availability?.availableQuantity ?? null,
           allowBackorder: row.availability?.allowBackorder ?? false,
+          weightGrams: row.weightGrams,
         };
         return [row.id, offer];
       }),

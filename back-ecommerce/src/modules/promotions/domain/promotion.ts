@@ -2,11 +2,11 @@ import { AggregateRoot, DomainError, err, ok, type Result } from '@commerce/kern
 
 /**
  * Promoción (doc 03): regla declarativa — a quién, cuándo, con qué condiciones y qué beneficio —
- * que evalúa el motor (`promotion-engine.ts`). Núcleo actual: clases `product` y `order`,
- * disparo automático o por cupón. Envío, regalos y packs llegan con sus módulos.
+ * que evalúa el motor (`promotion-engine.ts`; las de envío, `shipping-promotions.ts`). Clases
+ * `product`, `order` y `shipping`, disparo automático o por cupón. Regalos y packs vendrán después.
  */
 
-export type PromotionClass = 'product' | 'order';
+export type PromotionClass = 'product' | 'order' | 'shipping';
 export type PromotionTrigger = 'automatic' | 'coupon';
 /** Estado guardado; `scheduled`/`expired` se derivan de la vigencia (`effectiveStatus`). */
 export type PromotionStatus = 'draft' | 'active' | 'paused' | 'archived';
@@ -19,7 +19,14 @@ export type PromotionAction =
   | { readonly type: 'buy_x_get_y'; readonly buy: number; readonly get: number; readonly getPercent: number }
   | { readonly type: 'percentage_off_order'; readonly percent: number }
   | { readonly type: 'amount_off_order'; readonly amountCents: number }
-  | { readonly type: 'tiered_order'; readonly tiers: readonly OrderTier[] };
+  | { readonly type: 'tiered_order'; readonly tiers: readonly OrderTier[] }
+  /** Envío gratis; `methodCodes` vacío = cualquier método (si no, solo esos: `standard`…). */
+  | { readonly type: 'free_shipping'; readonly methodCodes: readonly string[] }
+  | {
+      readonly type: 'amount_off_shipping';
+      readonly amountCents: number;
+      readonly methodCodes: readonly string[];
+    };
 
 /** Escalón de pedido: desde `minSubtotalCents`, un monto fijo o un porcentaje (todos del mismo tipo). */
 export interface OrderTier {
@@ -50,6 +57,8 @@ export interface PromotionEligibility {
   readonly firstOrderOnly: boolean;
   /** Lista cerrada de clientes (vacía = todos). */
   readonly customerIds: readonly string[];
+  /** Solo envíos a estos prefijos de Ubigeo (vacío = a todo el país). Solo promociones de envío. */
+  readonly ubigeoPrefixes: readonly string[];
 }
 
 export interface PromotionDefinition {
@@ -108,10 +117,24 @@ export const PROMOTION_LIMITS = {
   customers: 500,
   tiers: 10,
   bxgyGroup: 20,
+  methodCodes: 20,
+  ubigeoPrefixes: 200,
 } as const;
 
 const CODE_PATTERN = /^[A-Z0-9][A-Z0-9_-]*$/;
 const PRODUCT_ACTIONS = new Set(['percentage_off', 'amount_off_each', 'fixed_price', 'buy_x_get_y']);
+const SHIPPING_ACTIONS = new Set(['free_shipping', 'amount_off_shipping']);
+const METHOD_CODE_PATTERN = /^[a-z0-9][a-z0-9_-]{1,39}$/;
+
+const classOf = (action: PromotionAction): PromotionClass =>
+  PRODUCT_ACTIONS.has(action.type) ? 'product' : SHIPPING_ACTIONS.has(action.type) ? 'shipping' : 'order';
+
+/** Prefijo de Ubigeo: departamento (2), provincia (4) o distrito (6), sin «00» intermedios. */
+export function isUbigeoPrefix(prefix: string): boolean {
+  if (!/^\d{2}(\d{2}){0,2}$/.test(prefix)) return false;
+  const department = Number(prefix.slice(0, 2));
+  return department >= 1 && department <= 25 && !/^(\d{2})*00/.test(prefix.slice(2));
+}
 
 const invalid = (code: string, message: string, details?: Record<string, unknown>) =>
   err(DomainError.validation(code, message, details));
@@ -171,12 +194,28 @@ export function validateDefinition(input: PromotionDefinition): Result<Promotion
   if (!action.ok) return action;
   const conditions = validateConditions(input.conditions);
   if (!conditions.ok) return conditions;
+  if (input.promotionClass === 'shipping' && input.targets.length > 0) {
+    return invalid('promotions.invalid_target', 'Las promociones de envío no llevan filtros de productos');
+  }
   const targets = validateTargets(input.targets, action.value);
   if (!targets.ok) return targets;
 
   const customerIds = [...new Set(input.eligibility.customerIds)];
   if (customerIds.length > PROMOTION_LIMITS.customers) {
     return invalid('promotions.too_many_customers', 'Hasta 500 clientes por promoción');
+  }
+  const ubigeoPrefixes = [...new Set(input.eligibility.ubigeoPrefixes.map((prefix) => prefix.trim()))].sort();
+  if (ubigeoPrefixes.length > 0 && input.promotionClass !== 'shipping') {
+    return invalid(
+      'promotions.invalid_eligibility',
+      'La restricción por destino (Ubigeo) es solo para promociones de envío',
+    );
+  }
+  if (ubigeoPrefixes.length > PROMOTION_LIMITS.ubigeoPrefixes || !ubigeoPrefixes.every(isUbigeoPrefix)) {
+    return invalid(
+      'promotions.invalid_eligibility',
+      'Hasta 200 prefijos de Ubigeo de 2 (departamento), 4 (provincia) o 6 dígitos (distrito)',
+    );
   }
 
   return ok({
@@ -194,6 +233,7 @@ export function validateDefinition(input: PromotionDefinition): Result<Promotion
       requiresAccount:
         input.eligibility.requiresAccount || input.eligibility.firstOrderOnly || customerIds.length > 0,
       customerIds,
+      ubigeoPrefixes,
     },
   });
 }
@@ -202,7 +242,7 @@ function validateAction(
   action: PromotionAction,
   promotionClass: PromotionClass,
 ): Result<PromotionAction, DomainError> {
-  if (PRODUCT_ACTIONS.has(action.type) !== (promotionClass === 'product')) {
+  if (classOf(action) !== promotionClass) {
     return invalid(
       'promotions.action_class_mismatch',
       `La acción ${action.type} no corresponde a la clase ${promotionClass}`,
@@ -240,6 +280,20 @@ function validateAction(
     }
     case 'tiered_order':
       return validateTiers(action.tiers).ok ? ok(action) : invalidTiers();
+    case 'free_shipping':
+    case 'amount_off_shipping': {
+      const methodCodes = [...new Set(action.methodCodes.map((code) => code.trim().toLowerCase()))].sort();
+      if (
+        methodCodes.length > PROMOTION_LIMITS.methodCodes ||
+        !methodCodes.every((c) => METHOD_CODE_PATTERN.test(c))
+      ) {
+        return invalid('promotions.invalid_action', 'Hasta 20 códigos de método de envío (p. ej. standard)');
+      }
+      if (action.type === 'amount_off_shipping' && !cents(action.amountCents)) {
+        return invalid('promotions.invalid_action', 'El descuento en el envío debe ser un monto positivo');
+      }
+      return ok({ ...action, methodCodes });
+    }
   }
 }
 

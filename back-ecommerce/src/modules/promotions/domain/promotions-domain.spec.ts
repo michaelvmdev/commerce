@@ -44,7 +44,7 @@ function definition(overrides: Partial<PromotionDefinition> = {}): PromotionDefi
     conditions: [],
     action: { type: 'percentage_off', percent: 20 },
     targets: [],
-    eligibility: { requiresAccount: false, firstOrderOnly: false, customerIds: [] },
+    eligibility: { requiresAccount: false, firstOrderOnly: false, customerIds: [], ubigeoPrefixes: [] },
     ...overrides,
   };
 }
@@ -93,7 +93,12 @@ describe('definición de promoción', () => {
         code: ' cyber-polos_26 ',
         name: '  Cyber  ',
         description: '   ',
-        eligibility: { requiresAccount: false, firstOrderOnly: false, customerIds: ['c1', 'c1'] },
+        eligibility: {
+          requiresAccount: false,
+          firstOrderOnly: false,
+          customerIds: ['c1', 'c1'],
+          ubigeoPrefixes: [],
+        },
         targets: [
           { role: 'apply', kind: 'tag', refId: ' Verano ', exclude: false },
           { role: 'apply', kind: 'tag', refId: 'verano', exclude: false },
@@ -206,6 +211,7 @@ describe('definición de promoción', () => {
           requiresAccount: true,
           firstOrderOnly: false,
           customerIds: Array.from({ length: 501 }, (_, i) => `c${i}`),
+          ubigeoPrefixes: [],
         },
       },
       'promotions.too_many_customers',
@@ -792,7 +798,14 @@ describe('elegibilidad y cupones', () => {
       'requiere cuenta',
       () =>
         problemOf(
-          promotion({ eligibility: { requiresAccount: true, firstOrderOnly: false, customerIds: [] } }),
+          promotion({
+            eligibility: {
+              requiresAccount: true,
+              firstOrderOnly: false,
+              customerIds: [],
+              ubigeoPrefixes: [],
+            },
+          }),
           null,
           GUEST_SHOPPER,
         ),
@@ -802,7 +815,14 @@ describe('elegibilidad y cupones', () => {
       'cliente fuera de la lista',
       () =>
         problemOf(
-          promotion({ eligibility: { requiresAccount: true, firstOrderOnly: false, customerIds: ['c9'] } }),
+          promotion({
+            eligibility: {
+              requiresAccount: true,
+              firstOrderOnly: false,
+              customerIds: ['c9'],
+              ubigeoPrefixes: [],
+            },
+          }),
         ),
       'promotions.code_not_found',
     ],
@@ -810,7 +830,9 @@ describe('elegibilidad y cupones', () => {
       'no es su primera compra',
       () =>
         problemOf(
-          promotion({ eligibility: { requiresAccount: true, firstOrderOnly: true, customerIds: [] } }),
+          promotion({
+            eligibility: { requiresAccount: true, firstOrderOnly: true, customerIds: [], ubigeoPrefixes: [] },
+          }),
           code(),
           { ...customer, paidOrders: 2 },
         ),
@@ -854,10 +876,11 @@ describe('elegibilidad y cupones', () => {
     if (typeof message === 'string') expect(result?.message).toBe(message);
   });
 
-  it('un invitado no tiene usos previos que contar', () => {
+  it('un invitado sin correo no tiene usos que contar; en el checkout cuentan los de su correo', () => {
     const props = promotion({ usageLimitPerCustomer: 1 });
+    expect(problemOf(props, null, GUEST_SHOPPER)).toBeNull();
     expect(
-      problemOf(props, null, { ...GUEST_SHOPPER, usageByPromotion: new Map([[props.id, 5]]) }),
-    ).toBeNull();
+      problemOf(props, null, { ...GUEST_SHOPPER, usageByPromotion: new Map([[props.id, 1]]) })?.code,
+    ).toBe('promotions.already_used');
   });
 });

@@ -7,6 +7,11 @@ import {
   type EngineResult,
   evaluatePromotions,
 } from '../domain/promotion-engine';
+import {
+  evaluateShippingPromotions,
+  type ShippingOffer,
+  type ShippingPromotionResult,
+} from '../domain/shipping-promotions';
 import { PROMOTION_QUERIES, type PromotionQueries } from './ports';
 
 /** Línea del carrito ya valorizada (solo las que se pueden comprar; sin regalos). */
@@ -36,8 +41,18 @@ export interface CouponOutcome {
 }
 
 export interface PromotionEvaluation {
+  /** Descuentos de las líneas; `applied`, `rejected` y `hints` incluyen también las de envío. */
   readonly result: EngineResult;
   readonly coupons: readonly CouponOutcome[];
+  readonly shipping: ShippingPromotionResult;
+}
+
+/** Destino elegido para cotizar el envío (módulo `shipping`). */
+export interface ShippingRequest {
+  readonly ubigeoCode: string;
+  readonly selectedMethodId: string | null;
+  /** Cotiza con la mercadería ya descontada (las tarifas por monto del pedido la usan). */
+  quote(merchandiseNetCents: number): Promise<readonly ShippingOffer[]>;
 }
 
 export interface EvaluationInput {
@@ -45,12 +60,17 @@ export interface EvaluationInput {
   /** Códigos en el orden en que se ingresaron (el primero de pedido tiene preferencia). */
   readonly couponCodes: readonly string[];
   readonly customerId: string | null;
+  /** Correo del invitado en el checkout: revalida primera compra y usos por cliente. */
+  readonly email?: string | null;
   readonly now: Date;
+  /** null = sin destino: solo se informan las condiciones de las promociones de envío. */
+  readonly shipping: ShippingRequest | null;
 }
 
 /**
  * Arma las candidatas (automáticas vigentes + las de los códigos) y corre el motor (doc 03 §6).
- * Máximo **un cupón de clase pedido** (doc 12 §6, decisión 1) y un código por promoción.
+ * Máximo **un cupón de clase pedido** (doc 12 §6, decisión 1), uno de envío y un código por
+ * promoción. Las de envío se evalúan después, con la cotización del destino elegido.
  */
 @Injectable()
 export class PromotionEvaluator {
@@ -66,10 +86,11 @@ export class PromotionEvaluator {
       productIds.length === 0 ? Promise.resolve(new Map()) : this.queries.productFacts(productIds),
     ]);
     const promotionIds = [...automatic.map((p) => p.id), ...records.map((r) => r.promotion.id)];
+    const email = input.email ?? null;
     const shopper =
-      input.customerId === null
+      input.customerId === null && email === null
         ? GUEST_SHOPPER
-        : await this.queries.shopper(input.customerId, [...new Set(promotionIds)]);
+        : await this.queries.shopper({ customerId: input.customerId, email }, [...new Set(promotionIds)]);
 
     const candidates: EngineCandidate[] = [];
     for (const promotion of automatic) {
@@ -80,6 +101,7 @@ export class PromotionEvaluator {
     const invalid = new Map<string, CouponOutcome>();
     const seenPromotions = new Set<string>();
     let orderCoupon: string | null = null;
+    let shippingCoupon: string | null = null;
     for (const { raw, code } of normalized) {
       const label = code ?? raw;
       const record = code === null ? undefined : records.find((r) => r.code.code === code);
@@ -115,6 +137,19 @@ export class PromotionEvaluator {
         }
         orderCoupon = label;
       }
+      if (record.promotion.promotionClass === 'shipping') {
+        if (shippingCoupon !== null) {
+          invalid.set(
+            label,
+            outcome(label, 'invalid', {
+              code: 'promotions.one_shipping_coupon',
+              message: `Solo puedes usar un cupón de envío por pedido: quita ${shippingCoupon} para usar este`,
+            }),
+          );
+          continue;
+        }
+        shippingCoupon = label;
+      }
       seenPromotions.add(record.promotion.id);
       candidates.push(check.candidate);
     }
@@ -133,7 +168,30 @@ export class PromotionEvaluator {
         discounted: line.compareAtPriceCents !== null && line.compareAtPriceCents > line.unitPriceCents,
       };
     });
-    const result = evaluatePromotions(lines, candidates);
+    const engine = evaluatePromotions(lines, candidates);
+
+    // Envío (doc 03 §3.6): después de producto y pedido, con el destino y la cotización.
+    const subtotal = lines.reduce((sum, line) => sum + line.unitPriceCents * line.quantity, 0);
+    const productDiscount = engine.applied
+      .filter((applied) => applied.promotionClass === 'product')
+      .reduce((sum, applied) => sum + applied.discountCents, 0);
+    const offers = input.shipping === null ? [] : await input.shipping.quote(subtotal - engine.discountCents);
+    const appliedIds = new Set(engine.applied.map((applied) => applied.promotionId));
+    const shipping = evaluateShippingPromotions({
+      candidates: candidates.filter((c) => c.promotion.promotionClass === 'shipping'),
+      ubigeoCode: input.shipping?.ubigeoCode ?? null,
+      offers,
+      selectedMethodId: input.shipping?.selectedMethodId ?? null,
+      merchandiseCents: subtotal - productDiscount,
+      units: lines.reduce((sum, line) => sum + line.quantity, 0),
+      applied: candidates.flatMap((c) => (appliedIds.has(c.promotion.id) ? [c.promotion] : [])),
+    });
+    const result: EngineResult = {
+      ...engine,
+      applied: [...engine.applied, ...(shipping.applied === null ? [] : [shipping.applied])],
+      rejected: [...engine.rejected, ...shipping.rejected],
+      hints: [...engine.hints, ...shipping.hints],
+    };
 
     const coupons = normalized.map(({ raw, code }): CouponOutcome => {
       const label = code ?? raw;
@@ -152,7 +210,7 @@ export class PromotionEvaluator {
         },
       );
     });
-    return { result, coupons };
+    return { result, coupons, shipping };
   }
 }
 

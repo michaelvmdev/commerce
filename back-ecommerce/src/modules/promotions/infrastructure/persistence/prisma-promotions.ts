@@ -13,6 +13,7 @@ import {
   type PromotionQueries,
   type PromotionRepository,
   type PromotionSummary,
+  type ShopperIdentity,
 } from '../../application/ports';
 import { type CouponCodeRecord, type Shopper } from '../../domain/eligibility';
 import {
@@ -56,6 +57,8 @@ const actionSchema = z.discriminatedUnion('type', [
       }),
     ),
   }),
+  z.object({ type: z.literal('free_shipping'), methodCodes: z.array(z.string()) }),
+  z.object({ type: z.literal('amount_off_shipping'), amountCents: cents, methodCodes: z.array(z.string()) }),
 ]);
 
 const WITH_RULES = {
@@ -94,7 +97,7 @@ function toProps(row: PromotionRow): PromotionProps {
     name: row.name,
     publicName: row.publicName,
     description: row.description,
-    promotionClass: row.class === 'order' ? 'order' : 'product',
+    promotionClass: row.class === 'order' || row.class === 'shipping' ? row.class : 'product',
     trigger: row.trigger,
     priority: row.priority,
     startsAt: row.startsAt,
@@ -125,6 +128,9 @@ function toProps(row: PromotionRow): PromotionProps {
       customerIds: row.eligibility.flatMap((e) =>
         e.kind === 'customer' && !e.exclude && e.value !== null ? [e.value] : [],
       ),
+      ubigeoPrefixes: row.eligibility
+        .flatMap((e) => (e.kind === 'ubigeo_prefix' && !e.exclude && e.value !== null ? [e.value] : []))
+        .sort(),
     },
     status: toStatus(row.status),
     usedCount: row.usedCount,
@@ -192,10 +198,14 @@ async function writeRules(tx: Prisma.TransactionClient, s: PromotionProps): Prom
       })),
     });
   }
-  const eligibility: { kind: 'authenticated' | 'first_order' | 'customer'; value: string | null }[] = [
+  const eligibility: {
+    kind: 'authenticated' | 'first_order' | 'customer' | 'ubigeo_prefix';
+    value: string | null;
+  }[] = [
     ...(s.eligibility.requiresAccount ? [{ kind: 'authenticated' as const, value: null }] : []),
     ...(s.eligibility.firstOrderOnly ? [{ kind: 'first_order' as const, value: null }] : []),
     ...s.eligibility.customerIds.map((id) => ({ kind: 'customer' as const, value: id })),
+    ...s.eligibility.ubigeoPrefixes.map((prefix) => ({ kind: 'ubigeo_prefix' as const, value: prefix })),
   ];
   if (eligibility.length > 0) {
     await tx.promotionEligibility.createMany({
@@ -331,15 +341,18 @@ export class PrismaPromotionQueries implements PromotionQueries {
     }));
   }
 
-  async shopper(customerId: string, promotionIds: readonly string[]): Promise<Shopper> {
+  async shopper(who: ShopperIdentity, promotionIds: readonly string[]): Promise<Shopper> {
+    const { customerId } = who;
+    // Con cuenta: su historial; invitado: el de su correo (los pedidos guardan el correo en minúsculas).
+    const owner = customerId !== null ? { customerId } : { email: who.email ?? '' };
     const [paidOrders, usage] = await Promise.all([
-      this.prisma.order.count({ where: { customerId, paidAt: { not: null } } }),
+      this.prisma.order.count({ where: { ...owner, paidAt: { not: null } } }),
       promotionIds.length === 0
         ? Promise.resolve([])
         : this.prisma.redemption.groupBy({
             by: ['promotionId'],
             where: {
-              customerId,
+              ...owner,
               promotionId: { in: [...promotionIds] },
               status: { in: ['reserved', 'confirmed'] },
             },
@@ -420,7 +433,7 @@ export class PrismaPromotionQueries implements PromotionQueries {
         id: row.id,
         code: row.code,
         name: row.name,
-        promotionClass: row.class === 'order' ? 'order' : 'product',
+        promotionClass: row.class === 'order' || row.class === 'shipping' ? row.class : 'product',
         trigger: row.trigger,
         status: effectiveStatus(
           { status: toStatus(row.status), startsAt: row.startsAt, endsAt: row.endsAt },

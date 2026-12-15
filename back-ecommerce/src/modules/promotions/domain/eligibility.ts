@@ -30,9 +30,9 @@ export interface CouponCodeRecord {
 /** Quién compra: cliente con cuenta (y su historial) o invitado. */
 export interface Shopper {
   readonly customerId: string | null;
-  /** Pedidos pagados previos (0 para un invitado: se revalida en el checkout con su correo). */
+  /** Pedidos pagados previos (de un invitado: los de su correo, ya en el checkout). */
   readonly paidOrders: number;
-  /** Canjes reservados o confirmados del cliente por promoción. */
+  /** Canjes reservados o confirmados del cliente (o del correo del invitado) por promoción. */
   readonly usageByPromotion: ReadonlyMap<string, number>;
 }
 
@@ -124,7 +124,7 @@ export function checkCandidate(
   ) {
     return problem('promotions.usage_limit_reached', `${what} alcanzó su límite de usos`);
   }
-  const used = shopper.customerId === null ? 0 : (shopper.usageByPromotion.get(promotion.id) ?? 0);
+  const used = shopper.usageByPromotion.get(promotion.id) ?? 0;
   if (promotion.usageLimitPerCustomer !== null && used >= promotion.usageLimitPerCustomer) {
     return problem(
       'promotions.already_used',

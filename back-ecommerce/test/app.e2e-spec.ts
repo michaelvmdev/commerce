@@ -2091,5 +2091,604 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
         );
       });
     });
+
+    describe('envíos: ubigeos, backoffice, direcciones y cotización en el carrito', () => {
+      const SHIPPING = '/api/v1/backoffice/shipping';
+      const DAY = 86_400_000;
+      const as = (token: string) => ({ Authorization: `Bearer ${token}` });
+      const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+      let writer: string;
+      let standardId: string;
+      let expressId: string;
+
+      beforeAll(async () => {
+        writer = await issuer.sign({
+          permissions: ['ecommerce:shipping_rates.write', 'ecommerce:promotions.write'],
+        });
+        // El catálogo completo del INEI llega con su semilla; aquí solo los distritos de la prueba.
+        await prisma().ubigeo.createMany({
+          data: [
+            ['150101', 'LIMA', 'LIMA', 'LIMA'],
+            ['150122', 'LIMA', 'LIMA', 'MIRAFLORES'],
+            ['040101', 'AREQUIPA', 'AREQUIPA', 'AREQUIPA'],
+          ].map(([code, department, province, district]) => ({
+            code: code!,
+            departmentCode: code!.slice(0, 2),
+            provinceCode: code!.slice(0, 4),
+            department: department!,
+            province: province!,
+            district: district!,
+          })),
+          skipDuplicates: true,
+        });
+      });
+
+      it('la tienda arma los selectores encadenados de Ubigeo', async () => {
+        const departments = await http().get('/api/v1/store/ubigeos/departments').expect(200);
+        expect(departments.headers['cache-control']).toContain('s-maxage=86400');
+        expect(departments.body).toEqual([
+          { code: '04', name: 'AREQUIPA' },
+          { code: '15', name: 'LIMA' },
+        ]);
+        const provinces = await http().get('/api/v1/store/ubigeos/departments/15/provinces').expect(200);
+        expect(provinces.body).toEqual([{ code: '1501', name: 'LIMA' }]);
+        const districts = await http().get('/api/v1/store/ubigeos/provinces/1501/districts').expect(200);
+        expect(districts.body).toEqual([
+          { code: '150101', name: 'LIMA' },
+          { code: '150122', name: 'MIRAFLORES' },
+        ]);
+        await http().get('/api/v1/store/ubigeos/provinces/15/districts').expect(422);
+      });
+
+      it('el backoffice administra métodos y zonas con tarifas, permiso y versión', async () => {
+        await http().get(`${SHIPPING}/methods`).expect(401);
+        const outsider = await issuer.sign({ permissions: ['ecommerce:catalog.write'] });
+        await http().get(`${SHIPPING}/methods`).set(as(outsider)).expect(403);
+
+        const methods = await http().get(`${SHIPPING}/methods`).set(as(writer)).expect(200);
+        const standard = methods.body.find((m: { code: string }) => m.code === 'standard');
+        const express = methods.body.find((m: { code: string }) => m.code === 'express');
+        expect(standard).toMatchObject({ kind: 'home_delivery', isActive: true, requiresAddress: true });
+        expect(express).toMatchObject({ isActive: false, version: 0 });
+        standardId = standard.id;
+        expressId = express.id;
+
+        // Activar express (la semilla lo deja apagado); el código y el tipo no se cambian.
+        const { id: _id, requiresAddress: _r, version: _v, ...definition } = express;
+        const activated = await http()
+          .put(`${SHIPPING}/methods/${expressId}`)
+          .set(as(writer))
+          .send({ ...definition, isActive: true, cutoffTime: '23:59', preparationDays: 0, version: 0 })
+          .expect(200);
+        expect(activated.body).toEqual({ id: expressId, version: 1 });
+        const stale = await http()
+          .put(`${SHIPPING}/methods/${expressId}`)
+          .set(as(writer))
+          .send({ ...definition, version: 0 })
+          .expect(409);
+        expect(stale.body.code).toBe('shipping.version_mismatch');
+        const locked = await http()
+          .put(`${SHIPPING}/methods/${expressId}`)
+          .set(as(writer))
+          .send({ ...definition, kind: 'same_day', version: 1 })
+          .expect(409);
+        expect(locked.body.code).toBe('shipping.method_locked');
+        const dup = await http()
+          .post(`${SHIPPING}/methods`)
+          .set(as(writer))
+          .send({ code: 'STANDARD', name: 'Otro', kind: 'home_delivery' })
+          .expect(409);
+        expect(dup.body.code).toBe('shipping.code_taken');
+
+        const rate = (methodId: string, priceCents: number, transitDaysMax: number) => ({
+          methodId,
+          priceCents,
+          transitDaysMin: 1,
+          transitDaysMax,
+        });
+        const zone = {
+          code: 'lima-metro',
+          name: 'Lima Metropolitana',
+          ubigeoPrefixes: ['1501', '150122'],
+          rates: [
+            rate(standardId, 1000, 2),
+            { ...rate(standardId, 0, 2), type: 'order_value', minOrderCents: 50000 },
+            rate(expressId, 2000, 1),
+          ],
+        };
+        const ghost = await http()
+          .post(`${SHIPPING}/zones`)
+          .set(as(writer))
+          .send({ ...zone, rates: [rate('0193a1b2-c3d4-7e5f-8a6b-0000000000ff', 1, 1)] })
+          .expect(422);
+        expect(ghost.body.code).toBe('shipping.method_not_found');
+        const badPrefix = await http()
+          .post(`${SHIPPING}/zones`)
+          .set(as(writer))
+          .send({ ...zone, ubigeoPrefixes: ['99'] })
+          .expect(422);
+        expect(badPrefix.body.code).toBe('shipping.invalid_prefixes');
+
+        const created = await http().post(`${SHIPPING}/zones`).set(as(writer)).send(zone).expect(201);
+        expect(created.body.version).toBe(0);
+        const detail = await http().get(`${SHIPPING}/zones/${created.body.id}`).set(as(writer)).expect(200);
+        expect(detail.body).toMatchObject({ code: 'LIMA-METRO', ubigeoPrefixes: ['1501', '150122'] });
+        expect(detail.body.rates).toHaveLength(3);
+        const updated = await http()
+          .put(`${SHIPPING}/zones/${created.body.id}`)
+          .set(as(writer))
+          .send({ ...zone, ubigeoPrefixes: ['1501'], version: 0 })
+          .expect(200);
+        expect(updated.body.version).toBe(1);
+        const list = await http().get(`${SHIPPING}/zones`).set(as(writer)).expect(200);
+        expect(list.body).toEqual([
+          expect.objectContaining({ code: 'LIMA-METRO', prefixCount: 1, rateCount: 3, version: 1 }),
+        ]);
+        await http()
+          .get(`${SHIPPING}/zones/0193a1b2-c3d4-7e5f-8a6b-0000000000ff`)
+          .set(as(writer))
+          .expect(404);
+      });
+
+      it('el cliente administra sus direcciones con Ubigeo', async () => {
+        const ADDRESSES = '/api/v1/customers/me/addresses';
+        await http().get(ADDRESSES).expect(401);
+        const address = {
+          label: 'Casa',
+          recipientName: 'Rosa Quispe',
+          phone: '987654321',
+          ubigeoCode: '150122',
+          addressLine1: 'Av. Larco 1234, dpto. 501',
+          reference: 'Frente al parque',
+        };
+        const home = await asCustomer(http().post(ADDRESSES)).send(address).expect(201);
+        expect(home.body).toMatchObject({
+          phone: '+51987654321',
+          ubigeo: { code: '150122', district: 'MIRAFLORES' },
+          isDefaultShipping: true,
+          isDefaultBilling: true,
+        });
+        const unknown = await asCustomer(http().post(ADDRESSES))
+          .send({ ...address, ubigeoCode: '250199' })
+          .expect(422);
+        expect(unknown.body.code).toBe('customers.ubigeo_not_found');
+        const office = await asCustomer(http().post(ADDRESSES))
+          .send({ ...address, label: 'Oficina', ubigeoCode: '150101', makeDefaultShipping: true })
+          .expect(201);
+        await asCustomer(http().put(`${ADDRESSES}/${home.body.id}`))
+          .send({ ...address, addressLine2: 'Torre B' })
+          .expect(200);
+        await asCustomer(http().post(`${ADDRESSES}/${home.body.id}/default`))
+          .send({ billing: true })
+          .expect(200);
+        const listed = await asCustomer(http().get(ADDRESSES)).expect(200);
+        expect(
+          listed.body.map((a: { label: string; isDefaultShipping: boolean }) => [
+            a.label,
+            a.isDefaultShipping,
+          ]),
+        ).toEqual([
+          ['Oficina', true],
+          ['Casa', false],
+        ]);
+        await asCustomer(http().delete(`${ADDRESSES}/${office.body.id}`)).expect(204);
+        const after = await asCustomer(http().get(ADDRESSES)).expect(200);
+        expect(after.body).toEqual([
+          expect.objectContaining({ label: 'Casa', isDefaultShipping: true, addressLine2: 'Torre B' }),
+        ]);
+        await asCustomer(http().delete(`${ADDRESSES}/${office.body.id}`)).expect(404);
+      });
+
+      it('el carrito cotiza el envío al distrito, aplica el envío gratis y lo suma al total', async () => {
+        const created = await cart().add(MUG_BLUE, 1).expect(200);
+        const token = created.body.cartToken as string;
+        const merchandise = created.body.cart.totals.totalCents as number;
+
+        const unknown = await http()
+          .put('/api/v1/store/cart/shipping')
+          .set('X-Cart-Token', token)
+          .send({ ubigeoCode: '250199' })
+          .expect(422);
+        expect(unknown.body.code).toBe('cart.ubigeo_not_found');
+
+        const quoted = await http()
+          .put('/api/v1/store/cart/shipping')
+          .set('X-Cart-Token', token)
+          .send({ ubigeoCode: '150122' })
+          .expect(200);
+        const { shipping, totals } = quoted.body.cart;
+        expect(shipping).toMatchObject({
+          ubigeo: { code: '150122', district: 'MIRAFLORES' },
+          covered: true,
+          selectedMethodId: standardId,
+          options: [
+            { methodCode: 'standard', priceCents: 1000, finalPriceCents: 1000 },
+            { methodCode: 'express', priceCents: 2000, finalPriceCents: 2000 },
+          ],
+        });
+        expect(shipping.options[0].delivery.from).toMatch(ISO_DATE);
+        expect(totals).toMatchObject({ shippingCents: 1000, totalCents: merchandise + 1000 });
+
+        const express = await http()
+          .put('/api/v1/store/cart/shipping')
+          .set('X-Cart-Token', token)
+          .send({ ubigeoCode: '150122', methodCode: 'express' })
+          .expect(200);
+        expect(express.body.cart.totals.shippingCents).toBe(2000);
+        const unavailable = await http()
+          .put('/api/v1/store/cart/shipping')
+          .set('X-Cart-Token', token)
+          .send({ ubigeoCode: '150122', methodCode: 'drone' })
+          .expect(422);
+        expect(unavailable.body.code).toBe('cart.shipping_method_unavailable');
+
+        const outside = await http()
+          .put('/api/v1/store/cart/shipping')
+          .set('X-Cart-Token', token)
+          .send({ ubigeoCode: '040101' })
+          .expect(200);
+        expect(outside.body.cart.shipping).toMatchObject({
+          covered: false,
+          options: [],
+          selectedMethodId: null,
+        });
+        expect(outside.body.cart.totals.shippingCents).toBeNull();
+
+        // Envío gratis automático para Lima con el estándar.
+        const terms = await prisma().legalDocumentVersion.findFirstOrThrow({
+          where: { publishedAt: { not: null } },
+        });
+        const freeShipping = {
+          code: 'ENVIO-GRATIS-LIMA',
+          name: 'Envío gratis Lima',
+          publicName: 'Envío gratis en Lima',
+          promotionClass: 'shipping',
+          trigger: 'automatic',
+          startsAt: new Date(Date.now() - DAY).toISOString(),
+          endsAt: new Date(Date.now() + 30 * DAY).toISOString(),
+          termsVersionId: terms.id,
+          action: { type: 'free_shipping', methodCodes: ['standard'] },
+          eligibility: { ubigeoPrefixes: ['15'] },
+        };
+        const withTargets = await http()
+          .post('/api/v1/backoffice/promotions')
+          .set(as(writer))
+          .send({ ...freeShipping, targets: [{ kind: 'tag', refId: 'verano' }] })
+          .expect(422);
+        expect(withTargets.body.code).toBe('promotions.invalid_target');
+        const promo = await http()
+          .post('/api/v1/backoffice/promotions')
+          .set(as(writer))
+          .send(freeShipping)
+          .expect(201);
+        const stored = await http()
+          .get(`/api/v1/backoffice/promotions/${promo.body.id}`)
+          .set(as(writer))
+          .expect(200);
+        expect(stored.body).toMatchObject({
+          promotionClass: 'shipping',
+          action: { type: 'free_shipping', methodCodes: ['standard'] },
+          eligibility: { ubigeoPrefixes: ['15'] },
+        });
+        await http()
+          .post(`/api/v1/backoffice/promotions/${promo.body.id}/activate`)
+          .set(as(writer))
+          .send({ version: 0 })
+          .expect(200);
+
+        const free = await http()
+          .put('/api/v1/store/cart/shipping')
+          .set('X-Cart-Token', token)
+          .send({ ubigeoCode: '150122' })
+          .expect(200);
+        expect(free.body.cart.shipping.options[0]).toMatchObject({
+          methodCode: 'standard',
+          discountCents: 1000,
+          finalPriceCents: 0,
+          promotionId: promo.body.id,
+        });
+        expect(free.body.cart.totals).toMatchObject({ shippingCents: 0, totalCents: merchandise });
+        expect(free.body.cart.promotions).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ name: 'Envío gratis en Lima', discountCents: 1000 }),
+          ]),
+        );
+        const fresh = await cart(token).get().expect(200);
+        expect(fresh.body.shipping).toMatchObject({
+          selectedMethodId: standardId,
+        });
+
+        const cleared = await http()
+          .delete('/api/v1/store/cart/shipping')
+          .set('X-Cart-Token', token)
+          .expect(200);
+        expect(cleared.body.cart.shipping).toBeNull();
+      });
+    });
+
+    describe('checkout y pedidos', () => {
+      const CHECKOUT = '/api/v1/store/checkout';
+      const as = (token: string) => ({ Authorization: `Bearer ${token}` });
+      const boleta = { kind: 'boleta', documentType: 'dni', documentNumber: '45678912', name: 'Luis Pérez' };
+      const address = {
+        recipientName: 'Luis Pérez',
+        phone: '912345678',
+        ubigeoCode: '150122',
+        addressLine1: 'Calle Berlín 456',
+        reference: 'Portón negro',
+      };
+
+      async function guestCartWithShipping() {
+        const created = await cart().add(MUG_BLUE, 2).expect(200);
+        const token = created.body.cartToken as string;
+        const quoted = await http()
+          .put('/api/v1/store/cart/shipping')
+          .set('X-Cart-Token', token)
+          .send({ ubigeoCode: '150122' })
+          .expect(200);
+        return { token, view: quoted.body.cart };
+      }
+
+      it('el invitado confirma con Idempotency-Key: pedido congelado, canjes reservados y carrito convertido', async () => {
+        const empty = await http()
+          .post(CHECKOUT)
+          .set('Idempotency-Key', 'e2e-empty-cart-0001')
+          .send({
+            contact: { email: 'x@example.com' },
+            shippingAddress: address,
+            invoice: boleta,
+            acceptTerms: true,
+            expectedTotalCents: 0,
+          })
+          .expect(422);
+        expect(empty.body.code).toBe('checkout.cart_empty');
+
+        const { token, view } = await guestCartWithShipping();
+        const body = {
+          contact: { email: 'Luis.Perez@Example.com', phone: '912345678' },
+          shippingAddress: address,
+          invoice: boleta,
+          acceptTerms: true,
+          expectedTotalCents: view.totals.totalCents as number,
+          customerNote: 'Llamar antes',
+        };
+        const post = (key: string | null, payload: object = body) => {
+          const req = http().post(CHECKOUT).set('X-Cart-Token', token);
+          return (key === null ? req : req.set('Idempotency-Key', key)).send(payload);
+        };
+
+        expect((await post(null).expect(422)).body.code).toBe('idempotency.key_required');
+        const noAddress = await post('e2e-checkout-0001', { ...body, shippingAddress: undefined }).expect(
+          422,
+        );
+        expect(noAddress.body.code).toBe('checkout.address_required');
+        const changed = await post('e2e-checkout-0001', { ...body, expectedTotalCents: 1 }).expect(409);
+        expect(changed.body).toMatchObject({ code: 'checkout.total_changed' });
+        expect(changed.body.details.totalCents).toBe(view.totals.totalCents);
+
+        // La clave se liberó al fallar: se reintenta con ella y el cuerpo corregido.
+        const placed = await post('e2e-checkout-0001').expect(201);
+        const order = placed.body;
+        expect(order).toMatchObject({
+          status: 'pending_payment',
+          paymentStatus: 'pending',
+          fulfillmentStatus: 'unfulfilled',
+          email: 'luis.perez@example.com',
+          customerName: 'Luis Pérez',
+          phone: '+51912345678',
+          customerNote: 'Llamar antes',
+          shippingAddress: { district: 'MIRAFLORES', reference: 'Portón negro', phone: '+51912345678' },
+          invoice: { kind: 'boleta', documentType: 'dni', documentNumber: '45678912', fiscalAddress: null },
+          shipping: { methodCode: 'standard', priceCents: 1000, discountCents: 1000, finalPriceCents: 0 },
+          totals: {
+            itemsSubtotalCents: view.totals.subtotalCents,
+            shippingCents: 1000,
+            shippingDiscountCents: 1000,
+          },
+          timeline: [expect.objectContaining({ type: 'order.placed', toStatus: 'pending_payment' })],
+        });
+        expect(order.number).toBeGreaterThanOrEqual(10001);
+        expect(order.totals.totalCents).toBe(view.totals.totalCents);
+        expect(order.lines).toEqual([
+          expect.objectContaining({
+            sku: 'TAZA-AZUL',
+            quantity: 2,
+            unitPriceCents: view.lines[0].unitPriceCents,
+            taxCategory: 'gravado',
+          }),
+        ]);
+        expect(order.totals.taxCents).toBeGreaterThan(0);
+        expect(new Date(order.expiresAt).getTime() - new Date(order.placedAt).getTime()).toBe(30 * 60_000);
+        const freeShipping = await prisma().promotion.findFirstOrThrow({
+          where: { code: 'ENVIO-GRATIS-LIMA' },
+        });
+        expect(order.promotions).toEqual(
+          expect.arrayContaining([{ promotionId: freeShipping.id, couponCode: null, discountCents: 1000 }]),
+        );
+        expect(
+          (await prisma().promotion.findUniqueOrThrow({ where: { id: freeShipping.id } })).reservedCount,
+        ).toBe(1);
+
+        // Repetir con la misma clave devuelve el mismo pedido; con otro cuerpo es un error.
+        const replay = await post('e2e-checkout-0001').expect(201);
+        expect(replay.headers['idempotent-replayed']).toBe('true');
+        expect(replay.body.id).toBe(order.id);
+        expect(
+          (await post('e2e-checkout-0001', { ...body, customerNote: 'otra' }).expect(422)).body.code,
+        ).toBe('idempotency.key_reused');
+        expect(await prisma().order.count({ where: { email: 'luis.perez@example.com' } })).toBe(1);
+
+        // El carrito quedó convertido: el invitado ya no lo ve y no puede volver a confirmarlo.
+        expect((await cart(token).get().expect(200)).body.id).toBeNull();
+        expect((await post('e2e-checkout-0002').expect(422)).body.code).toBe('checkout.cart_empty');
+
+        // El invitado ve su pedido solo con el token de su carrito.
+        const seen = await http()
+          .get(`/api/v1/store/orders/${order.id}`)
+          .set('X-Cart-Token', token)
+          .expect(200);
+        expect(seen.body.id).toBe(order.id);
+        await http().get(`/api/v1/store/orders/${order.id}`).expect(404);
+        await http().get(`/api/v1/store/orders/${order.id}`).set('X-Cart-Token', 'otro').expect(404);
+        await http().get('/api/v1/store/orders/no-es-uuid').expect(422);
+
+        const cancelled = await http()
+          .post(`/api/v1/store/orders/${order.id}/cancel`)
+          .set('X-Cart-Token', token)
+          .send({})
+          .expect(200);
+        expect(cancelled.body).toMatchObject({
+          status: 'cancelled',
+          cancelReason: 'Cancelado por el cliente',
+        });
+        expect(cancelled.body.timeline.map((e: { type: string }) => e.type)).toEqual([
+          'order.placed',
+          'order.cancelled',
+        ]);
+        const again = await http()
+          .post(`/api/v1/store/orders/${order.id}/cancel`)
+          .set('X-Cart-Token', token)
+          .send({})
+          .expect(422);
+        expect(again.body.code).toBe('orders.cannot_cancel');
+        expect(
+          (await prisma().promotion.findUniqueOrThrow({ where: { id: freeShipping.id } })).reservedCount,
+        ).toBe(0);
+        expect((await prisma().redemption.findFirstOrThrow({ where: { orderId: order.id } })).status).toBe(
+          'released',
+        );
+      });
+
+      it('el cliente confirma con su libreta y factura; lo ve en sus pedidos y el backoffice lo gestiona', async () => {
+        await asCustomer(http().delete('/api/v1/store/cart')).expect(200);
+        await asCustomer(http().post('/api/v1/store/cart/items'))
+          .send({ variantId: MUG_RED, quantity: 1 })
+          .expect(200);
+        await asCustomer(http().post('/api/v1/store/cart/items'))
+          .send({ variantId: BOOK_V, quantity: 1 })
+          .expect(200);
+        const quoted = await asCustomer(http().put('/api/v1/store/cart/shipping'))
+          .send({ ubigeoCode: '150122', methodCode: 'express' })
+          .expect(200);
+        const saved = await asCustomer(http().post('/api/v1/customers/me/addresses'))
+          .send({
+            recipientName: 'Rosa Quispe',
+            phone: '987654321',
+            ubigeoCode: '150122',
+            addressLine1: 'Av. Larco 1001',
+          })
+          .expect(201);
+        const factura = {
+          kind: 'factura',
+          documentType: 'ruc',
+          documentNumber: '20100070970',
+          name: 'Cafetería Barranco S.A.C.',
+          fiscalAddress: 'Jr. Unión 200, Lima',
+        };
+        const body = {
+          contact: {},
+          shippingAddressId: saved.body.id,
+          invoice: factura,
+          acceptTerms: true,
+          expectedTotalCents: quoted.body.cart.totals.totalCents,
+        };
+        const noTerms = await asCustomer(http().post(CHECKOUT))
+          .set('Idempotency-Key', 'e2e-customer-0000')
+          .send({ ...body, acceptTerms: false })
+          .expect(422);
+        expect(noTerms.body.code).toBe('checkout.terms_required');
+        const badRuc = await asCustomer(http().post(CHECKOUT))
+          .set('Idempotency-Key', 'e2e-customer-0000')
+          .send({ ...body, invoice: { ...factura, documentNumber: '20100070971' } })
+          .expect(422);
+        expect(badRuc.body.code).toBe('ruc.invalid_check_digit');
+
+        const placed = await asCustomer(http().post(CHECKOUT))
+          .set('Idempotency-Key', 'e2e-customer-0001')
+          .send(body)
+          .expect(201);
+        const order = placed.body;
+        expect(order).toMatchObject({
+          email: 'rosa.quispe@correo.pe',
+          customerName: 'Rosa Quispe',
+          phone: '+51987654321',
+          invoice: {
+            kind: 'factura',
+            name: 'Cafetería Barranco S.A.C.',
+            fiscalAddress: 'Jr. Unión 200, Lima',
+          },
+          shipping: { methodCode: 'express', priceCents: 2000, finalPriceCents: 2000 },
+        });
+        const book = order.lines.find((line: { sku: string }) => line.sku === 'LIBRO-COCINA');
+        expect(book).toMatchObject({ taxCategory: 'exonerado', taxCents: 0 });
+        const terms = await prisma().order.findUniqueOrThrow({ where: { id: order.id } });
+        expect(terms.termsVersionId).not.toBeNull();
+
+        // Otro cliente con el mismo token no lo ve; el dueño sí, en el detalle y en su lista.
+        const mine = await asCustomer(http().get('/api/v1/store/orders')).expect(200);
+        expect(mine.body).toMatchObject({
+          total: 1,
+          items: [{ id: order.id, number: order.number, itemCount: 2 }],
+        });
+        await http().get('/api/v1/store/orders').expect(401);
+        await asCustomer(http().get(`/api/v1/store/orders/${order.id}`)).expect(200);
+
+        // Backoffice: permiso, búsqueda por número, detalle completo y cancelación con versión.
+        const reader = await issuer.sign({ permissions: ['ecommerce:orders.read'] });
+        const manager = await issuer.sign({
+          permissions: ['ecommerce:orders.read', 'ecommerce:orders.manage'],
+        });
+        await http()
+          .get('/api/v1/backoffice/orders')
+          .set(as(await issuer.sign({ permissions: [] })))
+          .expect(403);
+        const found = await http()
+          .get('/api/v1/backoffice/orders')
+          .query({ q: `#${order.number}` })
+          .set(as(reader))
+          .expect(200);
+        expect(found.body).toMatchObject({
+          total: 1,
+          items: [{ id: order.id, email: 'rosa.quispe@correo.pe' }],
+        });
+        const byEmail = await http()
+          .get('/api/v1/backoffice/orders')
+          .query({ q: 'ROSA.QUISPE', status: 'pending_payment' })
+          .set(as(reader))
+          .expect(200);
+        expect(byEmail.body.total).toBe(1);
+        const detail = await http().get(`/api/v1/backoffice/orders/${order.id}`).set(as(reader)).expect(200);
+        expect(detail.body).toMatchObject({
+          customerId: expect.any(String),
+          events: [expect.objectContaining({ type: 'order.placed', actorType: 'customer' })],
+        });
+        await http()
+          .post(`/api/v1/backoffice/orders/${order.id}/cancel`)
+          .set(as(reader))
+          .send({ reason: 'Fraude', version: 0 })
+          .expect(403);
+        const stale = await http()
+          .post(`/api/v1/backoffice/orders/${order.id}/cancel`)
+          .set(as(manager))
+          .send({ reason: 'Fraude', version: 5 })
+          .expect(409);
+        expect(stale.body.code).toBe('orders.version_mismatch');
+
+        // El Cron vence los impagos pasado el plazo.
+        await prisma().order.update({
+          where: { id: order.id },
+          data: { expiresAt: new Date(Date.now() - 1000) },
+        });
+        await http().get('/api/v1/internal/orders/expire').expect(401);
+        const expired = await http()
+          .get('/api/v1/internal/orders/expire')
+          .set('Authorization', `Bearer ${CRON_SECRET}`)
+          .expect(200);
+        expect(expired.body.expired).toBe(1);
+        const after = await http().get(`/api/v1/backoffice/orders/${order.id}`).set(as(manager)).expect(200);
+        expect(after.body).toMatchObject({ status: 'cancelled', cancelledBy: 'system', version: 1 });
+        expect(after.body.events.at(-1)).toMatchObject({ type: 'order.expired', actorType: 'system' });
+      });
+    });
   });
 });

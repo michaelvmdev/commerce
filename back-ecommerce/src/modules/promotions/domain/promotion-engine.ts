@@ -138,8 +138,10 @@ const reject = (
 
 export function evaluatePromotions(
   lines: readonly EngineLine[],
-  candidates: readonly EngineCandidate[],
+  all: readonly EngineCandidate[],
 ): EngineResult {
+  // Las de envío van después, con el destino y los métodos (`shipping-promotions.ts`).
+  const candidates = all.filter((c) => c.promotion.promotionClass !== 'shipping');
   const ordinary = candidates.filter((c) => !c.promotion.exclusive);
   const exclusives = candidates.filter((c) => c.promotion.exclusive);
 
@@ -448,15 +450,36 @@ function conditionsMet(
   promotion: PromotionProps,
   base: readonly Unit[],
 ): { ok: true } | { ok: false; outcome: Outcome } {
-  if (promotion.conditions.length === 0) return { ok: true };
   const subtotal = base.reduce((sum, unit) => sum + unit.conditionNetCents, 0);
+  const failure = firstConditionFailure(promotion, subtotal, base.length);
+  return failure === null ? { ok: true } : { ok: false, outcome: failure };
+}
+
+function firstConditionFailure(
+  promotion: PromotionProps,
+  subtotal: number,
+  quantity: number,
+): Outcome | null {
   const failures: Outcome[] = [];
   for (const condition of promotion.conditions) {
-    const failure = conditionFailure(condition, subtotal, base.length);
-    if (failure === null && promotion.conditionLogic === 'any') return { ok: true };
+    const failure = conditionFailure(condition, subtotal, quantity);
+    if (failure === null && promotion.conditionLogic === 'any') return null;
     if (failure !== null) failures.push(failure);
   }
-  return failures.length === 0 ? { ok: true } : { ok: false, outcome: failures[0]! };
+  return failures[0] ?? null;
+}
+
+/**
+ * Condiciones de una promoción sin filtros de productos (las de envío): `subtotal` después de los
+ * descuentos de producto y `quantity` en unidades. Null si se cumplen.
+ */
+export function conditionsProblem(
+  promotion: PromotionProps,
+  subtotal: number,
+  quantity: number,
+): { rejection: Omit<RejectedPromotion, 'promotionId' | 'couponCode'>; missingCents?: number } | null {
+  const failure = firstConditionFailure(promotion, subtotal, quantity);
+  return failure === null || failure.ok ? null : failure;
 }
 
 function conditionFailure(condition: PromotionCondition, subtotal: number, quantity: number): Outcome | null {
@@ -523,6 +546,10 @@ function computeAction(
       const off = tier.amountCents ?? roundHalfUpDiv(net * tier.percent!, 100);
       return spread(base, Math.min(off, net));
     }
+    case 'free_shipping':
+    case 'amount_off_shipping':
+      // Nunca llegan aquí: se evalúan en `shipping-promotions.ts`.
+      return result;
   }
 }
 

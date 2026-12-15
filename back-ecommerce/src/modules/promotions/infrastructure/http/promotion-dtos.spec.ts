@@ -38,7 +38,7 @@ describe('toDefinition (DTO → dominio)', () => {
       conditions: [],
       action: { type: 'percentage_off', percent: 10 },
       targets: [],
-      eligibility: { requiresAccount: false, firstOrderOnly: false, customerIds: [] },
+      eligibility: { requiresAccount: false, firstOrderOnly: false, customerIds: [], ubigeoPrefixes: [] },
     });
   });
 
@@ -69,7 +69,7 @@ describe('toDefinition (DTO → dominio)', () => {
         { kind: 'tag', refId: 'verano' },
         { role: 'get', kind: 'brand', refId: 'b1', exclude: true },
       ],
-      eligibility: { firstOrderOnly: true, customerIds: ['c1'] },
+      eligibility: { firstOrderOnly: true, customerIds: ['c1'], ubigeoPrefixes: ['15'] },
     });
     expect(definition).toMatchObject({
       description: 'Solo hoy',
@@ -85,7 +85,12 @@ describe('toDefinition (DTO → dominio)', () => {
         { role: 'apply', kind: 'tag', refId: 'verano', exclude: false },
         { role: 'get', kind: 'brand', refId: 'b1', exclude: true },
       ],
-      eligibility: { requiresAccount: false, firstOrderOnly: true, customerIds: ['c1'] },
+      eligibility: {
+        requiresAccount: false,
+        firstOrderOnly: true,
+        customerIds: ['c1'],
+        ubigeoPrefixes: ['15'],
+      },
     });
   });
 
@@ -127,6 +132,12 @@ describe('toDefinition (DTO → dominio)', () => {
       },
     ],
     [{ type: 'tiered_order' }, { type: 'tiered_order', tiers: [] }],
+    [{ type: 'free_shipping' }, { type: 'free_shipping', methodCodes: [] }],
+    [
+      { type: 'amount_off_shipping', amountCents: 500, methodCodes: ['express'] },
+      { type: 'amount_off_shipping', amountCents: 500, methodCodes: ['express'] },
+    ],
+    [{ type: 'amount_off_shipping' }, { type: 'amount_off_shipping', amountCents: NaN, methodCodes: [] }],
   ])('acción %o', (action: ActionDto, expected: unknown) => {
     expect(toDefinition(base(action)).action).toEqual(expected);
   });

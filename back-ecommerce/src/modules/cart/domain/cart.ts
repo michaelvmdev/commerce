@@ -53,6 +53,15 @@ export interface CartCouponProps {
   readonly addedAt: Date;
 }
 
+/**
+ * Destino (distrito) y método para cotizar el envío desde el carrito (doc 04 §2.2: el total con
+ * envío se ve antes del checkout). `methodId` null = el más barato que se ofrezca.
+ */
+export interface CartShippingProps {
+  readonly ubigeoCode: string;
+  readonly methodId: string | null;
+}
+
 export interface CartProps {
   readonly id: string;
   /** SHA-256 del token del invitado; null en un carrito de cliente. */
@@ -65,6 +74,7 @@ export interface CartProps {
   readonly version: number;
   readonly lines: readonly CartLineProps[];
   readonly coupons: readonly CartCouponProps[];
+  readonly shipping: CartShippingProps | null;
 }
 
 /** Resultado de fusionar el carrito de invitado al iniciar sesión. */
@@ -152,6 +162,7 @@ export class Cart extends AggregateRoot {
       version: 0,
       lines: [],
       coupons: [],
+      shipping: null,
     });
   }
 
@@ -172,6 +183,9 @@ export class Cart extends AggregateRoot {
   }
   get savedLines(): readonly CartLineProps[] {
     return this.props.lines.filter((line) => line.savedForLater);
+  }
+  get shipping(): CartShippingProps | null {
+    return this.props.shipping;
   }
   /** En el orden en que se ingresaron. */
   get couponCodes(): readonly string[] {
@@ -367,6 +381,24 @@ export class Cart extends AggregateRoot {
     return ok(undefined);
   }
 
+  /** Elige el destino y, si quiere, el método (el módulo `shipping` valida que exista y cubra). */
+  chooseShipping(selection: CartShippingProps, now: Date): Result<void, DomainError> {
+    const active = this.assertActive();
+    if (!active.ok) return active;
+    if (!/^\d{6}$/.test(selection.ubigeoCode)) {
+      return err(DomainError.validation('cart.invalid_ubigeo', 'El Ubigeo del distrito tiene 6 dígitos'));
+    }
+    this.props = { ...this.props, shipping: { ...selection }, lastActivityAt: now };
+    return ok(undefined);
+  }
+
+  clearShipping(now: Date): Result<void, DomainError> {
+    const active = this.assertActive();
+    if (!active.ok) return active;
+    this.props = { ...this.props, shipping: null, lastActivityAt: now };
+    return ok(undefined);
+  }
+
   /** El carrito de invitado pasa a ser del cliente que inició sesión (no tenía uno activo). */
   adoptBy(customerId: string, now: Date): Result<void, DomainError> {
     const active = this.assertActive();
@@ -423,7 +455,8 @@ export class Cart extends AggregateRoot {
       if (coupons.length >= CART_LIMITS.coupons) break;
       if (!coupons.some((existing) => existing.code === coupon.code)) coupons.push(coupon);
     }
-    this.props = { ...this.props, coupons };
+    // El destino elegido como invitado se conserva si el cliente no tenía uno.
+    this.props = { ...this.props, coupons, shipping: this.props.shipping ?? guest.props.shipping };
     guest.props = { ...guest.props, status: 'merged', mergedIntoCartId: this.id, lastActivityAt: input.now };
     return ok({ cappedVariantIds: capped, skippedVariantIds: skipped });
   }

@@ -135,6 +135,7 @@ model Ubigeo {
   customerAddresses CustomerAddress[]
   customerCompanies CustomerCompany[]
   pickupPoints      PickupPoint[]
+  carts             Cart[]
 
   @@index([provinceCode])
   @@map("ubigeos")

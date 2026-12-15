@@ -1,3 +1,4 @@
+import { type AddressBook } from './address-book';
 import { type ConsentEvent } from './consent';
 import { type EmailAddress } from './contact';
 import { type Customer } from './customer';
@@ -60,7 +61,15 @@ export interface LoginAttemptLog {
   }): Promise<void>;
 }
 
+export interface AddressBookRepository {
+  /** Libreta con las direcciones activas del cliente. */
+  load(customerId: string): Promise<AddressBook>;
+  /** Guarda en una transacción las direcciones que cambiaron (`book.changes`). */
+  save(book: AddressBook): Promise<void>;
+}
+
 export const CUSTOMER_REPOSITORY = Symbol('CustomerRepository');
+export const ADDRESS_BOOK_REPOSITORY = Symbol('AddressBookRepository');
 export const REFRESH_TOKEN_REPOSITORY = Symbol('CustomerRefreshTokenRepository');
 export const ONE_TIME_TOKEN_REPOSITORY = Symbol('OneTimeTokenRepository');
 export const CONSENT_REPOSITORY = Symbol('ConsentRepository');

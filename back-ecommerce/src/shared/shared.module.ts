@@ -5,13 +5,21 @@ import { SystemClock, UuidV7Generator, type Clock } from '@commerce/kernel';
 import { AppConfig, envSchema, validateEnv, type Env } from '../config/app-config';
 import { ACCESS_TOKEN_VERIFIER } from './application/auth';
 import { EMAIL_SENDER, type EmailSender } from './application/email';
+import { HOLIDAY_CALENDAR, UBIGEO_DIRECTORY } from './application/geography';
+import { IDEMPOTENCY_STORE } from './application/idempotency';
 import { CLOCK, ID_GENERATOR } from './application/tokens';
 import { RemoteJwksStaffTokenVerifier } from './infrastructure/auth/remote-jwks-staff-token.verifier';
 import { StaffAuthGuard } from './infrastructure/auth/staff-auth';
 import { LogEmailSender, MailpitEmailSender, ResendEmailSender } from './infrastructure/email/email-senders';
+import { IdempotentRequests } from './infrastructure/idempotency/idempotent-requests';
+import { PrismaIdempotencyStore } from './infrastructure/idempotency/prisma-idempotency.store';
+import { PrismaHolidayCalendar, PrismaUbigeoDirectory } from './infrastructure/prisma/prisma-geography';
 import { PrismaService } from './infrastructure/prisma/prisma.service';
 
-/** Infraestructura compartida por todos los módulos: configuración, reloj, ids, Prisma y correo. */
+/**
+ * Infraestructura compartida por todos los módulos: configuración, reloj, ids, Prisma, correo,
+ * idempotencia de la API y datos de referencia de Perú (Ubigeos y feriados).
+ */
 @Global()
 @Module({
   imports: [ConfigModule.forRoot({ isGlobal: true, cache: true, validate: validateEnv })],
@@ -34,6 +42,12 @@ import { PrismaService } from './infrastructure/prisma/prisma.service';
       useFactory: (clock: SystemClock) => new UuidV7Generator(clock),
     },
     PrismaService,
+    // Datos de referencia de Perú: Ubigeos del INEI y feriados nacionales.
+    { provide: UBIGEO_DIRECTORY, useClass: PrismaUbigeoDirectory },
+    { provide: HOLIDAY_CALENDAR, useClass: PrismaHolidayCalendar },
+    // Idempotency-Key de la API (checkout y pagos).
+    { provide: IDEMPOTENCY_STORE, useClass: PrismaIdempotencyStore },
+    IdempotentRequests,
     // Personal del backoffice: JWT del iam de back-erp, verificados con su JWKS público.
     {
       provide: ACCESS_TOKEN_VERIFIER,
@@ -63,6 +77,17 @@ import { PrismaService } from './infrastructure/prisma/prisma.service';
     // Todo endpoint exige JWT del personal salvo @Public() (tienda pública, health, webhooks).
     { provide: APP_GUARD, useClass: StaffAuthGuard },
   ],
-  exports: [AppConfig, CLOCK, ID_GENERATOR, PrismaService, ACCESS_TOKEN_VERIFIER, EMAIL_SENDER],
+  exports: [
+    AppConfig,
+    CLOCK,
+    ID_GENERATOR,
+    PrismaService,
+    ACCESS_TOKEN_VERIFIER,
+    EMAIL_SENDER,
+    UBIGEO_DIRECTORY,
+    HOLIDAY_CALENDAR,
+    IDEMPOTENCY_STORE,
+    IdempotentRequests,
+  ],
 })
 export class SharedModule {}

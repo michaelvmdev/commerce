@@ -49,6 +49,7 @@ function offer(variantId: string, overrides: Partial<VariantOffer> = {}): Varian
     rules: RULES,
     availableQuantity: null,
     allowBackorder: false,
+    weightGrams: null,
     ...overrides,
   };
 }

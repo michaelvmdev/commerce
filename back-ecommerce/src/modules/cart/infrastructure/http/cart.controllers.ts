@@ -10,6 +10,7 @@ import {
   Param,
   Patch,
   Post,
+  Put,
   UnauthorizedException,
 } from '@nestjs/common';
 import { CommandBus, QueryBus } from '@nestjs/cqrs';
@@ -46,11 +47,13 @@ import {
   PurgeGuestCartsCommand,
 } from '../../application/commands';
 import { ApplyCartCouponCommand, RemoveCartCouponCommand } from '../../application/coupons';
+import { ChooseCartShippingCommand, ClearCartShippingCommand } from '../../application/shipping';
 import {
   AddCartItemRequestDto,
   ApplyCouponRequestDto,
   CartCouponParamsDto,
   CartLineParamsDto,
+  ChooseShippingRequestDto,
   CartMergeResponseDto,
   CartMutationResponseDto,
   CartResponseDto,
@@ -201,6 +204,35 @@ export class StoreCartController {
     @Headers(CART_TOKEN_HEADER) token?: string,
   ): Promise<CartMutationResponseDto> {
     return this.mutate(new RemoveCartCouponCommand(identityOf(customer, token), code));
+  }
+
+  @Put('shipping')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({
+    summary: 'Elige el distrito de entrega (y opcionalmente el método) para cotizar el envío',
+    description:
+      'La vista trae `shipping` con los métodos, su precio, la promoción de envío que aplica y la fecha estimada; `totals.shippingCents` suma el método elegido (o el más barato). 422 `cart.ubigeo_not_found` o `cart.shipping_method_unavailable`.',
+  })
+  @ApiOkResponse({ type: CartMutationResponseDto })
+  chooseShipping(
+    @MaybeCustomer() customer: VerifiedCustomer | null,
+    @Body() { ubigeoCode, methodCode }: ChooseShippingRequestDto,
+    @Headers(CART_TOKEN_HEADER) token?: string,
+  ): Promise<CartMutationResponseDto> {
+    return this.mutate(
+      new ChooseCartShippingCommand(identityOf(customer, token), ubigeoCode, methodCode ?? null),
+    );
+  }
+
+  @Delete('shipping')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ summary: 'Olvida el destino de envío elegido' })
+  @ApiOkResponse({ type: CartMutationResponseDto })
+  clearShipping(
+    @MaybeCustomer() customer: VerifiedCustomer | null,
+    @Headers(CART_TOKEN_HEADER) token?: string,
+  ): Promise<CartMutationResponseDto> {
+    return this.mutate(new ClearCartShippingCommand(identityOf(customer, token)));
   }
 
   @Post('merge')

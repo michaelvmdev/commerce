@@ -61,7 +61,7 @@ function definition(overrides: Partial<PromotionDefinition> = {}): PromotionDefi
     conditions: [],
     action: { type: 'percentage_off_order', percent: 10 },
     targets: [],
-    eligibility: { requiresAccount: false, firstOrderOnly: false, customerIds: [] },
+    eligibility: { requiresAccount: false, firstOrderOnly: false, customerIds: [], ubigeoPrefixes: [] },
     ...overrides,
   };
 }
@@ -126,7 +126,7 @@ class InMemoryPromotions implements PromotionRepository, CouponCodeRepository, P
         .map((code) => ({ code, promotion: this.rows.get(code.promotionId)! })),
     );
   }
-  shopper(customerId: string): Promise<Shopper> {
+  shopper({ customerId }: { customerId: string | null }): Promise<Shopper> {
     return Promise.resolve({ customerId, ...this.shopperData });
   }
   productFacts(): Promise<Map<string, ProductFacts>> {
@@ -350,7 +350,10 @@ describe('evaluador de promociones', () => {
     );
     await active(
       t,
-      { code: 'PRIMERA', eligibility: { requiresAccount: true, firstOrderOnly: true, customerIds: [] } },
+      {
+        code: 'PRIMERA',
+        eligibility: { requiresAccount: true, firstOrderOnly: true, customerIds: [], ubigeoPrefixes: [] },
+      },
       'PRIMERA',
     );
     t.store.facts.set('p1', { categoryIds: ['polos'], brandId: null, tags: [] });
@@ -360,6 +363,7 @@ describe('evaluador de promociones', () => {
       couponCodes: ['diez', 'DIEZB', 'TAZAS', 'PRIMERA', '¡!'],
       customerId: null,
       now: NOW,
+      shipping: null,
     });
     expect(evaluation.coupons.map((c) => [c.code, c.status, c.reason])).toEqual([
       ['DIEZ', 'applied', null],
@@ -380,7 +384,10 @@ describe('evaluador de promociones', () => {
     });
     await active(
       t,
-      { code: 'PRIMERA', eligibility: { requiresAccount: true, firstOrderOnly: true, customerIds: [] } },
+      {
+        code: 'PRIMERA',
+        eligibility: { requiresAccount: true, firstOrderOnly: true, customerIds: [], ubigeoPrefixes: [] },
+      },
       'PRIMERA',
     );
     t.store.shopperData = { paidOrders: 1, usageByPromotion: new Map() };
@@ -389,10 +396,17 @@ describe('evaluador de promociones', () => {
       couponCodes: ['PRIMERA'],
       customerId: 'customer-1',
       now: NOW,
+      shipping: null,
     });
     expect(evaluation.coupons[0]).toMatchObject({ status: 'invalid', reason: 'promotions.first_order_only' });
     expect(evaluation.result.applied.map((a) => a.code)).toEqual(['AUTO']);
-    const empty = await t.evaluator.evaluate({ lines: [], couponCodes: [], customerId: null, now: NOW });
+    const empty = await t.evaluator.evaluate({
+      lines: [],
+      couponCodes: [],
+      customerId: null,
+      now: NOW,
+      shipping: null,
+    });
     expect(empty.result.discountCents).toBe(0);
   });
 
@@ -405,6 +419,7 @@ describe('evaluador de promociones', () => {
       couponCodes: ['VIEJO'],
       customerId: null,
       now: NOW,
+      shipping: null,
     });
     expect(evaluation.coupons[0]!.reason).toBe('promotions.code_not_found');
   });
@@ -423,6 +438,7 @@ describe('evaluador de promociones', () => {
       couponCodes: ['CUPON'],
       customerId: null,
       now: NOW,
+      shipping: null,
     });
     expect(evaluation.coupons[0]).toMatchObject({
       status: 'not_applied',

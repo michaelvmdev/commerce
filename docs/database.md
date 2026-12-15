@@ -132,7 +132,7 @@ UPDATE promotions SET reserved_count = reserved_count + 1 WHERE id = $1;  -- fal
 
 | Dato | Cómo cargarlo |
 |------|---------------|
-| **Ubigeo INEI** (≈1 900 distritos) | Descargar el listado oficial e importarlo (`imports` del ERP / script). Requerido antes del checkout |
+| **Ubigeo INEI** (≈1 900 distritos) | Descargar el listado oficial e importarlo (`imports` del ERP / script). **Requerido** por las direcciones de clientes, los selectores de la tienda y la cotización de envío (sin él solo existen los distritos que se carguen a mano) |
 | **PCGE completo** y subcuentas imputables | Con el contador, vía `imports`. Hoy solo están las cuentas de 2 dígitos |
 | **Empresa** (RUC, razón social, régimen) | Al configurar el ERP |
 | **Tipos de detracción** | Los mantiene el contador (`detraction_types`) |

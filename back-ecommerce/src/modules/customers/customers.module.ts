@@ -13,6 +13,7 @@ import {
   UpdateProfileHandler,
   VerifyEmailHandler,
 } from './application/account';
+import { ChangeAddressBookHandler, ListAddressesHandler } from './application/addresses';
 import {
   LoginCustomerHandler,
   LogoutCustomerHandler,
@@ -30,6 +31,7 @@ import {
 import { AccountLinks, CustomerSessions } from './application/session.service';
 import { DEFAULT_LOCKOUT_POLICY } from './domain/customer';
 import {
+  ADDRESS_BOOK_REPOSITORY,
   CONSENT_REPOSITORY,
   CUSTOMER_REPOSITORY,
   LOGIN_ATTEMPT_LOG,
@@ -42,6 +44,7 @@ import {
   CustomerIdentityEnabledGuard,
   OptionalCustomerAuthGuard,
 } from './infrastructure/http/customer-auth';
+import { CustomerAddressesController } from './infrastructure/http/addresses.controller';
 import {
   CustomerAccountController,
   CustomerAuthController,
@@ -53,6 +56,7 @@ import {
   PrismaLoginAttemptLog,
   PrismaOneTimeTokenRepository,
 } from './infrastructure/persistence/prisma-customers.repositories';
+import { PrismaAddressBookRepository } from './infrastructure/persistence/prisma-address-book';
 import {
   Argon2PasswordHasher,
   HmacCustomerTokens,
@@ -61,17 +65,19 @@ import {
 
 /**
  * Clientes de la tienda (doc 08): identidad propia (registro, login, refresh rotado,
- * verificación de correo, recuperación de contraseña), perfil y consentimientos (Ley 29733).
+ * verificación de correo, recuperación de contraseña), perfil, libreta de direcciones con Ubigeo
+ * y consentimientos (Ley 29733).
  */
 @Module({
   imports: [CqrsModule],
-  controllers: [CustomerAuthController, CustomerAccountController],
+  controllers: [CustomerAuthController, CustomerAccountController, CustomerAddressesController],
   providers: [
     { provide: CUSTOMER_REPOSITORY, useClass: PrismaCustomerRepository },
     { provide: REFRESH_TOKEN_REPOSITORY, useClass: PrismaCustomerRefreshTokenRepository },
     { provide: ONE_TIME_TOKEN_REPOSITORY, useClass: PrismaOneTimeTokenRepository },
     { provide: CONSENT_REPOSITORY, useClass: PrismaConsentRepository },
     { provide: LOGIN_ATTEMPT_LOG, useClass: PrismaLoginAttemptLog },
+    { provide: ADDRESS_BOOK_REPOSITORY, useClass: PrismaAddressBookRepository },
     { provide: PASSWORD_HASHER, useClass: Argon2PasswordHasher },
     { provide: SECURE_RANDOM, useClass: NodeSecureRandom },
     {
@@ -120,6 +126,8 @@ import {
     UpdateProfileHandler,
     SetConsentHandler,
     GetProfileHandler,
+    ListAddressesHandler,
+    ChangeAddressBookHandler,
   ],
   // El carrito (y luego el checkout) identifica al cliente con el mismo JWT.
   exports: [CUSTOMER_TOKENS, CustomerAuthGuard, OptionalCustomerAuthGuard],
