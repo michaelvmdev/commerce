@@ -3099,4 +3099,223 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
       });
     });
   });
+
+  describe('Libro de Reclamaciones virtual', () => {
+    const prisma = () => app.get(PrismaService);
+    const BASE = '/api/v1/backoffice/complaints';
+    const as = (token: string) => ({ Authorization: `Bearer ${token}` });
+    const year = new Date(Date.now() - 5 * 3_600_000).toISOString().slice(0, 4);
+    let agent: string;
+    let orderNumber: string;
+    let claimId: string;
+    let grievanceId: string;
+
+    const claim = (overrides: Record<string, unknown> = {}) => ({
+      kind: 'claim',
+      consumer: {
+        name: 'Rosa Quispe',
+        documentType: 'dni',
+        documentNumber: '45678912',
+        address: 'Jr. Junín 456, Cusco',
+        phone: '987 111 222',
+        email: 'Rosa@Example.com',
+      },
+      good: {
+        type: 'product',
+        description: 'Polo básico rojo M',
+        amountClaimedCents: 4_990,
+        orderNumber: '',
+      },
+      detail: 'Llegó con la costura rota.',
+      consumerRequest: 'Cambio por uno nuevo.',
+      responseChannel: 'email',
+      ...overrides,
+    });
+
+    beforeAll(async () => {
+      agent = await issuer.sign({ permissions: ['ecommerce:complaints.manage'] });
+      const order = await prisma().order.findFirstOrThrow({
+        orderBy: { number: 'asc' },
+        select: { number: true },
+      });
+      orderNumber = order.number.toString();
+    });
+
+    it('registra la hoja sin cuenta, con correlativo, plazo, constancia y evento al outbox', async () => {
+      const noKey = await http().post('/api/v1/store/complaints').send(claim()).expect(422);
+      expect(noKey.body.code).toBe('idempotency.key_required');
+      const badDocument = await http()
+        .post('/api/v1/store/complaints')
+        .set('Idempotency-Key', 'complaint-bad-doc-1')
+        .send(claim({ consumer: { ...claim().consumer, documentNumber: '123' } }))
+        .expect(422);
+      expect(badDocument.body.code).toMatch(/^dni\./);
+
+      sentEmails.length = 0;
+      const body = claim({ good: { ...claim().good, orderNumber: `#${orderNumber}` } });
+      const filed = await http()
+        .post('/api/v1/store/complaints')
+        .set('Idempotency-Key', 'complaint-e2e-0001')
+        .send(body)
+        .expect(201);
+      expect(filed.headers['cache-control']).toBe('no-store');
+      expect(filed.body).toMatchObject({ code: `${year}-000001`, kind: 'claim', acknowledgmentSent: true });
+      expect(filed.body.dueOn).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+
+      const replay = await http()
+        .post('/api/v1/store/complaints')
+        .set('Idempotency-Key', 'complaint-e2e-0001')
+        .send(body)
+        .expect(201);
+      expect(replay.headers['idempotent-replayed']).toBe('true');
+      expect(replay.body.code).toBe(filed.body.code);
+
+      expect(sentEmails).toHaveLength(1);
+      expect(sentEmails[0]).toMatchObject({
+        to: 'rosa@example.com',
+        subject: `Constancia de tu reclamo N.° ${year}-000001`,
+      });
+      expect(sentEmails[0]!.text).toContain('Comercial Andina S.A.C. (RUC 20131312955)');
+      expect(sentEmails[0]!.text).toContain('INDECOPI');
+
+      const row = await prisma().complaint.findUniqueOrThrow({ where: { code: `${year}-000001` } });
+      claimId = row.id;
+      expect(row).toMatchObject({
+        status: 'filed',
+        consumerEmail: 'rosa@example.com',
+        consumerPhone: '+51987111222',
+        orderNumber,
+        version: 1,
+      });
+      expect(row.orderId).not.toBeNull();
+      expect(row.acknowledgmentSentAt).not.toBeNull();
+      expect(row.dueAt.toISOString().slice(0, 10)).toBe(filed.body.dueOn);
+
+      const event = await prisma().outboxEvent.findFirstOrThrow({
+        where: { aggregateType: 'complaint', aggregateId: claimId },
+      });
+      expect(event).toMatchObject({ eventType: 'ComplaintFiled', eventVersion: 1, publishedAt: null });
+      expect(event.payload).toMatchObject({ code: `${year}-000001`, good: { orderId: row.orderId } });
+
+      const grievance = await http()
+        .post('/api/v1/store/complaints')
+        .set('Idempotency-Key', 'complaint-e2e-0002')
+        .send(
+          claim({
+            kind: 'grievance',
+            good: { type: 'service', description: 'Atención por WhatsApp' },
+            responseChannel: 'address',
+          }),
+        )
+        .expect(201);
+      expect(grievance.body.code).toBe(`${year}-000002`);
+      grievanceId = (await prisma().complaint.findUniqueOrThrow({ where: { code: `${year}-000002` } })).id;
+      const counter = await prisma().complaintCounter.findUniqueOrThrow({ where: { year: Number(year) } });
+      expect(counter.lastSequence).toBe(2);
+    });
+
+    it('el consumidor consulta su hoja con el correlativo y su correo', async () => {
+      const other = await http()
+        .post('/api/v1/store/complaints/lookup')
+        .send({ code: `${year}-000001`, email: 'otra@example.com' })
+        .expect(404);
+      expect(other.body.code).toBe('complaints.not_found');
+      const own = await http()
+        .post('/api/v1/store/complaints/lookup')
+        .send({ code: `${year}-000001`, email: 'ROSA@example.com' })
+        .expect(200);
+      expect(own.body).toMatchObject({ code: `${year}-000001`, status: 'filed', response: null });
+    });
+
+    it('el backoffice revisa, responde, cierra y reenvía con permisos y versión', async () => {
+      await http().get(BASE).expect(401);
+      const outsider = await issuer.sign({ permissions: ['ecommerce:orders.read'] });
+      await http().get(BASE).set(as(outsider)).expect(403);
+
+      const list = await http().get(BASE).query({ q: 'rosa@' }).set(as(agent)).expect(200);
+      expect(list.body).toMatchObject({ page: 1, pageSize: 20, total: 2 });
+      expect(list.body.items[0]).toMatchObject({ status: 'filed', deadline: 'on_time' });
+      const overdue = await http().get(BASE).query({ deadline: 'overdue' }).set(as(agent)).expect(200);
+      expect(overdue.body.total).toBe(0);
+      const grievances = await http().get(BASE).query({ kind: 'grievance' }).set(as(agent)).expect(200);
+      expect(grievances.body.items.map((i: { id: string }) => i.id)).toEqual([grievanceId]);
+
+      const detail = await http().get(`${BASE}/${claimId}`).set(as(agent)).expect(200);
+      expect(detail.body).toMatchObject({
+        code: `${year}-000001`,
+        consumer: { name: 'Rosa Quispe', documentNumber: '45678912' },
+        good: { amountClaimedCents: 4_990 },
+        deadline: { state: 'on_time' },
+        version: 1,
+      });
+
+      const stale = await http()
+        .post(`${BASE}/${claimId}/review`)
+        .set(as(agent))
+        .send({ version: 0 })
+        .expect(409);
+      expect(stale.body.code).toBe('complaints.version_mismatch');
+      await http().post(`${BASE}/${claimId}/review`).set(as(agent)).send({ version: 1 }).expect(200);
+
+      sentEmails.length = 0;
+      const answered = await http()
+        .post(`${BASE}/${claimId}/response`)
+        .set(as(agent))
+        .send({ version: 2, response: 'Le enviaremos un polo nuevo sin costo.' })
+        .expect(200);
+      expect(answered.body).toEqual({ version: 4, responseSent: true });
+      expect(sentEmails.map((m) => m.subject)).toEqual([`Respuesta a tu reclamo N.° ${year}-000001`]);
+      const again = await http()
+        .post(`${BASE}/${claimId}/response`)
+        .set(as(agent))
+        .send({ version: 4, response: 'Otra' })
+        .expect(409);
+      expect(again.body.code).toBe('complaints.already_answered');
+      await http().post(`${BASE}/${claimId}/close`).set(as(agent)).send({ version: 4 }).expect(200);
+
+      const row = await prisma().complaint.findUniqueOrThrow({ where: { id: claimId } });
+      expect(row).toMatchObject({
+        status: 'closed',
+        respondedByStaffId: '0193a1b2-c3d4-7e5f-8a6b-0000000000aa',
+      });
+      expect(row.responseSentAt).not.toBeNull();
+      const lookup = await http()
+        .post('/api/v1/store/complaints/lookup')
+        .send({ code: `${year}-000001`, email: 'rosa@example.com' })
+        .expect(200);
+      expect(lookup.body).toMatchObject({
+        status: 'closed',
+        response: 'Le enviaremos un polo nuevo sin costo.',
+      });
+
+      sentEmails.length = 0;
+      const byAddress = await http()
+        .post(`${BASE}/${grievanceId}/response`)
+        .set(as(agent))
+        .send({ version: 1, response: 'Respuesta enviada a su domicilio.' })
+        .expect(200);
+      expect(byAddress.body).toEqual({ version: 2, responseSent: false });
+      expect(sentEmails).toHaveLength(0);
+      const resend = await http().post(`${BASE}/${grievanceId}/response/resend`).set(as(agent)).expect(422);
+      expect(resend.body.code).toBe('complaints.response_by_address');
+      const ack = await http()
+        .post(`${BASE}/${grievanceId}/acknowledgment/resend`)
+        .set(as(agent))
+        .expect(200);
+      expect(ack.body.version).toBe(3);
+      expect(sentEmails.map((m) => m.subject)).toEqual([`Constancia de tu queja N.° ${year}-000002`]);
+    });
+
+    it('la BD protege la hoja: no se edita lo declarado ni se borra', async () => {
+      await expect(
+        prisma().$executeRaw`UPDATE complaints SET detail = 'manipulado' WHERE id = ${claimId}::uuid`,
+      ).rejects.toThrow();
+      await expect(
+        prisma().$executeRaw`DELETE FROM complaints WHERE id = ${claimId}::uuid`,
+      ).rejects.toThrow();
+      expect((await prisma().complaint.findUniqueOrThrow({ where: { id: claimId } })).detail).toBe(
+        'Llegó con la costura rota.',
+      );
+    });
+  });
 });

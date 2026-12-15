@@ -128,7 +128,8 @@ enum ComplaintStatus {
 }
 
 /// Hoja del Libro de Reclamaciones. Correlativo SIN HUECOS por año (complaint_counters).
-/// No se exige cuenta ni número de pedido para registrar.
+/// No se exige cuenta ni número de pedido para registrar. Lo declarado y la respuesta son
+/// inmutables y las hojas no se borran (trigger `trg_complaints_sheet_immutable`).
 model Complaint {
   id                     String               @id @default(uuid(7)) @db.Uuid
   year                   Int                  @db.SmallInt
@@ -160,7 +161,12 @@ model Complaint {
   response               String?
   respondedAt            DateTime?            @map("responded_at") @db.Timestamptz(6)
   respondedByStaffId     String?              @map("responded_by_staff_id") @db.Uuid
+  /// Envío de la respuesta por correo (si el consumidor eligió `email`).
+  responseSentAt         DateTime?            @map("response_sent_at") @db.Timestamptz(6)
+  closedAt               DateTime?            @map("closed_at") @db.Timestamptz(6)
   ip                     String?              @db.VarChar(64)
+  userAgent              String?              @map("user_agent") @db.VarChar(500)
+  version                Int                  @default(0)
   createdAt              DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt              DateTime             @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 

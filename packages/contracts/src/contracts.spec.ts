@@ -1,4 +1,5 @@
 import {
+  complaintFiledV1,
   createIntegrationEvent,
   parseIntegrationEvent,
   priceChangedV1,
@@ -112,6 +113,43 @@ describe('parseIntegrationEvent', () => {
       expect(result.issues.some((i) => i.startsWith('producer'))).toBe(true);
       expect(result.issues.some((i) => i.startsWith('(raíz)'))).toBe(true);
     }
+  });
+
+  it('valida ComplaintFiled del e-commerce y rechaza un correlativo mal formado', () => {
+    const payload = {
+      complaintId: '01890a5d-ac96-774b-bcce-b302099a8057',
+      code: '2026-000123',
+      kind: 'claim' as const,
+      consumer: {
+        name: 'Ana Pérez',
+        documentType: 'dni' as const,
+        documentNumber: '12345678',
+        address: 'Av. Arequipa 123, Lima',
+        phone: '+51987654321',
+        email: 'ana@example.com',
+        isMinor: false,
+        guardianName: null,
+      },
+      good: {
+        type: 'product' as const,
+        description: 'Polo básico',
+        amountClaimedCents: 4_990,
+        orderNumber: '10023',
+        orderId: null,
+      },
+      detail: 'Llegó roto',
+      consumerRequest: 'Cambio del producto',
+      responseChannel: 'email' as const,
+      filedAt: '2026-12-15T15:00:00.000Z',
+      dueOn: '2027-01-07',
+    };
+    const event = createIntegrationEvent(complaintFiledV1, meta, payload);
+    expect(event.producer).toBe('ecommerce');
+    expect(parseIntegrationEvent(event)).toMatchObject({ ok: true });
+    expect(parseIntegrationEvent({ ...event, payload: { ...payload, code: '2026-123' } })).toMatchObject({
+      ok: false,
+      reason: 'invalid',
+    });
   });
 
   it('valida SettingsChanged con valores JSON y fechas calendario', () => {

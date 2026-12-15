@@ -18,7 +18,7 @@ Revisión de toda la documentación (`CLAUDE.md` de las 5 carpetas y docs 01–1
 | `orders` | 04, 05 | ✅ — checkout implementado (Idempotency-Key, pedido `pending_payment` con snapshots e IGV por línea, boleta/factura, reserva de canjes, cancelación y vencimiento); cobro y devoluciones con `payments`; faltan reserva de stock y eventos al ERP (fase 3) y correo de confirmación |
 | `payments` (Culqi) | 04 | ✅ — implementado: cargo por token (tarjeta/Yape) con 3DS e Idempotency-Key, webhook verificado consultando el cargo (ADR 0004), cobros duplicados o tardíos devueltos solos, devoluciones parciales/totales; faltan conciliación diaria, contracargos, órdenes de pago asíncronas y eventos al ERP |
 | `returns` (solicitud) | 06 | ✅ |
-| `complaints` (registro) | 06 | ✅ |
+| `complaints` (registro) | 06 | ✅ — implementado: hoja pública sin cuenta, correlativo sin huecos, constancia por correo, plazo de 15 días hábiles con semáforo, respuesta y cierre desde el backoffice del e-commerce, `ComplaintFiled` al outbox; falta entregarlo al ERP |
 | `reviews` | 07 | ✅ |
 | `feedback` (NPS/CSAT/CES) | 07 | ✅ |
 | `loyalty` (puntos, gift cards, saldo a favor, referidos) | 08 | ✅ |
@@ -40,7 +40,7 @@ Revisión de toda la documentación (`CLAUDE.md` de las 5 carpetas y docs 01–1
 | `returns` (inspección) | 06, 13 | ✅ |
 | `billing` (SUNAT) | 10, 15 | ✅ — PSE pendiente |
 | `accounting` | 16 | ✅ |
-| `complaints` (gestión) | 06 | ✅ |
+| `complaints` (gestión) | 06 | ✅ — mientras no exista el relay e-commerce → ERP, la respuesta se da en el backoffice del e-commerce; responsable e historial de acciones (`complaint_cases`) pendientes |
 | `reports` | 11 | ✅ |
 | **`settings`** (empresa, parámetros tributarios con vigencia, políticas) | — | ❌ **Falta** (§3.6) |
 | **`approvals`** (motor común de aprobaciones) | — | ⚠️ Disperso en 4 documentos (§3.7) |

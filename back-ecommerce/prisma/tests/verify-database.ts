@@ -53,6 +53,12 @@ const PRODUCT = `INSERT INTO products (id, title, slug) VALUES ('00000000-0000-7
   INSERT INTO variants (id, product_id, sku) VALUES ('00000000-0000-7000-8000-000000000011', '00000000-0000-7000-8000-000000000010', 'POLO-ROJ-M');`;
 const ORDER = `INSERT INTO orders (id, email, customer_name, items_subtotal_cents, total_cents)
   VALUES ('00000000-0000-7000-8000-000000000020', 'ana@example.com', 'Ana Pérez', 10000, 10000);`;
+const COMPLAINT = `INSERT INTO complaints (id, year, sequence, code, kind, consumer_name, consumer_document_type,
+    consumer_document_number, consumer_address, consumer_email, good_type, good_description, detail,
+    consumer_request, due_at)
+  VALUES ('00000000-0000-7000-8000-000000000080', 2026, 1, '2026-000001', 'claim', 'Ana Pérez', 'dni',
+    '12345678', 'Av. Arequipa 123, Lima', 'ana@example.com', 'product', 'Polo básico', 'Llegó roto',
+    'Cambio del producto', '2027-01-06');`;
 
 const cases: Case[] = [
   {
@@ -214,6 +220,55 @@ const cases: Case[] = [
         UPDATE legal_document_versions SET body = 'borrador corregido' WHERE id = '00000000-0000-7000-8000-000000000070';
         UPDATE legal_document_versions SET published_at = now() WHERE id = '00000000-0000-7000-8000-000000000070';
         UPDATE legal_document_versions SET body = 'cambio después de publicar' WHERE id = '00000000-0000-7000-8000-000000000070';`);
+    },
+  },
+  {
+    name: 'Libro de Reclamaciones: se responde una vez y se cierra',
+    expect: 'ok',
+    run: async (db) => {
+      await db.exec(`${COMPLAINT}
+        UPDATE complaints SET status = 'in_review', version = 1 WHERE code = '2026-000001';
+        UPDATE complaints SET status = 'answered', response = 'Le cambiamos el producto', responded_at = now(), version = 2
+          WHERE code = '2026-000001';
+        UPDATE complaints SET status = 'closed', closed_at = now(), response_sent_at = now(), version = 3
+          WHERE code = '2026-000001';`);
+    },
+  },
+  {
+    name: 'Libro de Reclamaciones: código que no corresponde al correlativo → rechazado',
+    expect: /ck_complaints_code/,
+    run: async (db) => {
+      await db.exec(COMPLAINT.replace("'2026-000001'", "'2026-000002'"));
+    },
+  },
+  {
+    name: 'Libro de Reclamaciones: respondida sin texto de respuesta → rechazado',
+    expect: /ck_complaints_answered/,
+    run: async (db) => {
+      await db.exec(`${COMPLAINT} UPDATE complaints SET status = 'answered' WHERE code = '2026-000001';`);
+    },
+  },
+  {
+    name: 'Libro de Reclamaciones: cambiar lo declarado por el consumidor → rechazado',
+    expect: /no puede modificarse/,
+    run: async (db) => {
+      await db.exec(`${COMPLAINT} UPDATE complaints SET detail = 'otro texto' WHERE code = '2026-000001';`);
+    },
+  },
+  {
+    name: 'Libro de Reclamaciones: cambiar una respuesta ya registrada → rechazado',
+    expect: /ya fue registrada/,
+    run: async (db) => {
+      await db.exec(`${COMPLAINT}
+        UPDATE complaints SET status = 'answered', response = 'Primera', responded_at = now() WHERE code = '2026-000001';
+        UPDATE complaints SET response = 'Corregida' WHERE code = '2026-000001';`);
+    },
+  },
+  {
+    name: 'Libro de Reclamaciones: borrar una hoja → rechazado',
+    expect: /no puede borrarse/,
+    run: async (db) => {
+      await db.exec(`${COMPLAINT} DELETE FROM complaints WHERE code = '2026-000001';`);
     },
   },
 ];
