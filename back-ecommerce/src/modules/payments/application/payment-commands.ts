@@ -26,6 +26,8 @@ import {
   PAYMENT_REPOSITORY,
   type PaymentGateway,
   type PaymentRepository,
+  STOCK_RESERVATIONS,
+  type StockReservations,
   type ThreeDsParameters,
   WEBHOOK_INBOX,
   type WebhookInbox,
@@ -138,7 +140,9 @@ function chargeRequestFor(
 }
 
 /**
- * Cobra el pedido con el token de Culqi (doc 04 §3). Antes de llamar a la pasarela guarda el
+ * Cobra el pedido con el token de Culqi (doc 04 §3). Primero reserva el stock en el ERP (doc 17
+ * §3.4): sin stock → 422 `payments.insufficient_stock` con las líneas; ERP sin respuesta → 409
+ * `payments.stock_unavailable` (no se cobra). Antes de llamar a la pasarela guarda el
  * intento (con bloqueo: dos pestañas no cobran dos veces); después aplica el resultado:
  * aprobado → pedido confirmado; 3DS → el front autentica y reintenta con otra clave; rechazado →
  * 422 `payments.declined` (se puede reintentar con otra tarjeta); sin respuesta → `processing`
@@ -156,6 +160,7 @@ export class PayOrderHandler implements ICommandHandler<PayOrderCommand, Result<
     private readonly settlement: PaymentSettlement,
     @Inject(ID_GENERATOR) private readonly ids: IdGenerator,
     @Inject(CLOCK) private readonly clock: Clock,
+    @Inject(STOCK_RESERVATIONS) private readonly stock: StockReservations,
   ) {}
 
   async execute(cmd: PayOrderCommand): Promise<Result<PayOutcome, DomainError>> {
@@ -191,6 +196,9 @@ export class PayOrderHandler implements ICommandHandler<PayOrderCommand, Result<
     if (method === null) {
       return err(DomainError.validation('payments.invalid_source', 'El token de pago no es válido'));
     }
+
+    const reserved = await this.reserveStock(order);
+    if (!reserved.ok) return reserved;
 
     const existing = await mainPayment(this.payments, order.id);
     const payment =
@@ -269,6 +277,44 @@ export class PayOrderHandler implements ICommandHandler<PayOrderCommand, Result<
             'Estamos confirmando tu pago con el banco. Revisa el estado de tu pedido en unos minutos.',
             payment,
             order,
+          ),
+        );
+    }
+  }
+
+  /** Reserva idempotente por pedido: cada reintento (otra tarjeta, 3DS) renueva la misma reserva. */
+  private async reserveStock(order: Order): Promise<Result<void, DomainError>> {
+    const lines = order.snapshot().lines.filter((line) => line.variantId !== null);
+    if (lines.length === 0) return ok(undefined);
+    const result = await this.stock.reserve({
+      orderId: order.id,
+      lines: lines.map((line) => ({
+        orderLineId: line.id,
+        variantId: line.variantId!,
+        quantity: line.quantity,
+      })),
+    });
+    switch (result.kind) {
+      case 'reserved':
+        return ok(undefined);
+      case 'insufficient_stock': {
+        const skus = new Map(lines.map((line) => [line.variantId, line.sku]));
+        return err(
+          DomainError.businessRule(
+            'payments.insufficient_stock',
+            'Algunos productos ya no tienen stock suficiente. Ajusta tu pedido para continuar.',
+            {
+              lines: result.lines.map((line) => ({ ...line, sku: skus.get(line.variantId) ?? null })),
+            },
+          ),
+        );
+      }
+      case 'unavailable':
+        this.logger.warn(`Reserva de stock del pedido ${order.id} sin respuesta del ERP: ${result.message}`);
+        return err(
+          DomainError.conflict(
+            'payments.stock_unavailable',
+            'No pudimos confirmar el stock de tu pedido. Intenta nuevamente en un momento; no se hizo ningún cobro.',
           ),
         );
     }

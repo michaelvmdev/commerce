@@ -4,12 +4,14 @@ import {
   productCreated,
   productUpdated,
   settingsChanged,
+  stockUpdated,
   VARIANT_M,
 } from '../../../../test/support/erp-events';
 import { type ErpProductSnapshot } from '../domain/erp-catalog-sync';
 import {
   type CatalogProjection,
   type ErpPriceSnapshot,
+  type ErpStockSnapshot,
   type ProcessedEventRef,
   SyncCatalogFromErp,
 } from './sync-catalog-from-erp';
@@ -28,6 +30,13 @@ class RecordingProjection implements CatalogProjection {
     this.prices.push([event, price]);
     return this.priceOutcome;
   }
+
+  readonly stock: ErpStockSnapshot[] = [];
+  stockOutcome: 'applied' | { missing: string[] } = 'applied';
+  async applyStock(_event: ProcessedEventRef, items: readonly ErpStockSnapshot[]) {
+    this.stock.push(...items);
+    return this.stockOutcome;
+  }
 }
 
 describe('SyncCatalogFromErp', () => {
@@ -36,7 +45,22 @@ describe('SyncCatalogFromErp', () => {
       'ProductCreated',
       'ProductUpdated',
       'PriceChanged',
+      'StockUpdated',
     ]);
+  });
+
+  it('proyecta el stock y pide reintento si falta alguna variante', async () => {
+    const projection = new RecordingProjection();
+    const sync = new SyncCatalogFromErp(projection);
+    await expect(sync.handle(stockUpdated())).resolves.toEqual({ ok: true, value: 'applied' });
+    expect(projection.stock).toEqual([
+      { variantId: VARIANT_M, onlineAvailable: 12, status: 'in_stock', version: 1 },
+    ]);
+    projection.stockOutcome = { missing: [VARIANT_M] };
+    await expect(sync.handle(stockUpdated())).resolves.toMatchObject({
+      ok: false,
+      error: { code: 'catalog.variant_not_synced', details: { variantIds: [VARIANT_M] } },
+    });
   });
 
   it('trata ProductCreated y ProductUpdated como una foto completa del producto', async () => {

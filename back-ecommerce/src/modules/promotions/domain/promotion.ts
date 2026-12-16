@@ -8,8 +8,11 @@ import { AggregateRoot, DomainError, err, ok, type Result } from '@commerce/kern
 
 export type PromotionClass = 'product' | 'order' | 'shipping';
 export type PromotionTrigger = 'automatic' | 'coupon';
-/** Estado guardado; `scheduled`/`expired` se derivan de la vigencia (`effectiveStatus`). */
-export type PromotionStatus = 'draft' | 'active' | 'paused' | 'archived';
+/**
+ * Estado guardado; `scheduled`/`expired` se derivan de la vigencia (`effectiveStatus`).
+ * `pending_approval`: se pidió activarla y espera la decisión del ERP (`approvals`, doc 17 §3.7).
+ */
+export type PromotionStatus = 'draft' | 'pending_approval' | 'active' | 'paused' | 'archived';
 export type EffectiveStatus = PromotionStatus | 'scheduled' | 'expired';
 
 export type PromotionAction =
@@ -96,9 +99,35 @@ export interface PromotionDefinition {
   readonly eligibility: PromotionEligibility;
 }
 
+export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'withdrawn';
+
+/**
+ * Última solicitud de aprobación (motor `approvals` del ERP). Vale para la definición vigente:
+ * editar la promoción la descarta y hay que aprobarla de nuevo.
+ */
+export interface PromotionApproval {
+  readonly requestId: string;
+  readonly status: ApprovalStatus;
+  /** Comentario de quien decidió (obligatorio al rechazar) o motivo del retiro. */
+  readonly comment: string | null;
+  /** Nombre de quien decidió (null si fue automática o se retiró). */
+  readonly decidedBy: string | null;
+  readonly decidedAt: Date | null;
+}
+
+/** ¿Pide aprobación? Lo decide la aplicación con las políticas sincronizadas del ERP. */
+export type ApprovalGate =
+  { readonly required: false } | { readonly required: true; readonly requestId: string };
+
+export type ApprovalOutcome = 'approved' | 'rejected' | 'cancelled';
+
+/** Qué hizo la decisión: `stale` si no corresponde a la solicitud pendiente (repetida o reemplazada). */
+export type DecisionEffect = 'activated' | 'approved_but_ended' | 'returned_to_draft' | 'stale';
+
 export interface PromotionProps extends PromotionDefinition {
   readonly id: string;
   readonly status: PromotionStatus;
+  readonly approval: PromotionApproval | null;
   /** Contadores de canjes (los mueve el checkout): usados, reservados y presupuesto consumido. */
   readonly usedCount: number;
   readonly reservedCount: number;
@@ -380,6 +409,7 @@ export class Promotion extends AggregateRoot {
         ...definition.value,
         id: input.id,
         status: 'draft',
+        approval: null,
         usedCount: 0,
         reservedCount: 0,
         budgetUsedCents: 0,
@@ -404,6 +434,9 @@ export class Promotion extends AggregateRoot {
   }
   get termsVersionId(): string | null {
     return this.props.termsVersionId;
+  }
+  get approval(): PromotionApproval | null {
+    return this.props.approval;
   }
 
   snapshot(): PromotionProps {
@@ -437,7 +470,8 @@ export class Promotion extends AggregateRoot {
         ),
       );
     }
-    this.props = { ...this.props, ...validated.value };
+    // Lo aprobado (o rechazado) era otra definición: la próxima activación se evalúa de nuevo.
+    this.props = { ...this.props, ...validated.value, approval: null };
     return ok(undefined);
   }
 
@@ -445,10 +479,18 @@ export class Promotion extends AggregateRoot {
    * Activa (o reanuda). Toda promoción es temporal: exige fecha de fin futura (DL 1044); las
    * automáticas se anuncian en la tienda, así que además exigen términos y condiciones.
    */
-  activate(now: Date): Result<void, DomainError> {
-    if (this.props.status === 'active') return ok(undefined);
+  activate(now: Date, gate: ApprovalGate = { required: false }): Result<PromotionStatus, DomainError> {
+    if (this.props.status === 'active') return ok('active');
     if (this.props.status === 'archived') {
       return err(DomainError.conflict('promotions.archived', 'Una promoción archivada no se reactiva'));
+    }
+    if (this.props.status === 'pending_approval') {
+      return err(
+        DomainError.conflict(
+          'promotions.approval_pending',
+          'La promoción espera aprobación; retira la solicitud para cambiarla',
+        ),
+      );
     }
     const missing: string[] = [];
     if (this.props.endsAt === null) missing.push('ends_at');
@@ -465,8 +507,77 @@ export class Promotion extends AggregateRoot {
     if (this.props.endsAt! <= now) {
       return err(DomainError.businessRule('promotions.already_ended', 'La fecha de fin ya pasó'));
     }
+    if (gate.required && this.props.approval?.status !== 'approved') {
+      this.props = {
+        ...this.props,
+        status: 'pending_approval',
+        approval: {
+          requestId: gate.requestId,
+          status: 'pending',
+          comment: null,
+          decidedBy: null,
+          decidedAt: null,
+        },
+      };
+      return ok('pending_approval');
+    }
     this.props = { ...this.props, status: 'active' };
-    return ok(undefined);
+    return ok('active');
+  }
+
+  /** Retira la solicitud pendiente y vuelve a borrador. Devuelve el id de la solicitud retirada. */
+  withdrawApproval(reason: string | null): Result<string, DomainError> {
+    const approval = this.props.approval;
+    if (this.props.status !== 'pending_approval' || approval === null) {
+      return err(DomainError.conflict('promotions.no_pending_approval', 'La promoción no espera aprobación'));
+    }
+    this.props = {
+      ...this.props,
+      status: 'draft',
+      approval: { ...approval, status: 'withdrawn', comment: reason, decidedBy: null, decidedAt: null },
+    };
+    return ok(approval.requestId);
+  }
+
+  /**
+   * Aplica la decisión del ERP sobre la solicitud pendiente. Aprobada: se activa, salvo que la
+   * fecha de fin ya haya pasado (queda en borrador, aprobada, para corregirla). Rechazada o
+   * cancelada: vuelve a borrador con el comentario.
+   */
+  applyApprovalDecision(decision: {
+    requestId: string;
+    outcome: ApprovalOutcome;
+    decidedBy: string | null;
+    comment: string | null;
+    decidedAt: Date;
+    now: Date;
+  }): DecisionEffect {
+    const approval = this.props.approval;
+    if (
+      this.props.status !== 'pending_approval' ||
+      approval?.requestId !== decision.requestId ||
+      approval.status !== 'pending'
+    ) {
+      return 'stale';
+    }
+    const decided: PromotionApproval = {
+      requestId: decision.requestId,
+      status:
+        decision.outcome === 'approved'
+          ? 'approved'
+          : decision.outcome === 'rejected'
+            ? 'rejected'
+            : 'withdrawn',
+      comment: decision.comment,
+      decidedBy: decision.decidedBy,
+      decidedAt: decision.decidedAt,
+    };
+    if (decision.outcome === 'approved' && this.props.endsAt !== null && this.props.endsAt > decision.now) {
+      this.props = { ...this.props, status: 'active', approval: decided };
+      return 'activated';
+    }
+    this.props = { ...this.props, status: 'draft', approval: decided };
+    return decision.outcome === 'approved' ? 'approved_but_ended' : 'returned_to_draft';
   }
 
   pause(): Result<void, DomainError> {
@@ -478,10 +589,29 @@ export class Promotion extends AggregateRoot {
     return ok(undefined);
   }
 
-  /** Archivar es definitivo (los canjes y pedidos la siguen referenciando). */
-  archive(): Result<void, DomainError> {
-    this.props = { ...this.props, status: 'archived' };
-    return ok(undefined);
+  /**
+   * Archivar es definitivo (los canjes y pedidos la siguen referenciando). Si esperaba aprobación,
+   * la solicitud se retira: devuelve su id para avisar al ERP.
+   */
+  archive(): Result<string | null, DomainError> {
+    const approval = this.props.approval;
+    const withdrawn =
+      this.props.status === 'pending_approval' && approval !== null ? approval.requestId : null;
+    this.props = {
+      ...this.props,
+      status: 'archived',
+      approval:
+        withdrawn === null || approval === null
+          ? approval
+          : {
+              ...approval,
+              status: 'withdrawn',
+              comment: 'Promoción archivada',
+              decidedBy: null,
+              decidedAt: null,
+            },
+    };
+    return ok(withdrawn);
   }
 }
 

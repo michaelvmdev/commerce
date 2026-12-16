@@ -32,6 +32,7 @@ import {
   toDefinition,
   UpdatePromotionRequestDto,
   VersionedRequestDto,
+  WithdrawApprovalRequestDto,
 } from './promotion-dtos';
 
 const WRITE = 'ecommerce:promotions.write';
@@ -90,32 +91,64 @@ export class PromotionsBackofficeController {
   @Put(':id')
   @RequirePermissions(WRITE)
   @ApiOkResponse({ description: 'Reemplaza la definición (borrador o pausada)' })
-  update(@Param() { id }: PromotionIdParamsDto, @Body() { version, ...body }: UpdatePromotionRequestDto) {
-    return this.change(id, version, { kind: 'update', definition: toDefinition(body) });
+  update(
+    @Param() { id }: PromotionIdParamsDto,
+    @Body() { version, ...body }: UpdatePromotionRequestDto,
+    @CurrentStaff() staff: AuthenticatedStaff,
+  ) {
+    return this.change(id, version, { kind: 'update', definition: toDefinition(body) }, staff);
   }
 
   @Post(':id/activate')
   @RequirePermissions(WRITE)
   @HttpCode(200)
-  @ApiOkResponse({ description: 'Activa o reanuda (programada si aún no empieza)' })
-  activate(@Param() { id }: PromotionIdParamsDto, @Body() { version }: VersionedRequestDto) {
-    return this.change(id, version, { kind: 'activate' });
+  @ApiOkResponse({
+    description:
+      'Activa o reanuda (programada si aún no empieza). Si el descuento alcanza una política de aprobación ' +
+      'del ERP, queda `pending_approval` y se activa sola cuando la aprueben',
+  })
+  activate(
+    @Param() { id }: PromotionIdParamsDto,
+    @Body() { version }: VersionedRequestDto,
+    @CurrentStaff() staff: AuthenticatedStaff,
+  ) {
+    return this.change(id, version, { kind: 'activate' }, staff);
+  }
+
+  @Post(':id/approval/withdraw')
+  @RequirePermissions(WRITE)
+  @HttpCode(200)
+  @ApiOkResponse({ description: 'Retira la solicitud de aprobación pendiente y vuelve a borrador' })
+  withdrawApproval(
+    @Param() { id }: PromotionIdParamsDto,
+    @Body() { version, reason }: WithdrawApprovalRequestDto,
+    @CurrentStaff() staff: AuthenticatedStaff,
+  ) {
+    return this.change(id, version, { kind: 'withdraw_approval', reason: reason?.trim() || null }, staff);
   }
 
   @Post(':id/pause')
   @RequirePermissions(WRITE)
   @HttpCode(200)
   @ApiOkResponse({ description: 'Deja de aplicarse en los carritos' })
-  pause(@Param() { id }: PromotionIdParamsDto, @Body() { version }: VersionedRequestDto) {
-    return this.change(id, version, { kind: 'pause' });
+  pause(
+    @Param() { id }: PromotionIdParamsDto,
+    @Body() { version }: VersionedRequestDto,
+    @CurrentStaff() staff: AuthenticatedStaff,
+  ) {
+    return this.change(id, version, { kind: 'pause' }, staff);
   }
 
   @Post(':id/archive')
   @RequirePermissions(WRITE)
   @HttpCode(200)
-  @ApiOkResponse({ description: 'Archiva para siempre' })
-  archive(@Param() { id }: PromotionIdParamsDto, @Body() { version }: VersionedRequestDto) {
-    return this.change(id, version, { kind: 'archive' });
+  @ApiOkResponse({ description: 'Archiva para siempre (retira la solicitud de aprobación pendiente)' })
+  archive(
+    @Param() { id }: PromotionIdParamsDto,
+    @Body() { version }: VersionedRequestDto,
+    @CurrentStaff() staff: AuthenticatedStaff,
+  ) {
+    return this.change(id, version, { kind: 'archive' }, staff);
   }
 
   @Post(':id/coupon-codes')
@@ -147,7 +180,14 @@ export class PromotionsBackofficeController {
     await this.run(new SetCouponCodeActiveCommand(id, codeId, isActive));
   }
 
-  private change(id: string, version: number, operation: PromotionOperation): Promise<PromotionRef> {
-    return this.run(new ChangePromotionCommand(id, version, operation));
+  private change(
+    id: string,
+    version: number,
+    operation: PromotionOperation,
+    staff: AuthenticatedStaff,
+  ): Promise<PromotionRef> {
+    return this.run(
+      new ChangePromotionCommand(id, version, operation, { userId: staff.userId, name: staff.name }),
+    );
   }
 }

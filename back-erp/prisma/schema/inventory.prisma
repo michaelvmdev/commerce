@@ -279,6 +279,8 @@ model InventoryDocument {
   occurredAt        DateTime                @default(now()) @map("occurred_at") @db.Timestamptz(6)
   postedAt          DateTime?               @map("posted_at") @db.Timestamptz(6)
   postedByUserId    String?                 @map("posted_by_user_id") @db.Uuid
+  cancelledAt       DateTime?               @map("cancelled_at") @db.Timestamptz(6)
+  cancelReason      String?                 @map("cancel_reason") @db.VarChar(500)
   createdByUserId   String?                 @map("created_by_user_id") @db.Uuid
   createdAt         DateTime                @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt         DateTime                @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
@@ -294,16 +296,18 @@ model InventoryDocument {
 }
 
 model InventoryDocumentLine {
-  id             String       @id @default(uuid(7)) @db.Uuid
-  documentId     String       @map("document_id") @db.Uuid
-  variantId      String       @map("variant_id") @db.Uuid
-  locationId     String?      @map("location_id") @db.Uuid
-  lotId          String?      @map("lot_id") @db.Uuid
-  serialNumberId String?      @map("serial_number_id") @db.Uuid
-  fromStatus     StockStatus? @map("from_status")
-  toStatus       StockStatus? @map("to_status")
-  quantity       Decimal      @db.Decimal(18, 4)
-  unitCost       Decimal?     @map("unit_cost") @db.Decimal(20, 6)
+  id             String             @id @default(uuid(7)) @db.Uuid
+  documentId     String             @map("document_id") @db.Uuid
+  variantId      String             @map("variant_id") @db.Uuid
+  locationId     String?            @map("location_id") @db.Uuid
+  lotId          String?            @map("lot_id") @db.Uuid
+  serialNumberId String?            @map("serial_number_id") @db.Uuid
+  fromStatus     StockStatus?       @map("from_status")
+  toStatus       StockStatus?       @map("to_status")
+  /// Entrada, salida o `none` (cambio de estado).
+  direction      MovementDirection?
+  quantity       Decimal            @db.Decimal(18, 4)
+  unitCost       Decimal?           @map("unit_cost") @db.Decimal(20, 6)
   notes          String?
 
   document     InventoryDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)

@@ -48,6 +48,7 @@ function promotion(overrides: Partial<PromotionDefinition> = {}): PromotionProps
     ...definition({ code: `E${sequence}`, publicName: `Envío ${sequence}`, ...overrides }),
     id: `ship-${sequence}`,
     status: 'active',
+    approval: null,
     usedCount: 0,
     reservedCount: 0,
     budgetUsedCents: 0,

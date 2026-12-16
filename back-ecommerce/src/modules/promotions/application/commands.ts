@@ -2,6 +2,7 @@ import { Inject } from '@nestjs/common';
 import { CommandHandler, type ICommandHandler, type IQueryHandler, QueryHandler } from '@nestjs/cqrs';
 import { type Clock, DomainError, err, type IdGenerator, ok, type Result } from '@commerce/kernel';
 
+import { type OutboxMessage } from '../../../shared/application/outbox';
 import { CLOCK, ID_GENERATOR } from '../../../shared/application/tokens';
 import { normalizeCouponCode } from '../domain/eligibility';
 import {
@@ -10,22 +11,33 @@ import {
   Promotion,
   type PromotionDefinition,
   type PromotionProps,
+  type PromotionStatus,
 } from '../domain/promotion';
 import {
   COUPON_CODE_REPOSITORY,
   type CouponCodeRepository,
   type CouponCodeView,
+  PROMOTION_APPROVAL_POLICIES,
   PROMOTION_QUERIES,
   PROMOTION_REPOSITORY,
+  type PromotionApprovalPolicies,
   type PromotionListFilter,
   type PromotionQueries,
   type PromotionRepository,
   type PromotionSummary,
 } from './ports';
+import {
+  approvalGate,
+  approvalRequestedMessage,
+  approvalWithdrawnMessage,
+  type StaffRef,
+} from './promotion-approvals';
 
 export interface PromotionRef {
   readonly id: string;
   readonly version: number;
+  /** `pending_approval` si activarla pidió aprobación al ERP. */
+  readonly status: PromotionStatus;
 }
 
 const notFound = () => DomainError.notFound('promotions.not_found', 'La promoción no existe');
@@ -77,7 +89,7 @@ export class CreatePromotionHandler implements ICommandHandler<
     if (terms !== null) return err(terms);
     const promotion = created.value;
     if ((await this.promotions.save(promotion, null)) === 'code_taken') return err(codeTaken(promotion.code));
-    return ok({ id: promotion.id, version: 0 });
+    return ok({ id: promotion.id, version: 0, status: promotion.status });
   }
 }
 
@@ -85,17 +97,23 @@ export type PromotionOperation =
   | { readonly kind: 'update'; readonly definition: PromotionDefinition }
   | { readonly kind: 'activate' }
   | { readonly kind: 'pause' }
-  | { readonly kind: 'archive' };
+  | { readonly kind: 'archive' }
+  | { readonly kind: 'withdraw_approval'; readonly reason: string | null };
 
 export class ChangePromotionCommand {
   constructor(
     readonly promotionId: string,
     readonly expectedVersion: number,
     readonly operation: PromotionOperation,
+    readonly staff: StaffRef,
   ) {}
 }
 
-/** Edita (borrador o pausada), activa, pausa o archiva con la versión que el usuario vio. */
+/**
+ * Edita (borrador o pausada), activa, pausa, archiva o retira la solicitud de aprobación, con la
+ * versión que el usuario vio. Activar una promoción que alcanza una política de aprobación del ERP
+ * la deja `pending_approval` y envía `ApprovalRequested` por el outbox (doc 17 §3.7).
+ */
 @CommandHandler(ChangePromotionCommand)
 export class ChangePromotionHandler implements ICommandHandler<
   ChangePromotionCommand,
@@ -104,7 +122,9 @@ export class ChangePromotionHandler implements ICommandHandler<
   constructor(
     @Inject(PROMOTION_REPOSITORY) private readonly promotions: PromotionRepository,
     @Inject(PROMOTION_QUERIES) private readonly queries: PromotionQueries,
+    @Inject(PROMOTION_APPROVAL_POLICIES) private readonly policies: PromotionApprovalPolicies,
     @Inject(CLOCK) private readonly clock: Clock,
+    @Inject(ID_GENERATOR) private readonly ids: IdGenerator,
   ) {}
 
   async execute(cmd: ChangePromotionCommand): Promise<Result<PromotionRef, DomainError>> {
@@ -126,19 +146,56 @@ export class ChangePromotionHandler implements ICommandHandler<
       const terms = await checkTerms(this.queries, operation.definition);
       if (terms !== null) return err(terms);
     }
-    const result =
-      operation.kind === 'update'
-        ? promotion.update(operation.definition)
-        : operation.kind === 'activate'
-          ? promotion.activate(this.clock.now())
-          : operation.kind === 'pause'
-            ? promotion.pause()
-            : promotion.archive();
-    if (!result.ok) return result;
-    if ((await this.promotions.save(promotion, cmd.expectedVersion)) === 'code_taken') {
+    const now = this.clock.now();
+    const nextVersion = cmd.expectedVersion + 1;
+    const outbox: OutboxMessage[] = [];
+    const withdrawn = (requestId: string, reason: string | null) =>
+      outbox.push(approvalWithdrawnMessage(promotion.id, requestId, cmd.staff, reason, this.ids.next(), now));
+    switch (operation.kind) {
+      case 'update': {
+        const updated = promotion.update(operation.definition);
+        if (!updated.ok) return updated;
+        break;
+      }
+      case 'activate': {
+        const gate = await approvalGate(this.policies, promotion.snapshot(), this.ids, now);
+        const activated = promotion.activate(now, gate);
+        if (!activated.ok) return activated;
+        if (activated.value === 'pending_approval' && gate.required) {
+          outbox.push(
+            approvalRequestedMessage(
+              { ...promotion.snapshot(), version: nextVersion },
+              gate.requestId,
+              cmd.staff,
+              this.ids.next(),
+              now,
+            ),
+          );
+        }
+        break;
+      }
+      case 'pause': {
+        const paused = promotion.pause();
+        if (!paused.ok) return paused;
+        break;
+      }
+      case 'archive': {
+        const archived = promotion.archive();
+        if (!archived.ok) return archived;
+        if (archived.value !== null) withdrawn(archived.value, 'Promoción archivada');
+        break;
+      }
+      case 'withdraw_approval': {
+        const requestId = promotion.withdrawApproval(operation.reason);
+        if (!requestId.ok) return requestId;
+        withdrawn(requestId.value, operation.reason);
+        break;
+      }
+    }
+    if ((await this.promotions.save(promotion, cmd.expectedVersion, outbox)) === 'code_taken') {
       return err(codeTaken(promotion.code));
     }
-    return ok({ id: promotion.id, version: cmd.expectedVersion + 1 });
+    return ok({ id: promotion.id, version: nextVersion, status: promotion.status });
   }
 }
 

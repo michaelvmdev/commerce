@@ -4,7 +4,9 @@ import { type IsoDate } from '@commerce/peru';
 
 import { Prisma } from '../../../../generated/prisma/client';
 import { ID_GENERATOR } from '../../../../shared/application/tokens';
+import { writeOutbox } from '../../../../shared/infrastructure/persistence/outbox';
 import { PrismaService } from '../../../../shared/infrastructure/prisma/prisma.service';
+import { orderCancelledMessage } from '../../application/integration-events';
 import {
   type CheckoutCustomer,
   type CheckoutDirectory,
@@ -108,7 +110,13 @@ export class PrismaOrderRepository implements OrderRepository {
       },
     });
     if (updated.count !== 1) throw new ConcurrencyConflictError('Order', s.id);
-    await this.insertEvents(tx, s.id, order.pendingEvents());
+    const events = order.pendingEvents();
+    await this.insertEvents(tx, s.id, events);
+    // Cancelado o vencido: el ERP libera el stock reservado.
+    if (events.some((event) => event.toStatus === 'cancelled')) {
+      const cancelled = orderCancelledMessage(order, this.ids.next());
+      if (cancelled !== null) await writeOutbox(tx, [cancelled]);
+    }
     for (const redemption of s.redemptions) {
       if (redemption.status === 'released') await release(tx, s, redemption);
       if (redemption.status === 'confirmed') await confirm(tx, s, redemption);

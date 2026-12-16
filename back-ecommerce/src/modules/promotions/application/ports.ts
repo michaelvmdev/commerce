@@ -1,3 +1,6 @@
+import type { SelectablePolicy } from '@commerce/contracts';
+
+import type { OutboxMessage } from '../../../shared/application/outbox';
 import type { CouponCodeRecord, CouponKind, Shopper } from '../domain/eligibility';
 import type {
   EffectiveStatus,
@@ -14,8 +17,26 @@ export interface PromotionRepository {
    * Alta (`expectedVersion` null) o reemplazo con la versión leída (si cambió:
    * `ConcurrencyConflictError`). `code_taken` si el código interno ya existe.
    */
-  save(promotion: Promotion, expectedVersion: number | null): Promise<'saved' | 'code_taken'>;
+  save(
+    promotion: Promotion,
+    expectedVersion: number | null,
+    outbox?: readonly OutboxMessage[],
+  ): Promise<'saved' | 'code_taken'>;
+  /** La promoción cuya última solicitud de aprobación es `requestId`. */
+  findByApprovalRequest(requestId: string): Promise<Promotion | null>;
 }
+
+/**
+ * Políticas de aprobación de promociones: copia local de las del ERP (`ApprovalPoliciesChanged`),
+ * para decidir al activar si hay que pedir aprobación sin llamar al ERP.
+ */
+export interface PromotionApprovalPolicies {
+  current(): Promise<SelectablePolicy[]>;
+  /** Reemplaza la copia; `false` si `version` no es más nueva que la guardada. */
+  replace(policies: readonly SelectablePolicy[], version: number): Promise<boolean>;
+}
+
+export const PROMOTION_APPROVAL_POLICIES = Symbol('PromotionApprovalPolicies');
 
 export interface NewCouponCode {
   readonly couponId: string;

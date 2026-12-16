@@ -1,14 +1,17 @@
 import { Injectable } from '@nestjs/common';
+import { approvalConditionsSchema, type SelectablePolicy } from '@commerce/contracts';
 import { ConcurrencyConflictError } from '@commerce/kernel';
 import { z } from 'zod';
 
 import { Prisma } from '../../../../generated/prisma/client';
+import { type OutboxMessage } from '../../../../shared/application/outbox';
 import { PrismaService } from '../../../../shared/infrastructure/prisma/prisma.service';
 import {
   type CouponCodeRepository,
   type CouponCodeView,
   type NewCouponCode,
   type ProductFacts,
+  type PromotionApprovalPolicies,
   type PromotionListFilter,
   type PromotionQueries,
   type PromotionRepository,
@@ -17,9 +20,11 @@ import {
 } from '../../application/ports';
 import { type CouponCodeRecord, type Shopper } from '../../domain/eligibility';
 import {
+  type ApprovalStatus,
   effectiveStatus,
   Promotion,
   type PromotionAction,
+  type PromotionApproval,
   type PromotionCondition,
   type PromotionProps,
   type PromotionStatus,
@@ -77,8 +82,9 @@ const isUniqueViolation = (error: unknown) =>
 function toStatus(status: PromotionRow['status']): PromotionStatus {
   switch (status) {
     case 'draft':
-    case 'pending_approval':
       return 'draft';
+    case 'pending_approval':
+      return 'pending_approval';
     case 'paused':
       return 'paused';
     case 'archived':
@@ -86,6 +92,33 @@ function toStatus(status: PromotionRow['status']): PromotionStatus {
     default:
       return 'active';
   }
+}
+
+const APPROVAL_STATUSES = new Set<string>(['pending', 'approved', 'rejected', 'withdrawn']);
+
+function toApproval(row: PromotionRow): PromotionApproval | null {
+  if (row.approvalRequestId === null || row.approvalStatus === null) return null;
+  if (!APPROVAL_STATUSES.has(row.approvalStatus))
+    throw new Error(`approval_status inválido: ${row.approvalStatus}`);
+  return {
+    requestId: row.approvalRequestId,
+    status: row.approvalStatus as ApprovalStatus,
+    comment: row.approvalComment,
+    decidedBy: row.approvalDecidedBy,
+    decidedAt: row.approvalDecidedAt,
+  };
+}
+
+function approvalData(approval: PromotionApproval | null) {
+  return {
+    requiresApproval: approval !== null,
+    approvalRequestId: approval?.requestId ?? null,
+    approvalStatus: approval?.status ?? null,
+    approvalComment: approval?.comment ?? null,
+    approvalDecidedBy: approval?.decidedBy ?? null,
+    approvalDecidedAt: approval?.decidedAt ?? null,
+    approvedAt: approval?.status === 'approved' ? approval.decidedAt : null,
+  };
 }
 
 function toProps(row: PromotionRow): PromotionProps {
@@ -133,6 +166,7 @@ function toProps(row: PromotionRow): PromotionProps {
         .sort(),
     },
     status: toStatus(row.status),
+    approval: toApproval(row),
     usedCount: row.usedCount,
     reservedCount: row.reservedCount,
     budgetUsedCents: Number(row.budgetUsedCents),
@@ -169,6 +203,7 @@ function scalarData(s: PromotionProps) {
     minimumUnitsAvailable: s.minimumUnitsAvailable,
     termsVersionId: s.termsVersionId,
     excludeDiscountedItems: s.excludeDiscountedItems,
+    ...approvalData(s.approval),
   } satisfies Prisma.PromotionUncheckedUpdateInput;
 }
 
@@ -223,7 +258,19 @@ export class PrismaPromotionRepository implements PromotionRepository, CouponCod
     return row === null ? null : Promotion.restore(toProps(row));
   }
 
-  async save(promotion: Promotion, expectedVersion: number | null): Promise<'saved' | 'code_taken'> {
+  async findByApprovalRequest(requestId: string): Promise<Promotion | null> {
+    const row = await this.prisma.promotion.findFirst({
+      where: { approvalRequestId: requestId },
+      include: WITH_RULES,
+    });
+    return row === null ? null : Promotion.restore(toProps(row));
+  }
+
+  async save(
+    promotion: Promotion,
+    expectedVersion: number | null,
+    outbox: readonly OutboxMessage[] = [],
+  ): Promise<'saved' | 'code_taken'> {
     const s = promotion.snapshot();
     try {
       await this.prisma.$transaction(async (tx) => {
@@ -243,6 +290,19 @@ export class PrismaPromotionRepository implements PromotionRepository, CouponCod
           await tx.promotionEligibility.deleteMany({ where: { promotionId: s.id } });
         }
         await writeRules(tx, s);
+        if (outbox.length > 0) {
+          await tx.outboxEvent.createMany({
+            data: outbox.map((message) => ({
+              id: message.eventId,
+              aggregateType: message.aggregateType,
+              aggregateId: message.aggregateId,
+              eventType: message.eventType,
+              eventVersion: message.eventVersion,
+              payload: message.payload as Prisma.InputJsonValue,
+              occurredAt: message.occurredAt,
+            })),
+          });
+        }
       });
       return 'saved';
     } catch (error) {
@@ -479,5 +539,51 @@ export class PrismaPromotionQueries implements PromotionQueries {
 
   async customerExists(customerId: string): Promise<boolean> {
     return (await this.prisma.customer.count({ where: { id: customerId } })) > 0;
+  }
+}
+
+/** Clave de la copia de las políticas del ERP en `synced_parameters` (una sola fila). */
+export const PROMOTION_POLICIES_KEY = 'approval_policies.ecommerce_promotion';
+const POLICIES_VALID_FROM = new Date('2000-01-01T00:00:00Z');
+
+const policySchema = z.object({
+  name: z.string(),
+  conditions: approvalConditionsSchema,
+  priority: z.number().int(),
+  validFrom: z.string().nullable(),
+  validTo: z.string().nullable(),
+});
+
+/**
+ * Políticas de aprobación de promociones (copia de las del ERP). La semilla trae la del ERP
+ * («descuento ≥ 30 %») con `source_version` 0, y cada `ApprovalPoliciesChanged` la reemplaza.
+ */
+@Injectable()
+export class PrismaPromotionApprovalPolicies implements PromotionApprovalPolicies {
+  constructor(private readonly prisma: PrismaService) {}
+
+  async current(): Promise<SelectablePolicy[]> {
+    const row = await this.prisma.syncedParameter.findUnique({
+      where: { key_validFrom: { key: PROMOTION_POLICIES_KEY, validFrom: POLICIES_VALID_FROM } },
+    });
+    return row === null ? [] : z.array(policySchema).parse(row.value);
+  }
+
+  async replace(policies: readonly SelectablePolicy[], version: number): Promise<boolean> {
+    const value = policies.map(({ name, conditions, priority, validFrom, validTo }) => ({
+      name,
+      conditions,
+      priority,
+      validFrom,
+      validTo,
+    })) as Prisma.InputJsonValue;
+    // Un solo UPSERT condicionado: las fotos viejas que lleguen tarde no pisan una nueva.
+    const updated = await this.prisma.$executeRaw`
+      INSERT INTO synced_parameters (key, valid_from, value, source_version, updated_at)
+      VALUES (${PROMOTION_POLICIES_KEY}, ${POLICIES_VALID_FROM}::date, ${JSON.stringify(value)}::jsonb, ${BigInt(version)}, now())
+      ON CONFLICT (key, valid_from) DO UPDATE
+        SET value = EXCLUDED.value, source_version = EXCLUDED.source_version, updated_at = now()
+        WHERE synced_parameters.source_version < EXCLUDED.source_version`;
+    return updated === 1;
   }
 }

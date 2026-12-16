@@ -5,6 +5,7 @@ import { type ErpEventOutcome } from '../../../../shared/application/erp-events'
 import {
   type CatalogProjection,
   type ErpPriceSnapshot,
+  type ErpStockSnapshot,
   type ProcessedEventRef,
 } from '../../application/sync-catalog-from-erp';
 import {
@@ -159,6 +160,38 @@ export class PrismaCatalogProjection implements CatalogProjection {
       });
       return 'applied';
     });
+  }
+
+  applyStock(
+    event: ProcessedEventRef,
+    items: readonly ErpStockSnapshot[],
+  ): Promise<ErpEventOutcome | { readonly missing: readonly string[] }> {
+    return this.prisma.$transaction(
+      async (tx) => {
+        const ids = [...new Set(items.map((item) => item.variantId))];
+        const known = new Set(
+          (await tx.variant.findMany({ where: { id: { in: ids } }, select: { id: true } })).map((v) => v.id),
+        );
+        // Las conocidas se aplican igual (con guarda de versión): el reintento no las repite.
+        let applied = 0;
+        for (const item of items) {
+          if (!known.has(item.variantId)) continue;
+          applied += await tx.$executeRaw`
+            INSERT INTO variant_availability (variant_id, available_quantity, status, source_version, updated_at)
+            VALUES (${item.variantId}::uuid, ${item.onlineAvailable}, ${item.status}::availability_status,
+                    ${item.version}, now())
+            ON CONFLICT (variant_id) DO UPDATE
+              SET available_quantity = EXCLUDED.available_quantity, status = EXCLUDED.status,
+                  source_version = EXCLUDED.source_version, updated_at = now()
+              WHERE variant_availability.source_version < EXCLUDED.source_version`;
+        }
+        const missing = ids.filter((id) => !known.has(id));
+        if (missing.length > 0) return { missing };
+        if (!(await this.markProcessed(tx, event))) return 'duplicate';
+        return applied > 0 ? 'applied' : 'stale';
+      },
+      { timeout: TRANSACTION_TIMEOUT_MS },
+    );
   }
 
   /** `false` si el evento ya se procesó (entrega repetida). */

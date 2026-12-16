@@ -20,7 +20,12 @@ describe('validateEnv / AppConfig', () => {
       refreshTokenTtlMs: 7 * 86_400_000,
       cookieSecure: true,
     });
-    expect(config.integration).toEqual({ delivery: null, relayAfterRequest: true, cronSecret: null });
+    expect(config.integration).toEqual({
+      delivery: null,
+      receiveSecrets: [],
+      relayAfterRequest: true,
+      cronSecret: null,
+    });
   });
 
   it('configura el relay del outbox hacia back-ecommerce', () => {
@@ -30,12 +35,14 @@ describe('validateEnv / AppConfig', () => {
         ...required,
         ECOMMERCE_EVENTS_URL: 'https://api.tienda.pe/api/v1/integration/erp-events',
         INTEGRATION_EVENTS_SECRET: secret,
+        INTEGRATION_EVENTS_PREVIOUS_SECRET: 'p'.repeat(32),
         OUTBOX_RELAY_AFTER_REQUEST: 'false',
         CRON_SECRET: 'c'.repeat(16),
       }),
     );
     expect(config.integration).toEqual({
       delivery: { url: new URL('https://api.tienda.pe/api/v1/integration/erp-events'), secret },
+      receiveSecrets: [secret, 'p'.repeat(32)],
       relayAfterRequest: false,
       cronSecret: 'c'.repeat(16),
     });

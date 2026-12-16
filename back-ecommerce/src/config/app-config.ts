@@ -29,6 +29,19 @@ export const envSchema = z.object({
   /** Secreto anterior, aceptado durante una rotación. */
   INTEGRATION_EVENTS_PREVIOUS_SECRET: z.string().min(32).optional(),
   /**
+   * Relay del outbox hacia el ERP (ADR 0003): URL de `…/api/v1/integration/ecommerce-events` de
+   * back-erp, firmado con INTEGRATION_EVENTS_SECRET. Sin ella, los eventos esperan en el outbox.
+   */
+  ERP_EVENTS_URL: z.url({ protocol: /^https?$/ }).optional(),
+  /**
+   * Reserva síncrona de stock en back-erp antes de cobrar (doc 17 §3.4): URL de
+   * `…/api/v1/stock-reservations`, firmada con INTEGRATION_EVENTS_SECRET. Sin ella no se reserva
+   * (solo desarrollo y pruebas): con llaves live de Culqi es obligatoria.
+   */
+  ERP_STOCK_RESERVATIONS_URL: z.url({ protocol: /^https?$/ }).optional(),
+  /** Publicar justo después de cada escritura (además del Cron). */
+  OUTBOX_RELAY_AFTER_REQUEST: z.stringbool().default(true),
+  /**
    * Secreto HS256 de los JWT de acceso de los CLIENTES (solo este back los firma y verifica).
    * Sin él, los endpoints de clientes responden 503.
    */
@@ -109,6 +122,9 @@ function culqiConfig(env: Env): AppConfig['culqi'] {
   if (live && env.NODE_ENV !== 'production') {
     fail('las llaves live de Culqi solo se usan en producción (NODE_ENV=production)');
   }
+  if (live && env.ERP_STOCK_RESERVATIONS_URL === undefined) {
+    fail('con llaves live de Culqi, ERP_STOCK_RESERVATIONS_URL es obligatorio (no vender sin stock)');
+  }
   return {
     keys: {
       secretKey: env.CULQI_SECRET_KEY,
@@ -148,6 +164,13 @@ export class AppConfig {
   readonly staffAuth: { readonly jwksUrl: URL; readonly issuer: string };
   /** Secretos aceptados para eventos del ERP (vacío = integración deshabilitada). */
   readonly integrationSecrets: readonly string[];
+  readonly outboxRelay: {
+    /** null = relay deshabilitado (los eventos esperan en el outbox). */
+    readonly delivery: { readonly url: URL; readonly secret: string } | null;
+    readonly afterRequest: boolean;
+  };
+  /** null = sin reserva de stock en el ERP antes de cobrar (solo desarrollo y pruebas). */
+  readonly stockReservations: { readonly url: URL; readonly secret: string } | null;
   readonly customerAuth: {
     /** null = identidad de clientes deshabilitada (503). */
     readonly tokenSecret: string | null;
@@ -199,6 +222,27 @@ export class AppConfig {
     this.email = emailConfig(env);
     this.resendWebhookSecret = env.RESEND_WEBHOOK_SECRET ?? null;
     this.cronSecret = env.CRON_SECRET ?? null;
+    if (env.ERP_EVENTS_URL !== undefined && env.INTEGRATION_EVENTS_SECRET === undefined) {
+      throw new Error(
+        'Configuración de entorno inválida:\n  - INTEGRATION_EVENTS_SECRET: es obligatorio si se define ERP_EVENTS_URL',
+      );
+    }
+    if (env.ERP_STOCK_RESERVATIONS_URL !== undefined && env.INTEGRATION_EVENTS_SECRET === undefined) {
+      throw new Error(
+        'Configuración de entorno inválida:\n  - INTEGRATION_EVENTS_SECRET: es obligatorio si se define ERP_STOCK_RESERVATIONS_URL',
+      );
+    }
+    this.stockReservations =
+      env.ERP_STOCK_RESERVATIONS_URL === undefined || env.INTEGRATION_EVENTS_SECRET === undefined
+        ? null
+        : { url: new URL(env.ERP_STOCK_RESERVATIONS_URL), secret: env.INTEGRATION_EVENTS_SECRET };
+    this.outboxRelay = {
+      delivery:
+        env.ERP_EVENTS_URL === undefined || env.INTEGRATION_EVENTS_SECRET === undefined
+          ? null
+          : { url: new URL(env.ERP_EVENTS_URL), secret: env.INTEGRATION_EVENTS_SECRET },
+      afterRequest: env.OUTBOX_RELAY_AFTER_REQUEST,
+    };
     this.culqi = culqiConfig(env);
   }
 

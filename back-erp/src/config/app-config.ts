@@ -34,8 +34,13 @@ export const envSchema = z
      * (`…/api/v1/integration/erp-events`). Sin ella, los eventos quedan en el outbox.
      */
     ECOMMERCE_EVENTS_URL: z.url({ protocol: /^https?$/ }).optional(),
-    /** Secreto HMAC compartido con back-ecommerce (≥ 32 caracteres aleatorios). */
+    /**
+     * Secreto HMAC compartido con back-ecommerce (≥ 32 caracteres aleatorios). Firma lo que el
+     * ERP envía y verifica lo que recibe en `POST /api/v1/integration/ecommerce-events`.
+     */
     INTEGRATION_EVENTS_SECRET: z.string().min(32).optional(),
+    /** Secreto anterior, aceptado al recibir solo mientras dura una rotación. */
+    INTEGRATION_EVENTS_PREVIOUS_SECRET: z.string().min(32).optional(),
     /** Publicar justo después de cada escritura (además del Cron). */
     OUTBOX_RELAY_AFTER_REQUEST: z.stringbool().default(true),
     /** Lo envía Vercel Cron en `Authorization: Bearer …` (≥ 16 caracteres). */
@@ -81,6 +86,8 @@ export class AppConfig {
   readonly integration: {
     /** null = relay deshabilitado (los eventos esperan en el outbox). */
     readonly delivery: { readonly url: URL; readonly secret: string } | null;
+    /** Secretos para verificar los eventos del e-commerce (vacío = recepción deshabilitada, 503). */
+    readonly receiveSecrets: readonly string[];
     readonly relayAfterRequest: boolean;
     readonly cronSecret: string | null;
   };
@@ -107,6 +114,12 @@ export class AppConfig {
         env.ECOMMERCE_EVENTS_URL !== undefined && env.INTEGRATION_EVENTS_SECRET !== undefined
           ? { url: new URL(env.ECOMMERCE_EVENTS_URL), secret: env.INTEGRATION_EVENTS_SECRET }
           : null,
+      receiveSecrets:
+        env.INTEGRATION_EVENTS_SECRET === undefined
+          ? []
+          : [env.INTEGRATION_EVENTS_SECRET, env.INTEGRATION_EVENTS_PREVIOUS_SECRET].filter(
+              (secret): secret is string => secret !== undefined,
+            ),
       relayAfterRequest: env.OUTBOX_RELAY_AFTER_REQUEST,
       cronSecret: env.CRON_SECRET ?? null,
     };

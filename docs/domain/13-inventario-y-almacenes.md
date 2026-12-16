@@ -372,6 +372,13 @@ Proyección al e-commerce: tras cada cambio relevante se publica `StockUpdated` 
 | 9 | Conteos | Cíclicos por ABC, ciegos, con aprobación de supervisor |
 | 10 | Kardex | Guardar todos los campos SUNAT desde el primer movimiento |
 
+### Implementación (fase 3, 2026-12)
+
+- Documentos de inventario: `initial_balance` (con costo, solo para SKUs sin movimientos en el almacén), `count_adjustment`, `shrinkage`, `damage`, `theft`, `internal_consumption` (piden aprobación con la política `inventory_adjustment` y se contabilizan al aprobarse; rechazados o retirados se anulan) y `status_change` (disponible ↔ cuarentena/dañado/vencido, sin aprobación). Un documento contabilizado o anulado ya no cambia y nada se borra (triggers).
+- Tipo de operación SUNAT por documento: saldo inicial `16`, merma `13`, desmedro `14`, consumo interno `12`, robo y ajuste por conteo `99`. ⚠️ Validar con el contador.
+- Valorización a nivel empresa en `stock_valuations` (cantidad y valor en céntimos; el promedio se deriva). La salida que deja el saldo en cero se lleva todo el valor (sin residuos de redondeo).
+- Disponible online = Σ por almacén activo con `sellsOnline` de (físico − bloqueado − reservado − colchón), menos las reservas de red; estado `low_stock` con 5 u. o menos.
+
 ## Fuentes consultadas (noviembre 2026)
 
 - SUNAT — [RS 234-2006/SUNAT, libros y registros vinculados a asuntos tributarios](https://www.sunat.gob.pe/legislacion/superin/2006/234.htm)

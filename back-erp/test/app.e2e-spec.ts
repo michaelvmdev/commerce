@@ -6,7 +6,16 @@ import { Test } from '@nestjs/testing';
 import { CommandBus } from '@nestjs/cqrs';
 import { createLocalJWKSet, jwtVerify } from 'jose';
 import request from 'supertest';
-import { parseIntegrationEvent, verifyIntegrationWebhook } from '@commerce/contracts';
+import {
+  approvalRequestedV1,
+  approvalWithdrawnV1,
+  createIntegrationEvent,
+  orderCancelledV1,
+  orderPaidV1,
+  integrationWebhookHeaders,
+  parseIntegrationEvent,
+  verifyIntegrationWebhook,
+} from '@commerce/contracts';
 import { DeleteFile, GetFileContent, UploadFile } from '@commerce/files';
 import { type DomainError, type Result, UUID_PATTERN, unwrap } from '@commerce/kernel';
 import { configureApp } from '../src/app.setup';
@@ -49,7 +58,7 @@ describe('ERP API (e2e con PostgreSQL real)', () => {
     // así que debe ocurrir después de apuntar DATABASE_URL al contenedor.
     const { AppModule } = await import('../src/app.module.js');
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
-    app = moduleRef.createNestApplication({ bufferLogs: true });
+    app = moduleRef.createNestApplication({ bufferLogs: true, rawBody: true });
     configureApp(app, 'Commerce ERP API');
     await app.init();
   });
@@ -885,6 +894,836 @@ describe('ERP API (e2e con PostgreSQL real)', () => {
       // Nada pendiente: un nuevo barrido no envía nada.
       await relay(CRON_SECRET).expect(200, { claimed: 0, published: 0, failed: 0, parked: 0 });
       expect(receiver.received).toHaveLength(total);
+    });
+  });
+
+  describe('approvals (motor común; solicitudes del e-commerce por eventos firmados)', () => {
+    const prisma = () => app.get(PrismaService);
+    const REQUEST_ID = '0193a1b2-c3d4-7e5f-8a6b-00000000e001';
+    let managerToken = '';
+    let requesterId = '';
+
+    /** Lo que envía el relay del e-commerce: POST firmado sobre el cuerpo crudo. */
+    async function deliver(event: object, status: number, secret = EVENTS_SECRET) {
+      const body = JSON.stringify(event);
+      const headers = await integrationWebhookHeaders({
+        id: (event as { eventId: string }).eventId,
+        timestamp: Math.floor(Date.now() / 1000),
+        body,
+        secret,
+      });
+      return http()
+        .post('/api/v1/integration/ecommerce-events')
+        .set(headers)
+        .set('Content-Type', 'application/json')
+        .send(body)
+        .expect(status);
+    }
+
+    const requested = (requestId: string, eventId: string, discountPercent: number) =>
+      createIntegrationEvent(
+        approvalRequestedV1,
+        { eventId, occurredAt: new Date() },
+        {
+          requestId,
+          documentType: 'ecommerce_promotion',
+          documentId: '0193a1b2-c3d4-7e5f-8a6b-00000000e0aa',
+          documentVersion: 1,
+          requestedBy: { userId: requesterId, name: 'Luis Quispe' },
+          title: 'Promoción CYBER — Cyber 2026',
+          summary: [{ label: 'Beneficio', value: '40 % de descuento en el pedido' }],
+          facts: { amountCents: null, currency: 'PEN', discountPercent },
+          requestedAt: new Date().toISOString(),
+        },
+      );
+
+    it('da de alta a un gerente (rol manager: decide aprobaciones)', async () => {
+      const created = await http()
+        .post('/api/v1/users')
+        .set({ Authorization: `Bearer ${adminToken}` })
+        .send({ email: 'gerente@empresa.pe', fullName: 'Gina Gerente', roles: ['manager'] })
+        .expect(201);
+      const login = await http()
+        .post('/api/v1/auth/login')
+        .send({ email: 'gerente@empresa.pe', password: created.body.temporaryPassword })
+        .expect(200);
+      const changed = await http()
+        .post('/api/v1/auth/password')
+        .set({ Authorization: `Bearer ${login.body.accessToken}` })
+        .send({ currentPassword: created.body.temporaryPassword, newPassword: 'el condor pasa por el valle' })
+        .expect(200);
+      managerToken = changed.body.accessToken;
+      requesterId = (await prisma().user.findUniqueOrThrow({ where: { email: 'luis@empresa.pe' } })).id;
+    });
+
+    it('verifica la firma de los eventos del e-commerce', async () => {
+      const event = requested(REQUEST_ID, '0193a1b2-c3d4-7e5f-8a6b-00000000e101', 40);
+      await http()
+        .post('/api/v1/integration/ecommerce-events')
+        .set('Content-Type', 'application/json')
+        .send(JSON.stringify(event))
+        .expect(401);
+      await deliver(event, 401, 'otro-secreto-de-al-menos-32-caracteres!!');
+      expect(await prisma().approvalRequest.count()).toBe(0);
+    });
+
+    it('crea la solicitud con la política de la semilla y no la duplica', async () => {
+      const event = requested(REQUEST_ID, '0193a1b2-c3d4-7e5f-8a6b-00000000e101', 40);
+      const res = await deliver(event, 200);
+      expect(res.body).toMatchObject({ eventType: 'ApprovalRequested', outcome: 'applied' });
+      expect((await deliver(event, 200)).body.outcome).toBe('duplicate');
+
+      const mine = await http()
+        .get('/api/v1/approvals/mine')
+        .set({ Authorization: `Bearer ${salesToken}` })
+        .expect(200);
+      expect(mine.body).toMatchObject({
+        total: 1,
+        items: [{ id: REQUEST_ID, status: 'pending', system: 'ecommerce' }],
+      });
+      // Quien pidió no decide (ni tiene el permiso).
+      await http()
+        .get('/api/v1/approvals/requests')
+        .set({ Authorization: `Bearer ${salesToken}` })
+        .expect(403);
+    });
+
+    it('el gerente la ve en su bandeja y la aprueba con la versión que vio', async () => {
+      const auth = { Authorization: `Bearer ${managerToken}` };
+      const inbox = await http().get('/api/v1/approvals/requests?scope=to_decide').set(auth).expect(200);
+      expect(inbox.body.items.map((item: { id: string }) => item.id)).toEqual([REQUEST_ID]);
+      const detail = await http().get(`/api/v1/approvals/requests/${REQUEST_ID}`).set(auth).expect(200);
+      expect(detail.body).toMatchObject({
+        canDecide: true,
+        discountPercent: 40,
+        policy: { name: expect.stringContaining('30') },
+        requestedBy: { userId: requesterId },
+      });
+
+      const noComment = await http()
+        .post(`/api/v1/approvals/requests/${REQUEST_ID}/reject`)
+        .set(auth)
+        .send({ version: 0 })
+        .expect(422);
+      expect(noComment.body.status).toBe(422);
+      const stale = await http()
+        .post(`/api/v1/approvals/requests/${REQUEST_ID}/approve`)
+        .set(auth)
+        .send({ version: 3 })
+        .expect(409);
+      expect(stale.body.code).toBe('approvals.version_mismatch');
+      const approved = await http()
+        .post(`/api/v1/approvals/requests/${REQUEST_ID}/approve`)
+        .set(auth)
+        .send({ version: 0, comment: 'Va' })
+        .expect(200);
+      expect(approved.body).toEqual({ id: REQUEST_ID, status: 'approved', version: 1 });
+
+      const decisions = await prisma().approvalDecision.findMany({ where: { requestId: REQUEST_ID } });
+      expect(decisions).toHaveLength(1);
+      const [outbox] = await prisma().outboxEvent.findMany({ where: { eventType: 'ApprovalDecided' } });
+      expect(outbox).toMatchObject({
+        aggregateId: REQUEST_ID,
+        payload: { requestId: REQUEST_ID, outcome: 'approved', automatic: false, comment: 'Va' },
+      });
+      const again = await http()
+        .post(`/api/v1/approvals/requests/${REQUEST_ID}/approve`)
+        .set(auth)
+        .send({ version: 1 })
+        .expect(409);
+      expect(again.body.code).toBe('approvals.not_pending');
+    });
+
+    it('un descuento bajo el umbral se aprueba solo; el retiro de algo desconocido se reintenta', async () => {
+      const low = '0193a1b2-c3d4-7e5f-8a6b-00000000e002';
+      await deliver(requested(low, '0193a1b2-c3d4-7e5f-8a6b-00000000e102', 10), 200);
+      expect(await prisma().approvalRequest.findUniqueOrThrow({ where: { id: low } })).toMatchObject({
+        status: 'approved',
+        policyId: null,
+      });
+      const withdrawn = createIntegrationEvent(
+        approvalWithdrawnV1,
+        { eventId: '0193a1b2-c3d4-7e5f-8a6b-00000000e103', occurredAt: new Date() },
+        {
+          requestId: '0193a1b2-c3d4-7e5f-8a6b-00000000e0ff',
+          documentType: 'ecommerce_promotion',
+          documentId: 'otra',
+          withdrawnBy: { userId: requesterId, name: 'Luis Quispe' },
+          reason: null,
+          withdrawnAt: new Date().toISOString(),
+        },
+      );
+      expect((await deliver(withdrawn, 409)).body.code).toBe('approvals.request_not_received');
+    });
+
+    it('rechazar exige comentario; una solicitud del e-commerce no se retira desde el ERP', async () => {
+      const id = '0193a1b2-c3d4-7e5f-8a6b-00000000e003';
+      await deliver(requested(id, '0193a1b2-c3d4-7e5f-8a6b-00000000e104', 60), 200);
+      const auth = { Authorization: `Bearer ${managerToken}` };
+      const rejected = await http()
+        .post(`/api/v1/approvals/requests/${id}/reject`)
+        .set(auth)
+        .send({ version: 0, comment: 'Demasiado descuento' })
+        .expect(200);
+      expect(rejected.body).toEqual({ id, status: 'rejected', version: 1 });
+      const all = await http().get('/api/v1/approvals/requests?status=rejected').set(auth).expect(200);
+      expect(all.body.items.map((item: { id: string }) => item.id)).toEqual([id]);
+
+      const other = '0193a1b2-c3d4-7e5f-8a6b-00000000e004';
+      await deliver(requested(other, '0193a1b2-c3d4-7e5f-8a6b-00000000e105', 70), 200);
+      const cancel = await http()
+        .post(`/api/v1/approvals/requests/${other}/cancel`)
+        .set({ Authorization: `Bearer ${salesToken}` })
+        .send({ version: 0, reason: 'Ya no' })
+        .expect(409);
+      expect(cancel.body.code).toBe('approvals.cancel_from_origin');
+      await http()
+        .get(`/api/v1/approvals/requests/${other}`)
+        .set({ Authorization: `Bearer ${adminToken}` })
+        .expect(200);
+    });
+
+    it('editar las políticas del e-commerce publica la foto completa (solo admin)', async () => {
+      await http()
+        .post('/api/v1/approvals/policies')
+        .set({ Authorization: `Bearer ${managerToken}` })
+        .send({})
+        .expect(403);
+      const created = await http()
+        .post('/api/v1/approvals/policies')
+        .set({ Authorization: `Bearer ${adminToken}` })
+        .send({
+          documentType: 'ecommerce_promotion',
+          name: 'Presupuesto alto',
+          conditions: { minAmountCents: 1_000_000 },
+          levels: [{ level: 1, roles: ['admin'] }],
+          requires2fa: true,
+          priority: 20,
+          isActive: true,
+          validFrom: null,
+          validTo: null,
+        })
+        .expect(201);
+      expect(created.body).toEqual({ id: expect.stringMatching(UUID_PATTERN), version: 0 });
+      const [event] = await prisma().outboxEvent.findMany({
+        where: { eventType: 'ApprovalPoliciesChanged' },
+      });
+      expect(event!.payload).toMatchObject({
+        documentType: 'ecommerce_promotion',
+        policies: expect.arrayContaining([
+          expect.objectContaining({ name: 'Presupuesto alto', priority: 20 }),
+          expect.objectContaining({ conditions: { minDiscountPercent: 30 } }),
+        ]),
+      });
+      const list = await http()
+        .get('/api/v1/approvals/policies?documentType=ecommerce_promotion')
+        .set({ Authorization: `Bearer ${adminToken}` })
+        .expect(200);
+      expect(list.body).toHaveLength(2);
+
+      const edit = {
+        name: 'Presupuesto alto',
+        conditions: { minAmountCents: 2_000_000 },
+        levels: [{ level: 1, roles: ['admin'] }],
+        requires2fa: true,
+        priority: 20,
+        isActive: false,
+        validFrom: '2026-01-01',
+        validTo: null,
+      };
+      const updated = await http()
+        .put(`/api/v1/approvals/policies/${created.body.id}`)
+        .set({ Authorization: `Bearer ${adminToken}` })
+        .send({ ...edit, version: 0 })
+        .expect(200);
+      expect(updated.body).toEqual({ id: created.body.id, version: 1 });
+      const stale = await http()
+        .put(`/api/v1/approvals/policies/${created.body.id}`)
+        .set({ Authorization: `Bearer ${adminToken}` })
+        .send({ ...edit, version: 0 })
+        .expect(409);
+      expect(stale.body.code).toBe('approvals.version_mismatch');
+    });
+  });
+
+  describe('inventory (ledger valorizado, ajustes aprobados y reserva síncrona)', () => {
+    const prisma = () => app.get(PrismaService);
+    const admin = () => ({ Authorization: `Bearer ${adminToken}` });
+    const ORDER_ID = '0193a1b2-c3d4-7e5f-8a6b-0000000f0001';
+    const ORDER_LINE = '0193a1b2-c3d4-7e5f-8a6b-0000000f0011';
+    let managerToken = '';
+    let variantId = '';
+    let warehouseId = '';
+
+    /** Lo que envía el e-commerce antes de cobrar: POST firmado con el mismo secreto de los eventos. */
+    async function reserve(body: object, status: number, secret = EVENTS_SECRET) {
+      const raw = JSON.stringify(body);
+      const headers = await integrationWebhookHeaders({
+        id: `res_${(body as { orderId?: string }).orderId ?? 'x'}`,
+        timestamp: Math.floor(Date.now() / 1000),
+        body: raw,
+        secret,
+      });
+      return http()
+        .post('/api/v1/stock-reservations')
+        .set(headers)
+        .set('Content-Type', 'application/json')
+        .send(raw)
+        .expect(status);
+    }
+
+    async function deliver(event: { eventId: string }, status = 200) {
+      const raw = JSON.stringify(event);
+      const headers = await integrationWebhookHeaders({
+        id: event.eventId,
+        timestamp: Math.floor(Date.now() / 1000),
+        body: raw,
+        secret: EVENTS_SECRET,
+      });
+      return http()
+        .post('/api/v1/integration/ecommerce-events')
+        .set(headers)
+        .set('Content-Type', 'application/json')
+        .send(raw)
+        .expect(status);
+    }
+
+    async function eventually<T>(read: () => Promise<T>, done: (value: T) => boolean): Promise<T> {
+      for (let attempt = 0; attempt < 50; attempt++) {
+        const value = await read();
+        if (done(value)) return value;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      return read();
+    }
+
+    const stockOf = async () =>
+      (await http().get(`/api/v1/inventory/stock/${variantId}`).set(admin()).expect(200)).body;
+
+    it('prepara un SKU, el almacén de la semilla y al gerente que aprueba', async () => {
+      const product = await http()
+        .post('/api/v1/products')
+        .set(admin())
+        .send({ name: 'Taza cerámica', kind: 'simple', variants: [{ sku: 'TAZA-INV-1' }] })
+        .expect(201);
+      variantId = product.body.variantIds[0];
+      const warehouses = await http().get('/api/v1/inventory/warehouses').set(admin()).expect(200);
+      const alm01 = warehouses.body.find((w: { code: string }) => w.code === 'ALM01');
+      expect(alm01.locations.map((l: { code: string }) => l.code)).toEqual(['GENERAL', 'CUARENTENA']);
+      warehouseId = alm01.id;
+      const login = await http()
+        .post('/api/v1/auth/login')
+        .send({ email: 'gerente@empresa.pe', password: 'el condor pasa por el valle' })
+        .expect(200);
+      managerToken = login.body.accessToken;
+    });
+
+    it('el saldo inicial valoriza el stock, escribe el kardex y publica StockUpdated', async () => {
+      const res = await http()
+        .post('/api/v1/inventory/documents')
+        .set(admin())
+        .send({
+          type: 'initial_balance',
+          warehouseId,
+          reference: 'Apertura',
+          lines: [{ variantId, quantity: 10, unitCostCents: 1_250 }],
+        })
+        .expect(201);
+      expect(res.body).toMatchObject({ number: expect.stringMatching(/^INV-\d{6}$/), status: 'posted' });
+      const repeated = await http()
+        .post('/api/v1/inventory/documents')
+        .set(admin())
+        .send({ type: 'initial_balance', warehouseId, lines: [{ variantId, quantity: 1, unitCostCents: 1 }] })
+        .expect(409);
+      expect(repeated.body.code).toBe('inventory.initial_balance_exists');
+
+      const stock = await stockOf();
+      expect(stock).toMatchObject({
+        valuation: { quantity: 10, valueCents: 12_500, averageUnitCostCents: 1_250 },
+        online: { available: 10, networkReserved: 0, sellable: 10, status: 'in_stock' },
+        warehouses: [{ code: 'ALM01', onHand: 10, blocked: 0, available: 10 }],
+      });
+      const kardex = await http()
+        .get(`/api/v1/inventory/movements?variantId=${variantId}`)
+        .set(admin())
+        .expect(200);
+      expect(kardex.body.items).toEqual([
+        expect.objectContaining({
+          direction: 'in',
+          quantity: 10,
+          unitCostCents: 1_250,
+          totalCostCents: 12_500,
+          balanceQuantityAfter: 10,
+          sunatOperationType: '16',
+        }),
+      ]);
+      const events = await prisma().outboxEvent.findMany({
+        where: { eventType: 'StockUpdated', aggregateId: variantId },
+      });
+      expect(events.at(-1)?.payload).toMatchObject({
+        items: [{ variantId, onlineAvailable: 10, status: 'in_stock' }],
+      });
+    });
+
+    it('una merma espera la aprobación del gerente y se contabiliza al aprobarse', async () => {
+      const salesUser = await http()
+        .post('/api/v1/inventory/documents')
+        .set({ Authorization: `Bearer ${salesToken}` })
+        .send({ type: 'shrinkage', warehouseId, reason: 'Rotas', lines: [{ variantId, quantity: 1 }] })
+        .expect(403);
+      expect(salesUser.body.status).toBe(403);
+      const created = await http()
+        .post('/api/v1/inventory/documents')
+        .set(admin())
+        .send({
+          type: 'shrinkage',
+          warehouseId,
+          reason: 'Tazas rotas en almacén',
+          lines: [{ variantId, quantity: 2 }],
+        })
+        .expect(201);
+      expect(created.body.status).toBe('pending_approval');
+      expect((await stockOf()).valuation.quantity).toBe(10);
+
+      const auth = { Authorization: `Bearer ${managerToken}` };
+      const request = await http()
+        .get(`/api/v1/approvals/requests/${created.body.approvalRequestId}`)
+        .set(auth)
+        .expect(200);
+      expect(request.body).toMatchObject({
+        documentType: 'inventory_adjustment',
+        amountCents: 2_500,
+        canDecide: true,
+      });
+      await http()
+        .post(`/api/v1/approvals/requests/${created.body.approvalRequestId}/approve`)
+        .set(auth)
+        .send({ version: 0 })
+        .expect(200);
+
+      const doc = await eventually(
+        async () =>
+          (await http().get(`/api/v1/inventory/documents/${created.body.id}`).set(admin()).expect(200)).body,
+        (body) => body.status !== 'pending_approval',
+      );
+      expect(doc).toMatchObject({
+        status: 'posted',
+        postedBy: 'Gina Gerente',
+        movements: [{ direction: 'out', quantity: 2, totalCostCents: 2_500, sunatOperationType: '13' }],
+      });
+      expect((await stockOf()).online).toMatchObject({ available: 8, sellable: 8 });
+    });
+
+    it('rechazado, el ajuste se anula sin mover stock', async () => {
+      const created = await http()
+        .post('/api/v1/inventory/documents')
+        .set(admin())
+        .send({
+          type: 'theft',
+          warehouseId,
+          reason: 'Faltante en conteo',
+          lines: [{ variantId, quantity: 1 }],
+        })
+        .expect(201);
+      await http()
+        .post(`/api/v1/approvals/requests/${created.body.approvalRequestId}/reject`)
+        .set({ Authorization: `Bearer ${managerToken}` })
+        .send({ version: 0, comment: 'Recontar primero' })
+        .expect(200);
+      const doc = await eventually(
+        async () =>
+          (await http().get(`/api/v1/inventory/documents/${created.body.id}`).set(admin()).expect(200)).body,
+        (body) => body.status !== 'pending_approval',
+      );
+      expect(doc).toMatchObject({
+        status: 'cancelled',
+        cancelReason: 'Rechazado: Recontar primero',
+        movements: [],
+      });
+      expect((await stockOf()).valuation.quantity).toBe(8);
+    });
+
+    it('la reserva del e-commerce exige firma, es idempotente y no vende de más', async () => {
+      const body = {
+        orderId: ORDER_ID,
+        channel: 'ecommerce',
+        lines: [{ orderLineId: ORDER_LINE, variantId, quantity: 3 }],
+      };
+      await reserve(body, 401, 'otro-secreto-de-al-menos-32-caracteres!!');
+      await reserve({ ...body, lines: [] }, 422);
+      const first = await reserve(body, 200);
+      expect(first.body).toMatchObject({ status: 'reserved', reservations: [{ orderLineId: ORDER_LINE }] });
+      const again = await reserve(body, 200);
+      expect(again.body.reservations).toEqual(first.body.reservations);
+      expect((await stockOf()).online).toMatchObject({ available: 8, networkReserved: 3, sellable: 5 });
+
+      const changed = await reserve(
+        { ...body, lines: [{ orderLineId: ORDER_LINE, variantId, quantity: 4 }] },
+        409,
+      );
+      expect(changed.body.code).toBe('inventory.reservation_mismatch');
+      const greedy = await reserve(
+        {
+          orderId: '0193a1b2-c3d4-7e5f-8a6b-0000000f0002',
+          channel: 'ecommerce',
+          lines: [{ orderLineId: '0193a1b2-c3d4-7e5f-8a6b-0000000f0021', variantId, quantity: 6 }],
+        },
+        200,
+      );
+      expect(greedy.body).toEqual({
+        status: 'insufficient_stock',
+        lines: [{ variantId, requested: 6, available: 5 }],
+      });
+    });
+
+    it('OrderPaid confirma la reserva y OrderCancelled la libera (repetidos = duplicate)', async () => {
+      const paid = createIntegrationEvent(
+        orderPaidV1,
+        { eventId: '0193a1b2-c3d4-7e5f-8a6b-0000000f0101', occurredAt: new Date() },
+        {
+          orderId: ORDER_ID,
+          orderNumber: 1001,
+          paidAt: new Date().toISOString(),
+          currency: 'PEN',
+          totalCents: 7_470,
+          payment: {
+            paymentId: '0193a1b2-c3d4-7e5f-8a6b-0000000f0201',
+            provider: 'culqi',
+            method: 'card',
+            chargeId: 'chr_test_e2e',
+            amountCents: 7_470,
+            cardBrand: 'Visa',
+            cardLast4: '1111',
+            installments: null,
+            feeCents: null,
+          },
+          lines: [{ orderLineId: ORDER_LINE, variantId, sku: 'TAZA-INV-1', quantity: 3 }],
+        },
+      );
+      expect((await deliver(paid)).body).toMatchObject({ eventType: 'OrderPaid', outcome: 'applied' });
+      expect((await deliver(paid)).body.outcome).toBe('duplicate');
+      const reservations = await http()
+        .get(`/api/v1/inventory/reservations?orderId=${ORDER_ID}`)
+        .set(admin())
+        .expect(200);
+      expect(reservations.body.items).toEqual([
+        expect.objectContaining({ status: 'confirmed', quantity: 3, expiresAt: null }),
+      ]);
+
+      const cancelled = createIntegrationEvent(
+        orderCancelledV1,
+        { eventId: '0193a1b2-c3d4-7e5f-8a6b-0000000f0102', occurredAt: new Date() },
+        {
+          orderId: ORDER_ID,
+          orderNumber: 1001,
+          reason: 'Cancelado por el cliente',
+          cancelledBy: 'staff',
+          cancelledAt: new Date().toISOString(),
+          wasPaid: true,
+        },
+      );
+      expect((await deliver(cancelled)).body.outcome).toBe('applied');
+      expect((await deliver(cancelled)).body.outcome).toBe('duplicate');
+      expect((await stockOf()).online).toMatchObject({ networkReserved: 0, sellable: 8 });
+    });
+
+    it('el Cron vence las reservas sin pago y devuelve el stock a la tienda', async () => {
+      const cron = () => http().get('/api/v1/internal/stock-reservations/expire');
+      await cron().expect(401);
+      const orderId = '0193a1b2-c3d4-7e5f-8a6b-0000000f0003';
+      await reserve(
+        {
+          orderId,
+          channel: 'ecommerce',
+          lines: [{ orderLineId: '0193a1b2-c3d4-7e5f-8a6b-0000000f0031', variantId, quantity: 2 }],
+        },
+        200,
+      );
+      expect((await stockOf()).online.sellable).toBe(6);
+      await prisma().stockReservation.updateMany({
+        where: { externalOrderId: orderId },
+        data: { expiresAt: new Date(Date.now() - 1_000) },
+      });
+      expect((await cron().set('Authorization', `Bearer ${CRON_SECRET}`).expect(200)).body).toEqual({
+        expired: 1,
+      });
+      expect((await stockOf()).online.sellable).toBe(8);
+    });
+
+    it('almacenes: crear con ubicaciones base, editar y agregar ubicaciones (solo admin)', async () => {
+      const created = await http()
+        .post('/api/v1/inventory/warehouses')
+        .set(admin())
+        .send({
+          code: 'tda01',
+          name: 'Tienda Miraflores',
+          kind: 'store',
+          sellsOnline: false,
+          onlineBufferUnits: 0,
+          priority: 10,
+          isActive: true,
+        })
+        .expect(201);
+      await http()
+        .post('/api/v1/inventory/warehouses')
+        .set(admin())
+        .send({
+          code: 'TDA01',
+          name: 'Otra',
+          kind: 'store',
+          sellsOnline: false,
+          onlineBufferUnits: 0,
+          priority: 10,
+          isActive: true,
+        })
+        .expect(409);
+      await http()
+        .put(`/api/v1/inventory/warehouses/${created.body.id}`)
+        .set(admin())
+        .send({ name: 'Tienda Larco', sellsOnline: true, onlineBufferUnits: 2, priority: 10, isActive: true })
+        .expect(204);
+      await http()
+        .post(`/api/v1/inventory/warehouses/${created.body.id}/locations`)
+        .set(admin())
+        .send({ code: 'vitrina-1', kind: 'picking' })
+        .expect(201);
+      await http()
+        .post(`/api/v1/inventory/warehouses/${created.body.id}/locations`)
+        .set({ Authorization: `Bearer ${managerToken}` })
+        .send({ code: 'otra', kind: 'picking' })
+        .expect(403);
+      const warehouses = await http().get('/api/v1/inventory/warehouses').set(admin()).expect(200);
+      expect(warehouses.body.find((w: { id: string }) => w.id === created.body.id)).toMatchObject({
+        code: 'TDA01',
+        name: 'Tienda Larco',
+        sellsOnline: true,
+        locations: [{ code: 'GENERAL', isDefault: true }, { code: 'CUARENTENA' }, { code: 'VITRINA-1' }],
+      });
+      const list = await http()
+        .get('/api/v1/inventory/stock?q=taza-inv&inStock=true')
+        .set(admin())
+        .expect(200);
+      expect(list.body).toMatchObject({
+        total: 1,
+        items: [{ sku: 'TAZA-INV-1', onHand: 8, sellable: 8, valueCents: 10_000 }],
+      });
+      const docs = await http().get('/api/v1/inventory/documents?status=posted').set(admin()).expect(200);
+      expect(docs.body.total).toBe(2);
+    });
+
+    it('consultas con filtros, ids desconocidos y errores de almacén o documento', async () => {
+      const unknown = '0193a1b2-c3d4-7e5f-8a6b-0000000fffff';
+      const plate = await http()
+        .post('/api/v1/products')
+        .set(admin())
+        .send({ name: 'Plato hondo', kind: 'simple', variants: [{ sku: 'PLATO-INV-1' }] })
+        .expect(201);
+      const plateId: string = plate.body.variantIds[0];
+
+      // Un SKU sin movimientos: sin costo promedio ni almacenes.
+      const empty = await http().get('/api/v1/inventory/stock?q=plato-inv').set(admin()).expect(200);
+      expect(empty.body.items).toEqual([
+        expect.objectContaining({ sku: 'PLATO-INV-1', onHand: 0, sellable: 0, averageUnitCostCents: null }),
+      ]);
+      expect(
+        (await http().get(`/api/v1/inventory/stock/${plateId}`).set(admin()).expect(200)).body,
+      ).toMatchObject({
+        valuation: { quantity: 0, averageUnitCostCents: null },
+        online: { status: 'out_of_stock' },
+        warehouses: [],
+      });
+      await http().get('/api/v1/inventory/stock/no-es-uuid').set(admin()).expect(404);
+      await http().get(`/api/v1/inventory/stock/${unknown}`).set(admin()).expect(404);
+      await http().get('/api/v1/inventory/stock?warehouseId=no-es-uuid').set(admin()).expect(422);
+
+      const inAlm01 = await http()
+        .get(`/api/v1/inventory/stock?q=inv-1&warehouseId=${warehouseId}&inStock=true`)
+        .set(admin())
+        .expect(200);
+      expect(inAlm01.body.items.map((i: { sku: string }) => i.sku)).toEqual(['TAZA-INV-1']);
+      const kardex = await http()
+        .get(
+          `/api/v1/inventory/movements?variantId=${variantId}&warehouseId=${warehouseId}` +
+            '&from=2000-01-01T00:00:00Z&to=2100-01-01T00:00:00Z',
+        )
+        .set(admin())
+        .expect(200);
+      expect(kardex.body.total).toBe(2);
+      const shrinkages = await http()
+        .get(`/api/v1/inventory/documents?type=shrinkage&status=posted&warehouseId=${warehouseId}`)
+        .set(admin())
+        .expect(200);
+      expect(shrinkages.body).toMatchObject({
+        total: 1,
+        items: [{ type: 'shrinkage', warehouseCode: 'ALM01' }],
+      });
+      await http().get('/api/v1/inventory/documents/no-es-uuid').set(admin()).expect(404);
+      await http().get(`/api/v1/inventory/documents/${unknown}`).set(admin()).expect(404);
+      const released = await http()
+        .get(`/api/v1/inventory/reservations?status=released&variantId=${variantId}`)
+        .set(admin())
+        .expect(200);
+      expect(released.body.items).toEqual([expect.objectContaining({ status: 'released', quantity: 3 })]);
+
+      // Errores al crear documentos.
+      const noWarehouse = await http()
+        .post('/api/v1/inventory/documents')
+        .set(admin())
+        .send({
+          type: 'status_change',
+          reason: 'Revisión de calidad',
+          warehouseId: unknown,
+          lines: [{ variantId, quantity: 1, fromStatus: 'available', toStatus: 'quarantine' }],
+        })
+        .expect(404);
+      expect(noWarehouse.body.code).toBe('inventory.warehouse_not_found');
+      const noVariant = await http()
+        .post('/api/v1/inventory/documents')
+        .set(admin())
+        .send({
+          type: 'status_change',
+          reason: 'Revisión de calidad',
+          warehouseId,
+          lines: [{ variantId: unknown, quantity: 1, fromStatus: 'available', toStatus: 'quarantine' }],
+        })
+        .expect(422);
+      expect(noVariant.body.code).toBe('inventory.variant_not_found');
+      const tooMany = await http()
+        .post('/api/v1/inventory/documents')
+        .set(admin())
+        .send({
+          type: 'status_change',
+          reason: 'Revisión de calidad',
+          warehouseId,
+          lines: [{ variantId, quantity: 500, fromStatus: 'available', toStatus: 'quarantine' }],
+        })
+        .expect(422);
+      expect(tooMany.body.code).toBe('inventory.insufficient_stock');
+
+      // Errores de almacenes y ubicaciones; editar sin tocar lo online no republica stock.
+      const settings = { name: 'X', sellsOnline: false, onlineBufferUnits: 0, priority: 1, isActive: true };
+      await http().put('/api/v1/inventory/warehouses/no-es-uuid').set(admin()).send(settings).expect(404);
+      await http().put(`/api/v1/inventory/warehouses/${unknown}`).set(admin()).send(settings).expect(404);
+      const duplicated = await http()
+        .post(`/api/v1/inventory/warehouses/${warehouseId}/locations`)
+        .set(admin())
+        .send({ code: 'general', kind: 'storage' })
+        .expect(409);
+      expect(duplicated.body.code).toBe('inventory.location_code_taken');
+      const alm01 = (await http().get('/api/v1/inventory/warehouses').set(admin()).expect(200)).body.find(
+        (w: { id: string }) => w.id === warehouseId,
+      );
+      const stockEvents = () => prisma().outboxEvent.count({ where: { eventType: 'StockUpdated' } });
+      const before = await stockEvents();
+      await http()
+        .put(`/api/v1/inventory/warehouses/${warehouseId}`)
+        .set(admin())
+        .send({
+          name: 'Almacén central',
+          sellsOnline: alm01.sellsOnline,
+          onlineBufferUnits: alm01.onlineBufferUnits,
+          priority: alm01.priority,
+          isActive: alm01.isActive,
+        })
+        .expect(204);
+      expect(await stockEvents()).toBe(before);
+    });
+
+    it('el pago con la reserva vencida la vuelve a tomar si hay stock; si no, queda como faltante', async () => {
+      const paidFor = (
+        eventId: string,
+        orderId: string,
+        orderNumber: number,
+        line: string,
+        quantity: number,
+      ) =>
+        createIntegrationEvent(
+          orderPaidV1,
+          { eventId, occurredAt: new Date() },
+          {
+            orderId,
+            orderNumber,
+            paidAt: new Date().toISOString(),
+            currency: 'PEN',
+            totalCents: 2_490 * quantity,
+            payment: {
+              paymentId: eventId.replace(/.{4}$/, '0299'),
+              provider: 'culqi',
+              method: 'yape',
+              chargeId: `chr_test_${orderNumber}`,
+              amountCents: 2_490 * quantity,
+              cardBrand: null,
+              cardLast4: null,
+              installments: null,
+              feeCents: null,
+            },
+            lines: [{ orderLineId: line, variantId, sku: 'TAZA-INV-1', quantity }],
+          },
+        );
+      // La reserva del pedido 0003 venció en el Cron: con stock, el pago la vuelve a tomar.
+      const late = '0193a1b2-c3d4-7e5f-8a6b-0000000f0003';
+      expect(
+        (
+          await deliver(
+            paidFor(
+              '0193a1b2-c3d4-7e5f-8a6b-0000000f0103',
+              late,
+              1003,
+              '0193a1b2-c3d4-7e5f-8a6b-0000000f0031',
+              2,
+            ),
+          )
+        ).body.outcome,
+      ).toBe('applied');
+      const reheld = await http()
+        .get(`/api/v1/inventory/reservations?orderId=${late}`)
+        .set(admin())
+        .expect(200);
+      expect(reheld.body.items).toEqual([expect.objectContaining({ status: 'confirmed', quantity: 2 })]);
+      expect((await stockOf()).online).toMatchObject({ available: 8, networkReserved: 2, sellable: 6 });
+
+      // Otro pedido vence; el Cron sin nada pendiente no hace nada.
+      const orderId = '0193a1b2-c3d4-7e5f-8a6b-0000000f0004';
+      const line = '0193a1b2-c3d4-7e5f-8a6b-0000000f0041';
+      await reserve(
+        { orderId, channel: 'ecommerce', lines: [{ orderLineId: line, variantId, quantity: 6 }] },
+        200,
+      );
+      await prisma().stockReservation.updateMany({
+        where: { externalOrderId: orderId },
+        data: { expiresAt: new Date(Date.now() - 1_000) },
+      });
+      const cron = () =>
+        http()
+          .get('/api/v1/internal/stock-reservations/expire')
+          .set('Authorization', `Bearer ${CRON_SECRET}`);
+      expect((await cron().expect(200)).body).toEqual({ expired: 1 });
+      expect((await cron().expect(200)).body).toEqual({ expired: 0 });
+
+      // Cuarentena de 4 tazas (sin aprobación): ya no alcanza para las 6 del pedido.
+      const quarantine = await http()
+        .post('/api/v1/inventory/documents')
+        .set(admin())
+        .send({
+          type: 'status_change',
+          reason: 'Revisión de calidad',
+          warehouseId,
+          lines: [{ variantId, quantity: 4, fromStatus: 'available', toStatus: 'quarantine' }],
+        })
+        .expect(201);
+      expect(quarantine.body.status).toBe('posted');
+      expect((await stockOf()).online).toMatchObject({ available: 4, sellable: 2 });
+
+      expect(
+        (await deliver(paidFor('0193a1b2-c3d4-7e5f-8a6b-0000000f0104', orderId, 1004, line, 6))).body.outcome,
+      ).toBe('applied');
+      expect((await stockOf()).online).toMatchObject({ networkReserved: 2, sellable: 2 });
+      const short = await http()
+        .get(`/api/v1/inventory/reservations?orderId=${orderId}`)
+        .set(admin())
+        .expect(200);
+      expect(short.body.items).toEqual([expect.objectContaining({ quantity: 6 })]);
+      expect(short.body.items[0].status).not.toBe('confirmed');
     });
   });
 

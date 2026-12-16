@@ -32,6 +32,9 @@ import {
   type PaymentGateway,
   type PaymentRepository,
   type RefundResult,
+  type StockReservationRequest,
+  type StockReservationResult,
+  type StockReservations,
   type WebhookInbox,
   type WebhookRecord,
 } from './ports';
@@ -308,8 +311,10 @@ function setup() {
     deviceFingerprintId: 'device-1',
     authentication3DS: null,
   };
-  const pay = new PayOrderHandler(orders, guests, payments, gateway, settlement, ids, clock);
+  const stock = new FakeStockReservations();
+  const pay = new PayOrderHandler(orders, guests, payments, gateway, settlement, ids, clock, stock);
   return {
+    stock,
     notified,
     clock,
     orders,
@@ -331,6 +336,15 @@ function setup() {
     sync: new SyncPaymentHandler(orders, payments, gateway, settlement, clock),
     list: new ListOrderPaymentsHandler(orders, payments),
   };
+}
+
+class FakeStockReservations implements StockReservations {
+  readonly requests: StockReservationRequest[] = [];
+  results: StockReservationResult[] = [];
+  async reserve(request: StockReservationRequest): Promise<StockReservationResult> {
+    this.requests.push(request);
+    return this.results.shift() ?? { kind: 'reserved', expiresAt: null };
+  }
 }
 
 function value<T>(result: Result<T, DomainError>): T {
@@ -465,6 +479,27 @@ describe('pagar un pedido', () => {
     t.gateway.chargeResults.push({ kind: 'unavailable', message: 'timeout' });
     expect(value(await t.pay())).toMatchObject({ status: 'processing', payment: { status: 'pending' } });
     expect(errorOf(await t.pay()).code).toBe('payments.attempt_in_progress');
+  });
+
+  it('reserva el stock en el ERP antes de cobrar; sin stock o sin ERP no llama a la pasarela', async () => {
+    const t = setup();
+    t.stock.results.push(
+      { kind: 'insufficient_stock', lines: [{ variantId: 'v1', requested: 2, available: 1 }] },
+      { kind: 'unavailable', message: 'HTTP 503' },
+    );
+    const short = errorOf(await t.pay());
+    expect(short).toMatchObject({ kind: 'business_rule', code: 'payments.insufficient_stock' });
+    expect(short.details).toMatchObject({ lines: [{ variantId: 'v1', requested: 2, available: 1 }] });
+    expect(errorOf(await t.pay())).toMatchObject({ kind: 'conflict', code: 'payments.stock_unavailable' });
+    expect(t.gateway.charges).toHaveLength(0);
+    expect(await t.payments.findByOrder('order-1')).toHaveLength(0);
+
+    t.gateway.chargeResults.push({ kind: 'succeeded', charge: approved() });
+    expect(value(await t.pay()).status).toBe('paid');
+    expect(t.stock.requests.at(-1)).toEqual({
+      orderId: 'order-1',
+      lines: [expect.objectContaining({ variantId: 'v1' })],
+    });
   });
 
   it('valida el pedido, el monto, el token y quién paga', async () => {

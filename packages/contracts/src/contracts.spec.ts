@@ -1,5 +1,7 @@
 import {
   complaintFiledV1,
+  orderCancelledV1,
+  orderPaidV1,
   createIntegrationEvent,
   parseIntegrationEvent,
   priceChangedV1,
@@ -150,6 +152,46 @@ describe('parseIntegrationEvent', () => {
       ok: false,
       reason: 'invalid',
     });
+  });
+
+  it('valida OrderPaid y OrderCancelled del e-commerce', () => {
+    const paid = createIntegrationEvent(orderPaidV1, meta, {
+      orderId: EVENT_ID,
+      orderNumber: 10_001,
+      paidAt: '2026-12-15T15:00:00.000Z',
+      currency: 'PEN',
+      totalCents: 5_980,
+      payment: {
+        paymentId: EVENT_ID,
+        provider: 'culqi',
+        method: 'card',
+        chargeId: 'chr_test_1',
+        amountCents: 5_980,
+        cardBrand: 'Visa',
+        cardLast4: '1111',
+        installments: null,
+        feeCents: 250,
+      },
+      lines: [{ orderLineId: EVENT_ID, variantId: VARIANT_ID, sku: 'POLO-M', quantity: 2 }],
+    });
+    expect(paid.producer).toBe('ecommerce');
+    expect(parseIntegrationEvent(paid).ok).toBe(true);
+    expect(
+      parseIntegrationEvent({
+        ...paid,
+        payload: { ...paid.payload, payment: { ...paid.payload.payment, cardLast4: '11' } },
+      }),
+    ).toMatchObject({ ok: false, reason: 'invalid' });
+
+    const cancelled = createIntegrationEvent(orderCancelledV1, meta, {
+      orderId: EVENT_ID,
+      orderNumber: 10_001,
+      reason: 'No se recibió el pago a tiempo',
+      cancelledBy: 'system',
+      cancelledAt: '2026-12-15T15:30:00.000Z',
+      wasPaid: false,
+    });
+    expect(parseIntegrationEvent(cancelled).ok).toBe(true);
   });
 
   it('valida SettingsChanged con valores JSON y fechas calendario', () => {

@@ -326,6 +326,8 @@ Con (b), devolver cualquiera de las dos reembolsa lo efectivamente pagado por el
 | Acaparamiento en flash sales | `maxPerOrder` y límite por cliente |
 | Errores de configuración (100 % de descuento) | Validaciones al crear (tope de %), vista previa/simulador, aprobación de un segundo usuario para descuentos > X % |
 
+**Aprobación de descuentos altos (implementada 2026-12-17, doc 17 §3.7).** Al **activar** (o reanudar tras editar), el e-commerce estima el % de descuento y, si alcanza una política de aprobación del ERP (semilla: **≥ 30 %**, la aprueba `manager` o `admin`), la promoción queda **`pending_approval`** y se envía `ApprovalRequested` al ERP; al aprobarse se activa sola, y si se rechaza vuelve a borrador con el comentario. Estimación del %: porcentuales, su porcentaje; compra X lleva Y, `get × getPercent / (buy + get)` (2x1 = 50 %, 3x2 = 33,33 %); escalonada, el mayor escalón (los de monto, sobre su mínimo); monto de pedido, sobre el `min_subtotal` si existe; **monto por unidad, precio fijo o monto de pedido sin mínimo no se pueden estimar** y cuentan como «supera el umbral»; las de envío, 0 %. El monto de la política se compara con el **presupuesto** de la promoción. Pausar y reanudar sin cambios no pide otra aprobación; **editar** sí.
+
 ---
 
 ## 10. Requisitos legales en Perú (resumen, detalle en doc 10)

@@ -13,12 +13,12 @@ Revisión de toda la documentación (`CLAUDE.md` de las 5 carpetas y docs 01–1
 | `customers` (perfil, consentimientos, ARCO, segmentos) | 08 | ✅ |
 | `catalog` (presentación, búsqueda, SEO) | 01 | ✅ — ciclo de alta entre sistemas implementado (§3.5) |
 | `cart` (+ wishlist, abandono) | 02 | ✅ — carrito implementado (invitado/cliente, fusión, guardar para después, recálculo con IGV); cupones y envío cotizado en el carrito; faltan wishlist y abandono |
-| `promotions` | 03 | ✅ — núcleo implementado (motor de producto/pedido/envío, cupones, envío gratis, backoffice); canje reservado al crear el pedido; faltan confirmarlo al pagar, regalos, lotes de códigos y aprobación |
+| `promotions` | 03 | ✅ — núcleo implementado (motor de producto/pedido/envío, cupones, envío gratis, backoffice); canje reservado al crear el pedido y confirmado al pagar; **aprobación de descuentos altos** con el motor `approvals` del ERP (§3.7); faltan regalos y lotes de códigos |
 | `shipping` (cotización) | 05 | ✅ — implementado (zonas por Ubigeo, métodos, tarifas plana/peso/monto, fecha estimada en días hábiles, backoffice); faltan puntos de recojo, peso volumétrico y courier (§3.12) |
-| `orders` | 04, 05 | ✅ — checkout implementado (Idempotency-Key, pedido `pending_payment` con snapshots e IGV por línea, boleta/factura, reserva de canjes, cancelación y vencimiento); cobro y devoluciones con `payments`; faltan reserva de stock y eventos al ERP (fase 3); correos de confirmación y cancelación con `notifications` |
-| `payments` (Culqi) | 04 | ✅ — implementado: cargo por token (tarjeta/Yape) con 3DS e Idempotency-Key, webhook verificado consultando el cargo (ADR 0004), cobros duplicados o tardíos devueltos solos, devoluciones parciales/totales; faltan conciliación diaria, contracargos, órdenes de pago asíncronas y eventos al ERP |
+| `orders` | 04, 05 | ✅ — checkout implementado (Idempotency-Key, pedido `pending_payment` con snapshots e IGV por línea, boleta/factura, reserva de canjes, cancelación y vencimiento); cobro y devoluciones con `payments`; reserva de stock en el ERP antes de cobrar (§3.4) y `OrderCancelled` al outbox; correos de confirmación y cancelación con `notifications` |
+| `payments` (Culqi) | 04 | ✅ — implementado: cargo por token (tarjeta/Yape) con 3DS e Idempotency-Key, webhook verificado consultando el cargo (ADR 0004), cobros duplicados o tardíos devueltos solos, devoluciones parciales/totales; `OrderPaid` al outbox; faltan conciliación diaria, contracargos, órdenes de pago asíncronas y `RefundCompleted` |
 | `returns` (solicitud) | 06 | ✅ |
-| `complaints` (registro) | 06 | ✅ — implementado: hoja pública sin cuenta, correlativo sin huecos, constancia por correo, plazo de 15 días hábiles con semáforo, respuesta y cierre desde el backoffice del e-commerce, `ComplaintFiled` al outbox; falta entregarlo al ERP |
+| `complaints` (registro) | 06 | ✅ — implementado: hoja pública sin cuenta, correlativo sin huecos, constancia por correo, plazo de 15 días hábiles con semáforo, respuesta y cierre desde el backoffice del e-commerce, `ComplaintFiled` al outbox y entregado al ERP por el relay (el ERP aún no lo consume: queda estacionado hasta que exista su consumidor) |
 | `reviews` | 07 | ✅ |
 | `feedback` (NPS/CSAT/CES) | 07 | ✅ |
 | `loyalty` (puntos, gift cards, saldo a favor, referidos) | 08 | ✅ |
@@ -30,7 +30,7 @@ Revisión de toda la documentación (`CLAUDE.md` de las 5 carpetas y docs 01–1
 |--------|-----|---------------------|
 | `iam` | CLAUDE.md | ⚠️ Solo usuarios del ERP; falta cómo opera el personal sobre el e-commerce (§3.2) |
 | `products` (maestro, precios) | 01, 13 | ✅ |
-| `inventory` | 13 | ✅ |
+| `inventory` | 13 | ✅ — implementado (fase 3): almacenes y ubicaciones, documentos (saldo inicial, ajustes con aprobación, cambios de estado) por un ledger inmutable con promedio ponderado y campos del kardex, `StockUpdated` al e-commerce y la reserva síncrona (§3.4); faltan transferencias, conteos, lotes/series, kits y la asignación a almacén al confirmar (llega con `sales`) |
 | `purchasing` | 14 | ✅ |
 | `payables` | 14 | ✅ |
 | `treasury` | 14, 15 | ✅ |
@@ -43,7 +43,7 @@ Revisión de toda la documentación (`CLAUDE.md` de las 5 carpetas y docs 01–1
 | `complaints` (gestión) | 06 | ✅ — mientras no exista el relay e-commerce → ERP, la respuesta se da en el backoffice del e-commerce; responsable e historial de acciones (`complaint_cases`) pendientes |
 | `reports` | 11 | ✅ |
 | **`settings`** (empresa, parámetros tributarios con vigencia, políticas) | — | ❌ **Falta** (§3.6) |
-| **`approvals`** (motor común de aprobaciones) | — | ⚠️ Disperso en 4 documentos (§3.7) |
+| **`approvals`** (motor común de aprobaciones) | — | ✅ Implementado en `back-erp` (§3.7): políticas, solicitudes por niveles y decisiones; lo usan las promociones del e-commerce |
 | **`files`** (adjuntos) | — | ⚠️ Disperso (§3.8) |
 | **`imports`** (carga inicial y masiva) | — | 🟡 Productos implementados en `back-erp`; faltan stock inicial valorizado, proveedores, clientes y saldos de apertura (§3.9) |
 
@@ -111,6 +111,8 @@ El doc 13 dice "reservar al iniciar el pago", pero la integración entre sistema
 - Todo lo demás (confirmar, liberar, despachar) sigue por eventos.
 - Documentar el contrato de esta API en `packages/contracts`.
 
+> **Implementado (fase 3):** `POST /api/v1/stock-reservations` en `back-erp`, firmado con el mismo HMAC de los eventos (ADR 0003), contrato `reserveStockRequestSchema` en `packages/contracts`. Todo o nada por pedido, idempotente por línea (repetir renueva el vencimiento de 15 min), `insufficient_stock` con lo disponible por SKU. `back-ecommerce` lo llama al pagar, antes de Culqi (timeout 5 s): sin stock → 422 `payments.insufficient_stock`; ERP sin respuesta → 409 `payments.stock_unavailable`, sin cobro. `OrderPaid` confirma la reserva (si venció y ya no hay stock queda registrada como faltante) y `OrderCancelled` la libera; un Cron del ERP vence las que no se pagaron. Sin `ERP_STOCK_RESERVATIONS_URL` el e-commerce no reserva (solo desarrollo; con llaves live de Culqi es obligatoria).
+
 ### 3.5 Alta de productos entre los dos sistemas
 No está definido el flujo: ¿quién crea el producto y cuándo aparece en la tienda?
 
@@ -144,6 +146,12 @@ Hay aprobaciones en compras (OC), ventas (descuentos, crédito), pagos (lotes), 
 - `approval_requests` (documento, versión, solicitante, estado) y `approval_decisions` (quién, cuándo, decisión, comentario).
 - Regla global: **nadie aprueba lo que creó**.
 - El e-commerce lo usa vía API para promociones que superen el umbral.
+
+**Implementado (2026-12-17)** en `back-erp` (módulo `approvals`; detalle en `back-erp/CLAUDE.md` «Aprobaciones»):
+- Condiciones de la política: `minAmountCents`, `maxAmountCents` y `minDiscountPercent` (límites inclusivos). Un dato **desconocido** se trata con prudencia: un monto nulo cumple un mínimo y no cumple un máximo; un descuento nulo cuenta como «supera el umbral». Gana la política activa y vigente (fecha de Lima) de **mayor prioridad** (empate: nombre); si ninguna aplica, la solicitud se **aprueba sola** y queda registrada.
+- Niveles en orden (hasta 5); en cada uno decide **una** persona con alguno de los roles del nivel (leídos de la BD, no del token). Nadie decide lo que pidió ni dos niveles de la misma solicitud; `requires2fa` exige haber entrado con TOTP. Rechazar exige comentario y cierra la solicitud. Una sola solicitud pendiente por documento; las decisiones son inmutables (triggers).
+- **El e-commerce no llama al ERP por API**: la solicitud y la decisión viajan como **eventos firmados** por el outbox (ADR 0003), en ambos sentidos: `ApprovalRequested` / `ApprovalWithdrawn` (e-commerce → ERP) y `ApprovalDecided` / `ApprovalPoliciesChanged` (ERP → e-commerce). Así una caída del ERP no bloquea el backoffice de la tienda: la promoción espera en `pending_approval`.
+- El e-commerce decide **si pide aprobación** con una **copia local de las políticas** (la foto de `ApprovalPoliciesChanged`); el ERP vuelve a elegir la política al recibir la solicitud y, si ya ninguna aplica, la aprueba sola.
 
 ### 3.8 Archivos y adjuntos
 XML/PDF/CDR de comprobantes, actas de destrucción, informes técnicos, fotos de devoluciones y reseñas, contratos de proveedores, extractos bancarios.

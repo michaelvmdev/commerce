@@ -1,7 +1,9 @@
 import { Module } from '@nestjs/common';
 import { CqrsModule } from '@nestjs/cqrs';
 
+import { type Clock } from '@commerce/kernel';
 import { AppConfig } from '../../config/app-config';
+import { CLOCK } from '../../shared/application/tokens';
 import { CustomersModule } from '../customers/customers.module';
 import { OrdersModule } from '../orders/orders.module';
 import {
@@ -12,9 +14,17 @@ import {
   RefundOrderHandler,
   SyncPaymentHandler,
 } from './application/payment-commands';
-import { PAYMENT_GATEWAY, PAYMENT_REPOSITORY, type PaymentGateway, WEBHOOK_INBOX } from './application/ports';
+import {
+  PAYMENT_GATEWAY,
+  PAYMENT_REPOSITORY,
+  type PaymentGateway,
+  STOCK_RESERVATIONS,
+  type StockReservations,
+  WEBHOOK_INBOX,
+} from './application/ports';
 import { PaymentSettlement } from './application/settlement';
 import { CulqiPaymentGateway, DisabledPaymentGateway } from './infrastructure/culqi/culqi-payment-gateway';
+import { ErpStockReservations, SkippedStockReservations } from './infrastructure/erp/erp-stock-reservations';
 import {
   BackofficePaymentsController,
   CulqiWebhookController,
@@ -43,6 +53,14 @@ import { PrismaPaymentRepository, PrismaWebhookInbox } from './infrastructure/pe
         config.culqi.keys === null
           ? new DisabledPaymentGateway()
           : new CulqiPaymentGateway(config.culqi.keys),
+    },
+    {
+      provide: STOCK_RESERVATIONS,
+      inject: [AppConfig, CLOCK],
+      useFactory: (config: AppConfig, clock: Clock): StockReservations =>
+        config.stockReservations === null
+          ? new SkippedStockReservations()
+          : new ErpStockReservations(config.stockReservations.url, config.stockReservations.secret, clock),
     },
     { provide: PAYMENT_REPOSITORY, useClass: PrismaPaymentRepository },
     { provide: WEBHOOK_INBOX, useClass: PrismaWebhookInbox },

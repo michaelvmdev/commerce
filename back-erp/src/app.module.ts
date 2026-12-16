@@ -1,10 +1,12 @@
 import { Module } from '@nestjs/common';
 import { LoggerModule } from 'nestjs-pino';
 import { AppConfig } from './config/app-config';
+import { ApprovalsModule } from './modules/approvals/approvals.module';
 import { FilesModule } from './modules/files/files.module';
 import { HealthModule } from './modules/health/health.module';
 import { IamModule } from './modules/iam/iam.module';
 import { ImportsModule } from './modules/imports/imports.module';
+import { InventoryModule } from './modules/inventory/inventory.module';
 import { SettingsModule } from './modules/settings/settings.module';
 import { IntegrationModule } from './modules/integration/integration.module';
 import { ProductsModule } from './modules/products/products.module';
@@ -18,8 +20,10 @@ import { SharedModule } from './shared/shared.module';
     HealthModule,
     IamModule,
     SettingsModule,
+    ApprovalsModule,
     ProductsModule,
     ImportsModule,
+    InventoryModule,
     IntegrationModule,
     FilesModule,
   ],

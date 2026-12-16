@@ -56,6 +56,7 @@ function promotion(overrides: Partial<PromotionDefinition> & Partial<PromotionPr
     ...definition({ code: `P${String(sequence).padStart(3, '0')}`, ...overrides }),
     id: `promo-${sequence}`,
     status: 'active',
+    approval: null,
     usedCount: 0,
     reservedCount: 0,
     budgetUsedCents: 0,

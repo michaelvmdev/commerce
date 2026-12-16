@@ -121,7 +121,35 @@ export interface WebhookInbox {
   markFailed(id: string, error: string): Promise<void>;
 }
 
+/** Reserva de stock en el ERP antes de cobrar (doc 17 §3.4; única llamada síncrona entre sistemas). */
+export interface StockReservationRequest {
+  readonly orderId: string;
+  readonly lines: readonly {
+    readonly orderLineId: string;
+    readonly variantId: string;
+    readonly quantity: number;
+  }[];
+}
+
+export type StockReservationResult =
+  | { readonly kind: 'reserved'; readonly expiresAt: Date | null }
+  | {
+      readonly kind: 'insufficient_stock';
+      readonly lines: readonly {
+        readonly variantId: string;
+        readonly requested: number;
+        readonly available: number;
+      }[];
+    }
+  /** El ERP no respondió o respondió con error: no se cobra. */
+  | { readonly kind: 'unavailable'; readonly message: string };
+
+export interface StockReservations {
+  reserve(request: StockReservationRequest): Promise<StockReservationResult>;
+}
+
 export const PAYMENT_GATEWAY = Symbol('PAYMENT_GATEWAY');
+export const STOCK_RESERVATIONS = Symbol('STOCK_RESERVATIONS');
 export const PAYMENT_REPOSITORY = Symbol('PAYMENT_REPOSITORY');
 export const WEBHOOK_INBOX = Symbol('WEBHOOK_INBOX');
 

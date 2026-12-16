@@ -145,6 +145,28 @@ const cases: Case[] = [
     },
   },
   {
+    name: 'Promoción esperando aprobación con su solicitud → permitida; sin solicitud → rechazada',
+    expect: /ck_promotions_approval/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO promotions (id, code, name, public_name, class, trigger, starts_at, status,
+          approval_request_id, approval_status)
+        VALUES ('00000000-0000-7000-8000-000000000050', 'APROBAR', 'A', 'A', 'order', 'coupon', now(), 'pending_approval',
+          '00000000-0000-7000-8000-000000000051', 'pending');
+        INSERT INTO promotions (id, code, name, public_name, class, trigger, starts_at, status)
+        VALUES ('00000000-0000-7000-8000-000000000052', 'SINSOLICITUD', 'B', 'B', 'order', 'coupon', now(), 'pending_approval');`);
+    },
+  },
+  {
+    name: 'Promoción activa con la aprobación aún pendiente → rechazada',
+    expect: /ck_promotions_approval/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO promotions (id, code, name, public_name, class, trigger, starts_at, status,
+          approval_request_id, approval_status)
+        VALUES ('00000000-0000-7000-8000-000000000053', 'ACTIVA', 'A', 'A', 'order', 'coupon', now(), 'active',
+          '00000000-0000-7000-8000-000000000054', 'pending');`);
+    },
+  },
+  {
     name: 'Código de cupón en minúsculas → rechazado',
     expect: /ck_coupon_codes_normalized/,
     run: async (db) => {

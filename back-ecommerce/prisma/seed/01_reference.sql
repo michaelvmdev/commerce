@@ -46,6 +46,13 @@ INSERT INTO synced_parameters (key, valid_from, value) VALUES
   ('igv_rate', '2011-03-01', '0.18'::jsonb)
 ON CONFLICT (key, valid_from) DO NOTHING;
 
+-- Políticas de aprobación de promociones: copia de la semilla del ERP (02_iam_approvals.sql) hasta
+-- que llegue el primer ApprovalPoliciesChanged (source_version 0 = semilla; doc 17 §3.7).
+INSERT INTO synced_parameters (key, valid_from, value) VALUES
+  ('approval_policies.ecommerce_promotion', '2000-01-01',
+   '[{"name": "Promoción con descuento > 30 %", "conditions": {"minDiscountPercent": 30}, "priority": 10, "validFrom": null, "validTo": null}]'::jsonb)
+ON CONFLICT (key, valid_from) DO NOTHING;
+
 -- ─── Motivos de devolución (doc 06 §3.2, decisión doc 12 §6) ────────────────
 INSERT INTO return_reasons (code, name, store_pays_shipping, restockable, is_defect, sort_order) VALUES
   ('defective',          'Producto defectuoso',                         true,  false, true,  10),

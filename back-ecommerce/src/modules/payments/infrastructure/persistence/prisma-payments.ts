@@ -1,8 +1,11 @@
-import { Injectable } from '@nestjs/common';
-import { ConcurrencyConflictError, UUID_PATTERN } from '@commerce/kernel';
+import { Inject, Injectable } from '@nestjs/common';
+import { ConcurrencyConflictError, type IdGenerator, UUID_PATTERN } from '@commerce/kernel';
 
 import { Prisma } from '../../../../generated/prisma/client';
+import { ID_GENERATOR } from '../../../../shared/application/tokens';
+import { writeOutbox } from '../../../../shared/infrastructure/persistence/outbox';
 import { PrismaService } from '../../../../shared/infrastructure/prisma/prisma.service';
+import { orderPaidMessage } from '../../../orders/application/integration-events';
 import { PrismaOrderRepository } from '../../../orders/infrastructure/persistence/prisma-orders';
 import { type Order } from '../../../orders/domain/order';
 import { type PaymentRepository, type WebhookInbox, type WebhookRecord } from '../../application/ports';
@@ -117,6 +120,7 @@ export class PrismaPaymentRepository implements PaymentRepository {
   constructor(
     private readonly prisma: PrismaService,
     private readonly orders: PrismaOrderRepository,
+    @Inject(ID_GENERATOR) private readonly ids: IdGenerator,
   ) {}
 
   async findById(paymentId: string): Promise<Payment | null> {
@@ -172,7 +176,30 @@ export class PrismaPaymentRepository implements PaymentRepository {
         }
         for (const attempt of s.attempts) await upsertAttempt(tx, s.id, attempt);
         for (const refund of s.refunds) await upsertRefund(tx, s, refund);
-        if (order !== undefined) await this.orders.saveIn(tx, order.order, order.expectedVersion);
+        if (order !== undefined) {
+          const paidNow = order.order.pendingEvents().some((event) => event.type === 'order.paid');
+          await this.orders.saveIn(tx, order.order, order.expectedVersion);
+          // Pagado: el ERP confirma la reserva de stock (y emitirá el comprobante).
+          if (paidNow && s.providerChargeId !== null) {
+            await writeOutbox(tx, [
+              orderPaidMessage(
+                order.order,
+                {
+                  paymentId: s.id,
+                  method: s.method,
+                  chargeId: s.providerChargeId,
+                  amountCents: s.amountCents,
+                  cardBrand: s.cardBrand,
+                  cardLast4: s.cardLast4,
+                  installments: s.installments,
+                  feeCents: s.providerFeeCents,
+                  paidAt: s.paidAt ?? order.order.snapshot().paidAt ?? new Date(),
+                },
+                this.ids.next(),
+              ),
+            ]);
+          }
+        }
       });
     } catch (error) {
       // Otro pago principal del mismo pedido creado a la vez, o el mismo cargo ya registrado.

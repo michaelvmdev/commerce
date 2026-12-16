@@ -249,6 +249,8 @@ model ApprovalPolicy {
   validFrom    DateTime? @map("valid_from") @db.Date
   validTo      DateTime? @map("valid_to") @db.Date
   createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  version      Int       @default(0)
 
   requests ApprovalRequest[]
 
@@ -274,14 +276,22 @@ model ApprovalRequest {
   documentType      String         @map("document_type") @db.VarChar(60)
   documentId        String         @map("document_id") @db.VarChar(80)
   documentVersion   Int?           @map("document_version")
+  /// { "title": "…", "lines": [{ "label": "…", "value": "…" }] }
   summary           Json
   amountCents       BigInt?        @map("amount_cents")
   currency          String?        @db.Char(3)
+  discountPercent   Decimal?       @map("discount_percent") @db.Decimal(5, 2)
   requestedByUserId String         @map("requested_by_user_id") @db.Uuid
+  /// Copia de la política al abrir la solicitud (si la política cambia, la solicitud no).
+  policyName        String?        @map("policy_name") @db.VarChar(160)
+  levels            Json           @default("[]")
+  requires2fa       Boolean        @default(false) @map("requires_2fa")
   status            ApprovalStatus @default(pending)
   currentLevel      Int            @default(1) @map("current_level") @db.SmallInt
   requestedAt       DateTime       @default(now()) @map("requested_at") @db.Timestamptz(6)
   decidedAt         DateTime?      @map("decided_at") @db.Timestamptz(6)
+  cancelReason      String?        @map("cancel_reason")
+  version           Int            @default(0)
 
   policy      ApprovalPolicy?    @relation(fields: [policyId], references: [id])
   requestedBy User               @relation(fields: [requestedByUserId], references: [id])

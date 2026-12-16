@@ -1,0 +1,114 @@
+import { Inject, Injectable, Logger } from '@nestjs/common';
+import { CommandHandler, type ICommandHandler } from '@nestjs/cqrs';
+import {
+  type IntegrationEvent,
+  type ReserveStockRequest,
+  type ReserveStockResponse,
+} from '@commerce/contracts';
+import { type Clock, DomainError, err, ok, type Result } from '@commerce/kernel';
+import {
+  type EcommerceEventHandler,
+  type EcommerceEventOutcome,
+} from '../../../shared/application/ecommerce-events';
+import { CLOCK } from '../../../shared/application/tokens';
+import { RESERVATION_STORE, type ReservationStore } from '../domain/repositories';
+
+// ─── Reserva síncrona (única llamada entre sistemas, doc 17 §3.4) ───────────
+
+export class ReserveStockCommand {
+  constructor(readonly request: ReserveStockRequest) {}
+}
+
+/**
+ * El e-commerce reserva **antes de cobrar**: o se reservan todas las líneas del pedido o ninguna
+ * (`insufficient_stock` con lo disponible por SKU). Idempotente por pedido y línea.
+ */
+@CommandHandler(ReserveStockCommand)
+export class ReserveStockHandler implements ICommandHandler<
+  ReserveStockCommand,
+  Result<ReserveStockResponse, DomainError>
+> {
+  constructor(
+    @Inject(RESERVATION_STORE) private readonly store: ReservationStore,
+    @Inject(CLOCK) private readonly clock: Clock,
+  ) {}
+
+  async execute({ request }: ReserveStockCommand): Promise<Result<ReserveStockResponse, DomainError>> {
+    const outcome = await this.store.reserve({
+      orderId: request.orderId,
+      channel: request.channel,
+      lines: request.lines,
+      now: this.clock.now(),
+    });
+    if (!outcome.ok) return outcome;
+    const value = outcome.value;
+    if (value.kind === 'insufficient_stock')
+      return ok({ status: 'insufficient_stock', lines: [...value.lines] });
+    const byLine = new Map(value.lines.map((line) => [line.orderLineId, line.id]));
+    const reservations = request.lines.map((line) => {
+      const reservationId = byLine.get(line.orderLineId);
+      if (reservationId === undefined) throw new Error(`Falta la reserva de la línea ${line.orderLineId}`);
+      return { orderLineId: line.orderLineId, reservationId };
+    });
+    return ok({ status: 'reserved', expiresAt: value.expiresAt.toISOString(), reservations });
+  }
+}
+
+export class ExpireReservationsCommand {
+  constructor(readonly limit = 500) {}
+}
+
+/** Barrido de reservas de red vencidas (Vercel Cron): devuelven su stock a la tienda. */
+@CommandHandler(ExpireReservationsCommand)
+export class ExpireReservationsHandler implements ICommandHandler<
+  ExpireReservationsCommand,
+  { expired: number }
+> {
+  constructor(
+    @Inject(RESERVATION_STORE) private readonly store: ReservationStore,
+    @Inject(CLOCK) private readonly clock: Clock,
+  ) {}
+
+  async execute({ limit }: ExpireReservationsCommand): Promise<{ expired: number }> {
+    return { expired: await this.store.expireDue(this.clock.now(), limit) };
+  }
+}
+
+// ─── Eventos del e-commerce: pago y cancelación del pedido ──────────────────
+
+/**
+ * `OrderPaid` confirma las reservas del pedido (si una venció y ya no hay stock, queda registrada
+ * como faltante para que `sales` la resuelva); `OrderCancelled` las libera. Repetidos = `duplicate`.
+ */
+@Injectable()
+export class InventoryOrderEvents implements EcommerceEventHandler {
+  readonly eventTypes = ['OrderPaid', 'OrderCancelled'] as const;
+  private readonly logger = new Logger(InventoryOrderEvents.name);
+
+  constructor(
+    @Inject(RESERVATION_STORE) private readonly store: ReservationStore,
+    @Inject(CLOCK) private readonly clock: Clock,
+  ) {}
+
+  async handle(event: IntegrationEvent): Promise<Result<EcommerceEventOutcome, DomainError>> {
+    const now = this.clock.now();
+    if (event.eventType === 'OrderPaid') {
+      const outcome = await this.store.confirm(event.payload.orderId, now);
+      if (outcome.kind === 'nothing_to_do') return ok('duplicate');
+      if (outcome.shortages.length > 0) {
+        this.logger.warn(
+          `Pedido ${event.payload.orderNumber} pagado sin stock reservado: ${JSON.stringify(outcome.shortages)}`,
+        );
+      }
+      return ok('applied');
+    }
+    if (event.eventType === 'OrderCancelled') {
+      return ok(
+        (await this.store.release(event.payload.orderId, event.payload.reason, now))
+          ? 'applied'
+          : 'duplicate',
+      );
+    }
+    return err(DomainError.businessRule('integration.unsupported_event', `No se consume ${event.eventType}`));
+  }
+}

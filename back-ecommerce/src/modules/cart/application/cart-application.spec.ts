@@ -132,6 +132,7 @@ class FakePromotions implements Pick<
   add(overrides: Partial<PromotionProps>, couponCode?: string): PromotionProps {
     const promotion: PromotionProps = {
       id: `promo-${this.promotions.length + 1}`,
+      approval: null,
       code: `PROMO${this.promotions.length + 1}`,
       name: 'Promo',
       publicName: 'Promo',

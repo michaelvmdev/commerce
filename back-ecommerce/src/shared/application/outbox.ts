@@ -1,7 +1,6 @@
 /**
  * Evento de integración listo para `outbox_events` (patrón Outbox, ADR 0003): se escribe en la
- * misma transacción que el cambio de negocio. El relay que lo entrega al ERP llega con la fase 3;
- * mientras tanto queda pendiente (`published_at` nulo).
+ * misma transacción que el cambio de negocio; el relay del módulo `integration` lo entrega al ERP.
  */
 export interface OutboxMessage {
   readonly eventId: string;

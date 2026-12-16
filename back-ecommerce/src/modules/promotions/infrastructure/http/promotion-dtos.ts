@@ -46,7 +46,7 @@ const ACTION_TYPES = [
 const CONDITION_TYPES = ['min_subtotal', 'min_quantity'] as const;
 const TARGET_ROLES: readonly TargetRole[] = ['apply', 'buy', 'get'];
 const TARGET_KINDS: readonly TargetKind[] = ['product', 'variant', 'category', 'brand', 'tag'];
-const STATUSES: readonly PromotionStatus[] = ['draft', 'active', 'paused', 'archived'];
+const STATUSES: readonly PromotionStatus[] = ['draft', 'pending_approval', 'active', 'paused', 'archived'];
 
 export class PromotionIdParamsDto {
   @ApiProperty({ format: 'uuid' }) @IsUUID() id!: string;
@@ -62,6 +62,14 @@ export class VersionedRequestDto {
   @IsInt()
   @Min(0)
   version!: number;
+}
+
+export class WithdrawApprovalRequestDto extends VersionedRequestDto {
+  @ApiPropertyOptional({ maxLength: 500, description: 'Motivo (lo ve quien debía aprobar)' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  reason?: string;
 }
 
 export class ListPromotionsQueryDto extends PaginationQueryDto {

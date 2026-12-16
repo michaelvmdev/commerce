@@ -1,4 +1,5 @@
 export * from './envelope';
+export * from './approvals';
 export * from './events';
 export * from './codec';
 export * from './stock-reservation-api';

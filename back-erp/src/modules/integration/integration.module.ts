@@ -22,17 +22,31 @@ import {
 } from './infrastructure/http/outbox-relay.controller';
 import { SignedHttpEventDelivery } from './infrastructure/http/signed-http-event-delivery';
 import { PrismaOutboxStore } from './infrastructure/persistence/prisma-outbox.store';
+import { ApprovalsModule } from '../approvals/approvals.module';
+import { EcommerceApprovalEvents } from '../approvals/application/ecommerce-approval-events';
+import { InventoryModule } from '../inventory/inventory.module';
+import { InventoryOrderEvents } from '../inventory/application/reservation-commands';
+import { ReceiveEcommerceEvent } from './application/receive-ecommerce-event';
+import { EcommerceEventsController } from './infrastructure/http/ecommerce-events.controller';
 
 /** En Vercel mantiene viva la función hasta terminar; fuera de Vercel la promesa corre sola. */
 const vercelBackgroundTasks: BackgroundTasks = { run: (task) => void waitUntil(task) };
 
 /**
- * Integración saliente con back-ecommerce (ADR 0003): relay del outbox por HTTP firmado,
- * disparado tras cada escritura y por Vercel Cron como barrido de seguridad.
+ * Integración con back-ecommerce (ADR 0003). Saliente: relay del outbox por HTTP firmado,
+ * disparado tras cada escritura y por Vercel Cron como barrido de seguridad. Entrante: verifica
+ * la firma y reparte cada evento al módulo que lo consume (al sumar un consumidor, agregarlo aquí).
  */
 @Module({
-  controllers: [OutboxRelayController],
+  imports: [ApprovalsModule, InventoryModule],
+  controllers: [OutboxRelayController, EcommerceEventsController],
   providers: [
+    {
+      provide: ReceiveEcommerceEvent,
+      inject: [EcommerceApprovalEvents, InventoryOrderEvents],
+      useFactory: (approvals: EcommerceApprovalEvents, inventory: InventoryOrderEvents) =>
+        new ReceiveEcommerceEvent([approvals, inventory]),
+    },
     { provide: OUTBOX_STORE, useClass: PrismaOutboxStore },
     { provide: BACKGROUND_TASKS, useValue: vercelBackgroundTasks },
     {

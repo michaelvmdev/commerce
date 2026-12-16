@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { approvalConditionsSchema, approvalDocumentTypeSchema } from './approvals';
 import { centsSchema, currencySchema, defineEvent, itemStatusSchema, taxCategorySchema } from './envelope';
 
 // ─── ERP → e-commerce: catálogo (fase 1) ────────────────────────────────────
@@ -131,6 +132,163 @@ export const complaintFiledV1 = defineEvent(
   }),
 );
 
+// ─── e-commerce → ERP: pedidos (fase 3) ─────────────────────────────────────
+
+const orderNumberSchema = z.int().positive();
+
+/**
+ * El pedido quedó pagado (cobro aprobado por Culqi). El ERP confirma la reserva de stock y, con
+ * `sales`/`billing`/`receivables`, emitirá el comprobante y la cuenta por cobrar a Culqi.
+ */
+export const orderPaidV1 = defineEvent(
+  'OrderPaid',
+  1,
+  'ecommerce',
+  z.object({
+    orderId: z.uuid(),
+    orderNumber: orderNumberSchema,
+    paidAt: z.iso.datetime({ offset: true }),
+    currency: currencySchema,
+    /** Total del pedido con IGV. */
+    totalCents: centsSchema,
+    payment: z.object({
+      paymentId: z.uuid(),
+      provider: z.literal('culqi'),
+      method: z.enum(['card', 'yape', 'other']),
+      chargeId: z.string().min(1).max(80),
+      amountCents: centsSchema,
+      cardBrand: z.string().min(1).max(40).nullable(),
+      cardLast4: z
+        .string()
+        .regex(/^\d{4}$/)
+        .nullable(),
+      installments: z.int().positive().nullable(),
+      /** Comisión de Culqi si el cargo la informó (base de la cuenta por cobrar). */
+      feeCents: centsSchema.nullable(),
+    }),
+    lines: z
+      .array(
+        z.object({
+          orderLineId: z.uuid(),
+          variantId: z.uuid().nullable(),
+          sku: z.string().min(1).max(60),
+          quantity: z.int().positive(),
+        }),
+      )
+      .min(1),
+  }),
+);
+
+/** El pedido se canceló (impago, vencido o devuelto por completo antes de preparar). */
+export const orderCancelledV1 = defineEvent(
+  'OrderCancelled',
+  1,
+  'ecommerce',
+  z.object({
+    orderId: z.uuid(),
+    orderNumber: orderNumberSchema,
+    reason: z.string().min(1).max(250),
+    cancelledBy: z.enum(['customer', 'staff', 'system']),
+    cancelledAt: z.iso.datetime({ offset: true }),
+    /** true si hubo cobro (ya devuelto por completo). */
+    wasPaid: z.boolean(),
+  }),
+);
+
+// ─── Aprobaciones (fase 2): e-commerce ⇄ ERP (doc 17 §3.7) ──────────────────
+
+const staffRefSchema = z.object({ userId: z.uuid(), name: z.string().min(1).max(160) });
+const approvalDocumentIdSchema = z.string().min(1).max(80);
+
+/**
+ * El e-commerce pide aprobar un documento suyo (una promoción con descuento alto). El ERP crea la
+ * solicitud con ese mismo `requestId`, elige la política y responde con `ApprovalDecided`.
+ */
+export const approvalRequestedV1 = defineEvent(
+  'ApprovalRequested',
+  1,
+  'ecommerce',
+  z.object({
+    requestId: z.uuid(),
+    documentType: approvalDocumentTypeSchema,
+    documentId: approvalDocumentIdSchema,
+    documentVersion: z.int().nonnegative(),
+    requestedBy: staffRefSchema,
+    title: z.string().min(1).max(200),
+    /** Lo que ve quien aprueba: pares etiqueta/valor ya formateados. */
+    summary: z.array(z.object({ label: z.string().min(1).max(80), value: z.string().max(500) })).max(40),
+    facts: z.object({
+      amountCents: centsSchema.nullable(),
+      currency: currencySchema.nullable(),
+      discountPercent: z.number().min(0).max(100).nullable(),
+    }),
+    requestedAt: z.iso.datetime({ offset: true }),
+  }),
+);
+
+/** El e-commerce retira una solicitud pendiente (p. ej. volvió la promoción a borrador). */
+export const approvalWithdrawnV1 = defineEvent(
+  'ApprovalWithdrawn',
+  1,
+  'ecommerce',
+  z.object({
+    requestId: z.uuid(),
+    documentType: approvalDocumentTypeSchema,
+    documentId: approvalDocumentIdSchema,
+    withdrawnBy: staffRefSchema,
+    reason: z.string().min(1).max(500).nullable(),
+    withdrawnAt: z.iso.datetime({ offset: true }),
+  }),
+);
+
+/**
+ * Resultado de una solicitud del e-commerce. `automatic` = ninguna política la exigía al llegar
+ * al ERP (se aprueba sola). `cancelled` = se retiró.
+ */
+export const approvalDecidedV1 = defineEvent(
+  'ApprovalDecided',
+  1,
+  'erp',
+  z.object({
+    requestId: z.uuid(),
+    documentType: approvalDocumentTypeSchema,
+    documentId: approvalDocumentIdSchema,
+    documentVersion: z.int().nonnegative().nullable(),
+    outcome: z.enum(['approved', 'rejected', 'cancelled']),
+    automatic: z.boolean(),
+    decidedBy: staffRefSchema.nullable(),
+    comment: z.string().max(1000).nullable(),
+    decidedAt: z.iso.datetime({ offset: true }),
+  }),
+);
+
+/**
+ * Foto completa de las políticas vigentes o futuras de un tipo de documento del e-commerce. El
+ * consumidor descarta fotos con `version` menor o igual a la que ya tiene.
+ */
+export const approvalPoliciesChangedV1 = defineEvent(
+  'ApprovalPoliciesChanged',
+  1,
+  'erp',
+  z.object({
+    documentType: approvalDocumentTypeSchema,
+    policies: z
+      .array(
+        z.object({
+          policyId: z.uuid(),
+          name: z.string().min(1).max(160),
+          conditions: approvalConditionsSchema,
+          priority: z.int(),
+          validFrom: z.iso.date().nullable(),
+          validTo: z.iso.date().nullable(),
+        }),
+      )
+      .max(50),
+    /** Milisegundos desde epoch del cambio que originó la foto. */
+    version: z.int().nonnegative(),
+  }),
+);
+
 /** Registro de eventos conocidos: "Tipo@versión" → esquema. */
 export const integrationEventSchemas = {
   'ProductCreated@1': productCreatedV1,
@@ -139,6 +297,12 @@ export const integrationEventSchemas = {
   'StockUpdated@1': stockUpdatedV1,
   'SettingsChanged@1': settingsChangedV1,
   'ComplaintFiled@1': complaintFiledV1,
+  'OrderPaid@1': orderPaidV1,
+  'OrderCancelled@1': orderCancelledV1,
+  'ApprovalRequested@1': approvalRequestedV1,
+  'ApprovalWithdrawn@1': approvalWithdrawnV1,
+  'ApprovalDecided@1': approvalDecidedV1,
+  'ApprovalPoliciesChanged@1': approvalPoliciesChangedV1,
 } as const;
 
 export type IntegrationEventKey = keyof typeof integrationEventSchemas;
@@ -149,3 +313,9 @@ export type PriceChangedV1 = z.infer<typeof priceChangedV1>;
 export type StockUpdatedV1 = z.infer<typeof stockUpdatedV1>;
 export type SettingsChangedV1 = z.infer<typeof settingsChangedV1>;
 export type ComplaintFiledV1 = z.infer<typeof complaintFiledV1>;
+export type OrderPaidV1 = z.infer<typeof orderPaidV1>;
+export type OrderCancelledV1 = z.infer<typeof orderCancelledV1>;
+export type ApprovalRequestedV1 = z.infer<typeof approvalRequestedV1>;
+export type ApprovalWithdrawnV1 = z.infer<typeof approvalWithdrawnV1>;
+export type ApprovalDecidedV1 = z.infer<typeof approvalDecidedV1>;
+export type ApprovalPoliciesChangedV1 = z.infer<typeof approvalPoliciesChangedV1>;

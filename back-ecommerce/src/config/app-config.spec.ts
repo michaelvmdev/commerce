@@ -140,6 +140,20 @@ describe('validateEnv / AppConfig', () => {
     expect(config.swaggerEnabled).toBe(false);
   });
 
+  it('la reserva de stock en el ERP se firma con el secreto de integración', () => {
+    const config = (env: Record<string, unknown>) => new AppConfig(validateEnv({ DATABASE_URL, ...env }));
+    expect(config({}).stockReservations).toBeNull();
+    expect(
+      config({
+        ERP_STOCK_RESERVATIONS_URL: 'http://localhost:3002/api/v1/stock-reservations',
+        INTEGRATION_EVENTS_SECRET: 's'.repeat(32),
+      }).stockReservations,
+    ).toEqual({ url: new URL('http://localhost:3002/api/v1/stock-reservations'), secret: 's'.repeat(32) });
+    expect(() =>
+      config({ ERP_STOCK_RESERVATIONS_URL: 'http://localhost:3002/api/v1/stock-reservations' }),
+    ).toThrow(/INTEGRATION_EVENTS_SECRET/);
+  });
+
   it('configura Culqi: llaves juntas, live solo en producción y autenticación del webhook', () => {
     const culqi = (env: Record<string, unknown>) =>
       new AppConfig(validateEnv({ DATABASE_URL, ...env })).culqi;
@@ -161,10 +175,17 @@ describe('validateEnv / AppConfig', () => {
       webhookAuth: { username: 'culqi', password: 'p'.repeat(16) },
     });
     const live = { CULQI_SECRET_KEY: 'sk_live_abc', CULQI_PUBLIC_KEY: 'pk_live_abc' };
-    expect(culqi({ ...live, NODE_ENV: 'production', CULQI_TIMEOUT_MS: '5000' }).keys).toMatchObject({
+    const reservations = {
+      ERP_STOCK_RESERVATIONS_URL: 'https://erp.example.pe/api/v1/stock-reservations',
+      INTEGRATION_EVENTS_SECRET: 's'.repeat(32),
+    };
+    expect(
+      culqi({ ...live, ...reservations, NODE_ENV: 'production', CULQI_TIMEOUT_MS: '5000' }).keys,
+    ).toMatchObject({
       secretKey: 'sk_live_abc',
       timeoutMs: 5_000,
     });
+    expect(() => culqi({ ...live, NODE_ENV: 'production' })).toThrow(/ERP_STOCK_RESERVATIONS_URL/);
     expect(() => culqi(live)).toThrow(/solo se usan en producción/);
     expect(() => culqi({ CULQI_SECRET_KEY: 'sk_live_abc', CULQI_PUBLIC_KEY: 'pk_test_abc' })).toThrow(
       /ambas de prueba/,

@@ -83,8 +83,12 @@ const USERS = `
   INSERT INTO users (id, email, full_name) VALUES
     ('00000000-0000-7000-8000-000000000201', 'compras@example.com', 'Compras'),
     ('00000000-0000-7000-8000-000000000202', 'gerente@example.com', 'Gerente');
-  INSERT INTO approval_requests (id, system, document_type, document_id, summary, requested_by_user_id)
-  VALUES ('00000000-0000-7000-8000-000000000210', 'erp', 'purchase_order', 'OC-0001', '{}', '00000000-0000-7000-8000-000000000201');`;
+  INSERT INTO approval_requests (id, system, document_type, document_id, summary, requested_by_user_id, levels)
+  VALUES ('00000000-0000-7000-8000-000000000210', 'erp', 'purchase_order', 'OC-0001', '{}', '00000000-0000-7000-8000-000000000201',
+          '[{"level":1,"roles":["manager"]}]');`;
+const DECISION_BY_MANAGER = `
+  INSERT INTO approval_decisions (id, request_id, level, decided_by_user_id, decision)
+  VALUES ('00000000-0000-7000-8000-000000000220', '00000000-0000-7000-8000-000000000210', 1, '00000000-0000-7000-8000-000000000202', 'approved');`;
 
 const INVOICE_SENT = `
   INSERT INTO invoices (id, doc_type, sunat_doc_code, series, number, issue_date, customer_doc_type, customer_doc_number,
@@ -177,12 +181,61 @@ const cases: Case[] = [
     expect: /solo inserción/,
     run: async (db) => {
       await db.exec(VARIANT);
-      await db.exec(`INSERT INTO inventory_documents (id, number, type, status)
-          VALUES ('00000000-0000-7000-8000-000000000030', 'INV-0001', 'initial_balance', 'posted');
+      await db.exec(`INSERT INTO inventory_documents (id, number, type, status, posted_at)
+          VALUES ('00000000-0000-7000-8000-000000000030', 'INV-0001', 'initial_balance', 'posted', now());
         INSERT INTO stock_movements (id, document_id, variant_id, warehouse_id, location_id, direction, quantity, unit_cost, total_cost_cents, occurred_at)
           VALUES ('00000000-0000-7000-8000-000000000031', '00000000-0000-7000-8000-000000000030', '00000000-0000-7000-8000-000000000011',
                   ${WAREHOUSE}, ${GENERAL}, 'in', 10, 12.5, 12500, now());
         UPDATE stock_movements SET quantity = 11 WHERE id = '00000000-0000-7000-8000-000000000031';`);
+    },
+  },
+  {
+    name: 'Documento de inventario contabilizado sin fecha de contabilización → rechazado',
+    expect: /ck_inventory_documents_state/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO inventory_documents (id, number, type, status)
+        VALUES (gen_random_uuid(), 'INV-0002', 'shrinkage', 'posted');`);
+    },
+  },
+  {
+    name: 'Modificar un documento de inventario contabilizado → rechazado',
+    expect: /ya está posted/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO inventory_documents (id, number, type, status, posted_at)
+          VALUES ('00000000-0000-7000-8000-000000000032', 'INV-0003', 'shrinkage', 'posted', now());
+        UPDATE inventory_documents SET notes = 'otra' WHERE id = '00000000-0000-7000-8000-000000000032';`);
+    },
+  },
+  {
+    name: 'Ajuste pendiente se contabiliza en una sola actualización',
+    expect: 'ok',
+    run: async (db) => {
+      await db.exec(`INSERT INTO inventory_documents (id, number, type, status)
+          VALUES ('00000000-0000-7000-8000-000000000033', 'INV-0004', 'shrinkage', 'pending_approval');
+        UPDATE inventory_documents SET status = 'posted', posted_at = now() WHERE id = '00000000-0000-7000-8000-000000000033';`);
+      const row = await one<{ status: string }>(
+        db,
+        `SELECT status FROM inventory_documents WHERE id = '00000000-0000-7000-8000-000000000033'`,
+      );
+      assertEqual(row.status, 'posted', 'estado');
+    },
+  },
+  {
+    name: 'Borrar un documento de inventario → rechazado',
+    expect: /no se borran/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO inventory_documents (id, number, type, status)
+          VALUES ('00000000-0000-7000-8000-000000000034', 'INV-0005', 'shrinkage', 'pending_approval');
+        DELETE FROM inventory_documents WHERE id = '00000000-0000-7000-8000-000000000034';`);
+    },
+  },
+  {
+    name: 'Reserva de red pendiente sin vencimiento → rechazada',
+    expect: /ck_stock_reservations_soft_expiry/,
+    run: async (db) => {
+      await db.exec(VARIANT);
+      await db.exec(`INSERT INTO stock_reservations (id, variant_id, quantity, status, external_order_id, external_order_line_id)
+        VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000011', 1, 'soft', 'o-1', 'l-1');`);
     },
   },
   {
@@ -302,6 +355,73 @@ const cases: Case[] = [
         USERS +
           `INSERT INTO approval_decisions (id, request_id, level, decided_by_user_id, decision)
         VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000210', 1, '00000000-0000-7000-8000-000000000202', 'approved');`,
+      );
+    },
+  },
+  {
+    name: 'Decidir un nivel que no es el actual → rechazado',
+    expect: /nivel actual/,
+    run: async (db) => {
+      await db.exec(
+        USERS +
+          `INSERT INTO approval_decisions (id, request_id, level, decided_by_user_id, decision)
+        VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000210', 2, '00000000-0000-7000-8000-000000000202', 'approved');`,
+      );
+    },
+  },
+  {
+    name: 'Decidir una solicitud ya aprobada → rechazado',
+    expect: /pendiente/,
+    run: async (db) => {
+      await db.exec(
+        USERS +
+          DECISION_BY_MANAGER +
+          `UPDATE approval_requests SET status = 'approved', decided_at = now() WHERE id = '00000000-0000-7000-8000-000000000210';
+           INSERT INTO users (id, email, full_name) VALUES ('00000000-0000-7000-8000-000000000203', 'admin@example.com', 'Admin');
+           INSERT INTO approval_decisions (id, request_id, level, decided_by_user_id, decision)
+           VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000210', 1, '00000000-0000-7000-8000-000000000203', 'approved');`,
+      );
+    },
+  },
+  {
+    name: 'Editar o borrar una decisión → rechazado (solo inserción)',
+    expect: /no se modifican ni se borran/,
+    run: async (db) => {
+      await db.exec(
+        USERS +
+          DECISION_BY_MANAGER +
+          `UPDATE approval_decisions SET comment = 'cambiado' WHERE id = '00000000-0000-7000-8000-000000000220';`,
+      );
+    },
+  },
+  {
+    name: 'Dos solicitudes pendientes del mismo documento → rechazado',
+    expect: /approval_requests_one_pending_idx/,
+    run: async (db) => {
+      await db.exec(
+        USERS +
+          `INSERT INTO approval_requests (id, system, document_type, document_id, summary, requested_by_user_id, levels)
+           VALUES (gen_random_uuid(), 'erp', 'purchase_order', 'OC-0001', '{}', '00000000-0000-7000-8000-000000000201',
+                   '[{"level":1,"roles":["admin"]}]');`,
+      );
+    },
+  },
+  {
+    name: 'Solicitud aprobada sin fecha de decisión o pendiente sin niveles → rechazada',
+    expect: /ck_approval_requests/,
+    run: async (db) => {
+      await db.exec(
+        USERS +
+          `UPDATE approval_requests SET status = 'approved' WHERE id = '00000000-0000-7000-8000-000000000210';`,
+      );
+    },
+  },
+  {
+    name: 'Política de aprobación sin niveles → rechazada',
+    expect: /ck_approval_policies/,
+    run: async (db) => {
+      await db.exec(
+        `INSERT INTO approval_policies (id, document_type, name, levels) VALUES (gen_random_uuid(), 'x_doc', 'Sin niveles', '[]');`,
       );
     },
   },

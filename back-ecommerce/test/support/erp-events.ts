@@ -4,6 +4,7 @@ import {
   productCreatedV1,
   productUpdatedV1,
   settingsChangedV1,
+  stockUpdatedV1,
 } from '@commerce/contracts';
 
 /** Eventos del ERP válidos según su contrato, para pruebas del consumidor. */
@@ -100,4 +101,18 @@ export function settingsChanged(eventId = nextEventId()) {
       ],
     },
   );
+}
+
+type StockItem = {
+  variantId: string;
+  onlineAvailable: number;
+  status: 'in_stock' | 'low_stock' | 'out_of_stock';
+  version: number;
+};
+
+export function stockUpdated(
+  items: StockItem[] = [{ variantId: VARIANT_M, onlineAvailable: 12, status: 'in_stock', version: 1 }],
+  eventId = nextEventId(),
+) {
+  return createIntegrationEvent(stockUpdatedV1, { eventId, occurredAt: new Date() }, { items });
 }

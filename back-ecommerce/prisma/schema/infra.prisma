@@ -18,9 +18,11 @@ model OutboxEvent {
   publishedAt   DateTime? @map("published_at") @db.Timestamptz(6)
   attempts      Int       @default(0)
   lastError     String?   @map("last_error")
+  /// Próximo intento del relay (reintentos con espera creciente; también sirve de "lease").
+  nextAttemptAt DateTime  @default(now()) @map("next_attempt_at") @db.Timestamptz(6)
   createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
 
-  @@index([occurredAt], where: raw("published_at IS NULL"), map: "outbox_events_pending_idx")
+  @@index([nextAttemptAt, occurredAt], where: raw("published_at IS NULL"), map: "outbox_events_pending_idx")
   @@index([aggregateType, aggregateId])
   @@map("outbox_events")
 }

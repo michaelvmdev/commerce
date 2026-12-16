@@ -4,7 +4,14 @@ import { join } from 'node:path';
 import { type INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
-import { integrationWebhookHeaders } from '@commerce/contracts';
+import {
+  approvalDecidedV1,
+  approvalPoliciesChangedV1,
+  createIntegrationEvent,
+  integrationWebhookHeaders,
+  parseIntegrationEvent,
+  verifyIntegrationWebhook,
+} from '@commerce/contracts';
 import { DeleteFile, GetFileContent, UploadFile } from '@commerce/files';
 import { UUID_PATTERN, unwrap } from '@commerce/kernel';
 import { configureApp } from '../src/app.setup';
@@ -24,11 +31,14 @@ import {
   PRODUCT_ID,
   VARIANT_L,
   VARIANT_M,
+  nextEventId,
   priceChanged,
   productCreated,
   productUpdated,
   settingsChanged,
+  stockUpdated,
 } from './support/erp-events';
+import { startEventReceiver } from './support/event-receiver';
 import { startJwksServer, TEST_ISSUER, TestStaffTokenIssuer } from './support/staff-tokens';
 
 const EVENTS_SECRET = 'e2e-integration-secret-0123456789abcdef';
@@ -60,12 +70,28 @@ class ScriptedCulqi implements PaymentGateway {
   }
 }
 
+/** Respuesta de back-erp a una reserva exitosa (el adaptador solo valida el contrato). */
+const STOCK_RESERVED = {
+  status: 'reserved',
+  expiresAt: '2030-01-01T00:15:00.000Z',
+  reservations: [
+    {
+      orderLineId: '0193a1b2-c3d4-7e5f-8a6b-0000000f0011',
+      reservationId: '0193a1b2-c3d4-7e5f-8a6b-0000000f0012',
+    },
+  ],
+};
+
 describe('E-commerce API (e2e con PostgreSQL real)', () => {
   let app: INestApplication;
   let db: TestDatabase;
   let storageDir: string;
   let issuer: TestStaffTokenIssuer;
   let jwksServer: Awaited<ReturnType<typeof startJwksServer>>;
+  /** Hace de endpoint de eventos de back-erp (el relay le entrega el outbox). */
+  let erpReceiver: Awaited<ReturnType<typeof startEventReceiver>>;
+  /** Hace de `POST /stock-reservations` de back-erp (reserva antes de cobrar). */
+  let stockErp: Awaited<ReturnType<typeof startEventReceiver>>;
   /** Correos que la API habría enviado (el proveedor real se reemplaza en las pruebas). */
   const sentEmails: EmailMessage[] = [];
   /** Simula una caída del proveedor de correo. */
@@ -78,6 +104,9 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
     // El JWKS lo publicaría el iam de back-erp; aquí un emisor de prueba con el mismo contrato.
     issuer = await TestStaffTokenIssuer.create();
     jwksServer = await startJwksServer(() => ({ status: 200, body: { keys: [issuer.jwk] } }));
+    erpReceiver = await startEventReceiver();
+    stockErp = await startEventReceiver();
+    stockErp.respondWith(200, STOCK_RESERVED);
     Object.assign(process.env, {
       NODE_ENV: 'test',
       DATABASE_URL: db.url,
@@ -92,6 +121,10 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
       EMAIL_TRANSPORT: 'log',
       RESEND_WEBHOOK_SECRET,
       CRON_SECRET,
+      ERP_EVENTS_URL: erpReceiver.url.href,
+      ERP_STOCK_RESERVATIONS_URL: stockErp.url.href,
+      // Las pruebas revisan el outbox antes de publicar: solo publica el Cron.
+      OUTBOX_RELAY_AFTER_REQUEST: 'false',
     });
     // Import dinámico: ConfigModule.forRoot valida el entorno al cargar AppModule,
     // así que debe ocurrir después de apuntar DATABASE_URL al contenedor.
@@ -118,10 +151,53 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
     await app?.close();
     await db?.stop();
     await jwksServer?.close();
+    await erpReceiver?.close();
+    await stockErp?.close();
     await rm(storageDir, { recursive: true, force: true });
   });
 
   const http = () => request(app.getHttpServer());
+
+  /** Lo que envía el relay del ERP: POST firmado sobre el cuerpo crudo. */
+  async function deliverFromErp(event: object, status: number) {
+    const body = JSON.stringify(event);
+    const headers = await integrationWebhookHeaders({
+      id: (event as { eventId: string }).eventId,
+      timestamp: Math.floor(Date.now() / 1000),
+      body,
+      secret: EVENTS_SECRET,
+    });
+    return http()
+      .post('/api/v1/integration/erp-events')
+      .set(headers)
+      .set('Content-Type', 'application/json')
+      .send(body)
+      .expect(status);
+  }
+
+  /** Foto de las políticas de aprobación de promociones que publicaría el ERP. */
+  const promotionPolicies = (version: number, minDiscountPercent: number | null) =>
+    createIntegrationEvent(
+      approvalPoliciesChangedV1,
+      { eventId: nextEventId(), occurredAt: new Date() },
+      {
+        documentType: 'ecommerce_promotion',
+        policies:
+          minDiscountPercent === null
+            ? []
+            : [
+                {
+                  policyId: '0193a1b2-c3d4-7e5f-8a6b-00000000f001',
+                  name: `Descuento desde ${minDiscountPercent} %`,
+                  conditions: { minDiscountPercent },
+                  priority: 10,
+                  validFrom: null,
+                  validTo: null,
+                },
+              ],
+        version,
+      },
+    );
 
   it('GET /health responde ok con correlation id y cabeceras de seguridad', async () => {
     const res = await http().get('/api/v1/health').expect(200);
@@ -1107,6 +1183,37 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
       expect(product.slug).toBe('polo-nino-algodon-0000a002');
     });
 
+    it('StockUpdated proyecta el disponible online con guarda de versión; variante desconocida = 409', async () => {
+      const twinM = '0193a1b2-c3d4-7e5f-8a6b-00000000b003';
+      const item = (onlineAvailable: number, version: number) => ({
+        variantId: twinM,
+        onlineAvailable,
+        status: onlineAvailable === 0 ? ('out_of_stock' as const) : ('in_stock' as const),
+        version,
+      });
+      expect((await deliver(stockUpdated([item(40, 3)]), 200)).body.outcome).toBe('applied');
+      expect((await deliver(stockUpdated([item(0, 2)]), 200)).body.outcome).toBe('stale');
+      expect(
+        await prisma().variantAvailability.findUniqueOrThrow({ where: { variantId: twinM } }),
+      ).toMatchObject({
+        availableQuantity: 40,
+        status: 'in_stock',
+        sourceVersion: 3n,
+      });
+      const unknown = '0193a1b2-c3d4-7e5f-8a6b-00000000b0ff';
+      const early = stockUpdated([item(7, 4), { ...item(5, 1), variantId: unknown }]);
+      const res = await deliver(early, 409);
+      expect(res.body).toMatchObject({
+        code: 'catalog.variant_not_synced',
+        details: { variantIds: [unknown] },
+      });
+      expect(await prisma().processedEvent.count({ where: { eventId: early.eventId } })).toBe(0);
+      expect(
+        (await prisma().variantAvailability.findUniqueOrThrow({ where: { variantId: twinM } }))
+          .availableQuantity,
+      ).toBe(7);
+    });
+
     describe('ficha editable, publicación y tienda', () => {
       const JACKET = '0193a1b2-c3d4-7e5f-8a6b-00000000a010';
       const JACKET_M = '0193a1b2-c3d4-7e5f-8a6b-00000000b010';
@@ -1727,6 +1834,8 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
           where: { publishedAt: { not: null } },
         });
         termsVersionId = terms.id;
+        // Estas pruebas no tratan la aprobación: el ERP «quita» la política de la semilla (≥ 30 %).
+        expect((await deliverFromErp(promotionPolicies(1, null), 200)).body.outcome).toBe('applied');
       });
 
       it('el backoffice exige el permiso, valida la definición y administra el ciclo de vida', async () => {
@@ -1756,7 +1865,11 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
           .expect(422);
 
         const created = await http().post(BASE).set(as(writer)).send(coupon).expect(201);
-        expect(created.body).toEqual({ id: expect.stringMatching(UUID_PATTERN), version: 0 });
+        expect(created.body).toEqual({
+          id: expect.stringMatching(UUID_PATTERN),
+          version: 0,
+          status: 'draft',
+        });
         const taken = await http().post(BASE).set(as(writer)).send(coupon).expect(409);
         expect(taken.body.code).toBe('promotions.code_taken');
 
@@ -2034,17 +2147,10 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
           eligibility: { requiresAccount: false, firstOrderOnly: false, customerIds: [] },
         });
 
-        // Estados que solo existen en la BD: programada → activa; en aprobación → borrador.
+        // Estado que solo existe en la BD: programada → activa.
         await prisma().promotion.update({ where: { id: created.body.id }, data: { status: 'scheduled' } });
         expect((await http().get(`${BASE}/${created.body.id}`).set(as(writer)).expect(200)).body.status).toBe(
           'active',
-        );
-        await prisma().promotion.update({
-          where: { id: created.body.id },
-          data: { status: 'pending_approval' },
-        });
-        expect((await http().get(`${BASE}/${created.body.id}`).set(as(writer)).expect(200)).body.status).toBe(
-          'draft',
         );
 
         await http()
@@ -2136,6 +2242,125 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
             expect.objectContaining({ name: 'S/ 15 de compensación', discountCents: 1500 }),
           ]),
         );
+      });
+
+      it('aprobación: un descuento alto espera al ERP, el relay se lo envía firmado y la decisión la activa', async () => {
+        const STAFF = '0193a1b2-c3d4-7e5f-8a6b-0000000000aa';
+        expect((await deliverFromErp(promotionPolicies(2, 30), 200)).body.outcome).toBe('applied');
+        expect((await deliverFromErp(promotionPolicies(1, null), 200)).body.outcome).toBe('stale');
+        const approver = await issuer.sign({ sub: STAFF, permissions: ['ecommerce:promotions.write'] });
+
+        const definitionOf = (code: string, percent: number) => ({
+          code,
+          name: `Mega ${percent} %`,
+          publicName: `${percent} % en todo`,
+          promotionClass: 'order',
+          trigger: 'coupon',
+          ...window(),
+          action: { type: 'percentage_off_order', percent },
+        });
+        const mega = await http().post(BASE).set(as(approver)).send(definitionOf('MEGA-40', 40)).expect(201);
+        const pending = await http()
+          .post(`${BASE}/${mega.body.id}/activate`)
+          .set(as(approver))
+          .send({ version: 0 })
+          .expect(200);
+        expect(pending.body).toEqual({ id: mega.body.id, version: 1, status: 'pending_approval' });
+        const waiting = await http().get(`${BASE}/${mega.body.id}`).set(as(approver)).expect(200);
+        expect(waiting.body).toMatchObject({
+          status: 'pending_approval',
+          effectiveStatus: 'pending_approval',
+          approval: { status: 'pending', decidedBy: null },
+        });
+        const requestId = waiting.body.approval.requestId as string;
+
+        // El relay (Cron) entrega ApprovalRequested al ERP, firmado.
+        await http().get('/api/v1/internal/outbox/relay').expect(401);
+        erpReceiver.received.length = 0;
+        const relayed = await http()
+          .get('/api/v1/internal/outbox/relay')
+          .set('Authorization', `Bearer ${CRON_SECRET}`)
+          .expect(200);
+        expect(relayed.body).toMatchObject({ published: relayed.body.claimed, failed: 0 });
+        const delivered = [];
+        for (const { headers, body } of erpReceiver.received) {
+          await expect(
+            verifyIntegrationWebhook({
+              id: headers['webhook-id'],
+              timestamp: headers['webhook-timestamp'],
+              signature: headers['webhook-signature'],
+              body,
+              secrets: [EVENTS_SECRET],
+              now: new Date(),
+            }),
+          ).resolves.toEqual({ ok: true });
+          const parsed = parseIntegrationEvent(JSON.parse(body));
+          if (parsed.ok) delivered.push(parsed.event);
+        }
+        expect(delivered).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              eventType: 'ApprovalRequested',
+              producer: 'ecommerce',
+              payload: expect.objectContaining({
+                requestId,
+                documentId: mega.body.id,
+                documentVersion: 1,
+                facts: { amountCents: null, currency: 'PEN', discountPercent: 40 },
+              }),
+            }),
+          ]),
+        );
+        expect(await prisma().outboxEvent.count({ where: { publishedAt: null } })).toBe(0);
+
+        const decision = (id: string, outcome: 'approved' | 'rejected', comment: string | null) =>
+          createIntegrationEvent(
+            approvalDecidedV1,
+            { eventId: nextEventId(), occurredAt: new Date() },
+            {
+              requestId: id,
+              documentType: 'ecommerce_promotion',
+              documentId: mega.body.id,
+              documentVersion: 1,
+              outcome,
+              automatic: false,
+              decidedBy: { userId: '0193a1b2-c3d4-7e5f-8a6b-0000000000bb', name: 'Gina Gerente' },
+              comment,
+              decidedAt: new Date().toISOString(),
+            },
+          );
+        const approved = decision(requestId, 'approved', 'Adelante');
+        expect((await deliverFromErp(approved, 200)).body.outcome).toBe('applied');
+        expect((await deliverFromErp(decision(requestId, 'approved', null), 200)).body.outcome).toBe('stale');
+        const active = await http().get(`${BASE}/${mega.body.id}`).set(as(approver)).expect(200);
+        expect(active.body).toMatchObject({
+          status: 'active',
+          version: 2,
+          approval: { requestId, status: 'approved', comment: 'Adelante', decidedBy: 'Gina Gerente' },
+        });
+
+        // Retirar la solicitud la cancela en el ERP; una decisión que llega después se ignora.
+        const other = await http().post(BASE).set(as(approver)).send(definitionOf('MEGA-50', 50)).expect(201);
+        await http()
+          .post(`${BASE}/${other.body.id}/activate`)
+          .set(as(approver))
+          .send({ version: 0 })
+          .expect(200);
+        const withdrawn = await http()
+          .post(`${BASE}/${other.body.id}/approval/withdraw`)
+          .set(as(approver))
+          .send({ version: 1, reason: 'Mejor el 40 %' })
+          .expect(200);
+        expect(withdrawn.body).toEqual({ id: other.body.id, version: 2, status: 'draft' });
+        const [message] = await prisma().outboxEvent.findMany({
+          where: { aggregateId: other.body.id, eventType: 'ApprovalWithdrawn' },
+        });
+        expect(message!.payload).toMatchObject({ reason: 'Mejor el 40 %', withdrawnBy: { userId: STAFF } });
+        const late = decision((message!.payload as { requestId: string }).requestId, 'rejected', 'No');
+        expect((await deliverFromErp(late, 200)).body.outcome).toBe('stale');
+
+        // Las pruebas siguientes no tratan la aprobación.
+        await deliverFromErp(promotionPolicies(3, null), 200);
       });
     });
 
@@ -2800,6 +3025,35 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
             .send({ sourceId: 'tkn_test_e2eCard01' })
             .expect(404);
 
+          // 0) Antes de cobrar se reserva el stock en el ERP (POST firmado); sin stock o sin ERP no se cobra.
+          const chargesBefore = culqi.charges.length;
+          stockErp.received.length = 0;
+          const missingVariant = '0193a1b2-c3d4-7e5f-8a6b-00000000b001';
+          stockErp.respondWith(200, {
+            status: 'insufficient_stock',
+            lines: [{ variantId: missingVariant, requested: 2, available: 1 }],
+          });
+          const short = await pay('e2e-pay-stock-1').expect(422);
+          expect(short.body).toMatchObject({
+            code: 'payments.insufficient_stock',
+            details: { lines: [{ variantId: missingVariant, requested: 2, available: 1 }] },
+          });
+          stockErp.respondWith(503);
+          expect((await pay('e2e-pay-stock-2').expect(409)).body.code).toBe('payments.stock_unavailable');
+          stockErp.respondWith(200, STOCK_RESERVED);
+          expect(culqi.charges).toHaveLength(chargesBefore);
+          const reservation = stockErp.received[0]!;
+          const verified = await verifyIntegrationWebhook({
+            id: reservation.headers['webhook-id'],
+            timestamp: reservation.headers['webhook-timestamp'],
+            signature: reservation.headers['webhook-signature'],
+            body: new TextEncoder().encode(reservation.body),
+            secrets: [EVENTS_SECRET],
+            now: new Date(),
+          });
+          expect(verified.ok).toBe(true);
+          expect(JSON.parse(reservation.body)).toMatchObject({ orderId: order.id, channel: 'ecommerce' });
+
           // 1) El banco pide 3DS.
           culqi.next.push({ kind: 'requires_authentication', userMessage: 'Autentícate con tu banco' });
           const challenge = await pay('e2e-pay-0001').expect(200);
@@ -2863,6 +3117,16 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
           expect(replay.headers['idempotent-replayed']).toBe('true');
           expect(culqi.charges).toHaveLength(charges + 1);
           expect((await pay('e2e-pay-0004').expect(422)).body.code).toBe('payments.order_not_payable');
+          // El ERP recibe OrderPaid (confirma la reserva de stock).
+          const paidEvent = await prisma().outboxEvent.findFirstOrThrow({
+            where: { eventType: 'OrderPaid', aggregateId: order.id },
+          });
+          expect(paidEvent.payload).toMatchObject({
+            orderId: order.id,
+            orderNumber: order.number,
+            totalCents: total,
+            payment: { chargeId: 'chr_test_e2ePaid01', method: 'card', cardLast4: '1111', feeCents: 420 },
+          });
 
           // El canje de la promoción pasa de reservado a usado.
           const redemption = await prisma().redemption.findFirstOrThrow({ where: { orderId: order.id } });
@@ -2982,6 +3246,15 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
           expect((await prisma().redemption.findFirstOrThrow({ where: { orderId: order.id } })).status).toBe(
             'released',
           );
+          // Y OrderCancelled para liberar el stock.
+          const cancelledEvent = await prisma().outboxEvent.findFirstOrThrow({
+            where: { eventType: 'OrderCancelled', aggregateId: order.id },
+          });
+          expect(cancelledEvent.payload).toMatchObject({
+            reason: 'Sin stock',
+            cancelledBy: 'staff',
+            wasPaid: true,
+          });
           expect(
             (await prisma().promotion.findUniqueOrThrow({ where: { id: freeShipping.id } })).usedCount,
           ).toBe(usedBefore);

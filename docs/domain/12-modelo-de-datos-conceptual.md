@@ -133,9 +133,9 @@ erDiagram
 | `ProductCreated`, `ProductUpdated`, `PriceChanged` | ERP → e-commerce | SKU, precio con IGV, `compareAtPrice`, categoría tributaria, vendible/archivado, `version` (el e-commerce crea la ficha en `draft`) |
 | `SettingsChanged` | ERP → e-commerce | Parámetros que la tienda necesita (IGV vigente, políticas) |
 | `CustomerAnonymized` | e-commerce → ERP | Documento del cliente; el ERP conserva lo fiscal y anonimiza lo demás |
-| `StockUpdated` | ERP → e-commerce | SKU, disponible, `version` |
+| `StockUpdated` | ERP → e-commerce | SKU, disponible, `version`. ✅ Implementado: lotes de hasta 200 variantes con disponible online, estado (`in_stock`/`low_stock`/`out_of_stock`) y `version` del resumen; el e-commerce lo proyecta en `variant_availability` |
 | `OrderPlaced` | e-commerce → ERP | Pedido, líneas con precio efectivo y ajustes **prorrateados**, regalos, dirección, datos del comprobante |
-| `OrderPaid` / `OrderCancelled` | e-commerce → ERP | Pedido, montos, motivo |
+| `OrderPaid` / `OrderCancelled` | e-commerce → ERP | Pedido, montos, motivo. ✅ Implementados: `OrderPaid@1` lleva el cobro (id del cargo, método, marca, últimos 4, cuotas, comisión) y las líneas; `OrderCancelled@1` el motivo, quién canceló y si estaba pagado. Hoy el ERP los usa para confirmar y liberar la reserva de stock |
 | `ShipmentDispatched` / `ShipmentDelivered` | ERP → e-commerce | Envío, courier, tracking, ítems |
 | `InvoiceIssued` | ERP → e-commerce | Pedido, tipo, serie-correlativo, URL de PDF/XML |
 | `ReturnRequested` | e-commerce → ERP | Devolución, ítems, motivo |
@@ -143,6 +143,9 @@ erDiagram
 | `RefundCompleted` | e-commerce → ERP | Reembolso ejecutado (id Culqi) → ERP emite nota de crédito y ajusta la cuenta por cobrar a Culqi |
 | `ChargeDisputed` / `DisputeResolved` | e-commerce → ERP | Contracargo y su resultado (afecta la liquidación) |
 | `ComplaintFiled` | e-commerce → ERP | Reclamo completo con correlativo |
+| `ApprovalRequested` / `ApprovalWithdrawn` | e-commerce → ERP | Solicitud de aprobación de un documento de la tienda (hoy, promociones): id de la solicitud, documento y versión, solicitante, resumen para quien aprueba, monto y % de descuento (doc 17 §3.7) |
+| `ApprovalDecided` | ERP → e-commerce | Resultado (`approved`/`rejected`/`cancelled`), si fue automática, quién decidió y su comentario |
+| `ApprovalPoliciesChanged` | ERP → e-commerce | Foto completa de las políticas de un tipo de documento del e-commerce (condiciones, prioridad, vigencia) con `version` |
 
 Cada evento lleva `eventId`, `eventType`, `eventVersion`, `occurredAt`, `correlationId`.
 
