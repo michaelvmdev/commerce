@@ -9,11 +9,13 @@ import {
   type ImportRowResult,
   type ImportRowStatus,
   type ImportRowView,
+  type InitialStockLookup,
   type NewImportJob,
   type Page,
   type ProductImportLookup,
 } from '../../application/ports';
-import { type ProductRecord, type RowError, type SheetRow } from '../../domain/product-sheet';
+import { loadedKey, type WarehouseRef } from '../../domain/initial-stock-sheet';
+import { type RowError, type SheetRecord, type SheetRow } from '../../domain/sheet';
 
 const json = (value: unknown) => value as Prisma.InputJsonValue;
 
@@ -79,7 +81,7 @@ export class PrismaImportJobRepository implements ImportJobRepository {
       orderBy: { rowNumber: 'asc' },
       select: { rowNumber: true, data: true },
     });
-    return rows.map((row) => ({ rowNumber: row.rowNumber, record: row.data as ProductRecord }));
+    return rows.map((row) => ({ rowNumber: row.rowNumber, record: row.data as SheetRecord }));
   }
 
   async saveRowResults(id: string, results: readonly ImportRowResult[]): Promise<void> {
@@ -138,6 +140,51 @@ export class PrismaProductImportLookup implements ProductImportLookup {
       select: { sku: true },
     });
     return rows.map((row) => row.sku);
+  }
+}
+
+@Injectable()
+export class PrismaInitialStockLookup implements InitialStockLookup {
+  constructor(private readonly prisma: PrismaService) {}
+
+  async warehouses(codes: readonly string[]): Promise<Map<string, WarehouseRef>> {
+    if (codes.length === 0) return new Map();
+    const rows = await this.prisma.warehouse.findMany({
+      where: { code: { in: [...codes] } },
+      include: { locations: { where: { isActive: true }, orderBy: { code: 'asc' } } },
+    });
+    const refs = new Map<string, WarehouseRef>();
+    for (const row of rows) {
+      // Igual que el inventario: la marcada por defecto o, si no hay, la primera activa.
+      const fallback = row.locations.find((location) => location.isDefault) ?? row.locations[0];
+      if (fallback === undefined) continue;
+      refs.set(row.code, {
+        id: row.id,
+        isActive: row.isActive,
+        defaultLocationId: fallback.id,
+        locations: new Map(row.locations.map((location) => [location.code, location.id])),
+      });
+    }
+    return refs;
+  }
+
+  async variantIds(skus: readonly string[]): Promise<Map<string, string>> {
+    if (skus.length === 0) return new Map();
+    const rows = await this.prisma.variant.findMany({
+      where: { sku: { in: [...skus] }, status: { not: 'archived' } },
+      select: { id: true, sku: true },
+    });
+    return new Map(rows.map((row) => [row.sku, row.id]));
+  }
+
+  async loaded(warehouseIds: readonly string[], variantIds: readonly string[]): Promise<Set<string>> {
+    if (warehouseIds.length === 0 || variantIds.length === 0) return new Set();
+    const rows = await this.prisma.stockMovement.findMany({
+      where: { warehouseId: { in: [...warehouseIds] }, variantId: { in: [...variantIds] } },
+      distinct: ['warehouseId', 'variantId'],
+      select: { warehouseId: true, variantId: true },
+    });
+    return new Set(rows.map((row) => loadedKey(row.warehouseId, row.variantId)));
   }
 }
 
@@ -204,7 +251,7 @@ export class PrismaImportReadModel implements ImportReadModel {
       items: rows.map((row) => ({
         rowNumber: row.rowNumber,
         status: row.status as ImportRowStatus,
-        data: row.data as ProductRecord,
+        data: row.data as SheetRecord,
         errors: (row.errors as RowError[] | null) ?? [],
         createdEntityType: row.createdEntityType,
         createdEntityId: row.createdEntityId,

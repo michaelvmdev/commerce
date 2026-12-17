@@ -1,6 +1,8 @@
-import { type ProductRecord, type RowError, type SheetRow } from '../domain/product-sheet';
+import { type WarehouseRef } from '../domain/initial-stock-sheet';
+import { type RowError, type SheetRecord, type SheetRow } from '../domain/sheet';
 
-export type ImportEntity = 'products';
+/** Qué carga el trabajo: `products` (productos y precios) o `initial_stock` (saldo inicial valorizado). */
+export type ImportEntity = 'products' | 'initial_stock';
 export type ImportMode = 'dry_run' | 'execute';
 export type ImportJobStatus =
   'uploaded' | 'validating' | 'validated' | 'running' | 'completed' | 'failed' | 'cancelled';
@@ -9,7 +11,7 @@ export type ImportRowStatus = 'ok' | 'error' | 'skipped';
 export interface ImportRowRecord {
   readonly rowNumber: number;
   readonly status: ImportRowStatus;
-  readonly data: ProductRecord;
+  readonly data: SheetRecord;
   readonly errors: readonly RowError[];
   readonly createdEntityType: string | null;
   readonly createdEntityId: string | null;
@@ -66,6 +68,16 @@ export interface ProductImportLookup {
   existingSkus(skus: readonly string[]): Promise<string[]>;
 }
 
+/** Referencias del stock inicial: almacenes por código, SKUs y lo que ya tiene movimientos. */
+export interface InitialStockLookup {
+  /** Código (mayúsculas) → almacén con sus ubicaciones (también los inactivos, para avisar). */
+  warehouses(codes: readonly string[]): Promise<Map<string, WarehouseRef>>;
+  /** SKU (mayúsculas) → id, solo variantes que existen y no están archivadas. */
+  variantIds(skus: readonly string[]): Promise<Map<string, string>>;
+  /** Claves `almacén|variante` (`loadedKey`) de las combinaciones que ya tienen movimientos. */
+  loaded(warehouseIds: readonly string[], variantIds: readonly string[]): Promise<Set<string>>;
+}
+
 // ─── Lectura ─────────────────────────────────────────────────────────────────
 
 export interface ImportJobView {
@@ -104,3 +116,4 @@ export interface ImportReadModel {
 export const IMPORT_JOB_REPOSITORY = Symbol('ImportJobRepository');
 export const PRODUCT_IMPORT_LOOKUP = Symbol('ProductImportLookup');
 export const IMPORT_READ_MODEL = Symbol('ImportReadModel');
+export const INITIAL_STOCK_LOOKUP = Symbol('InitialStockLookup');

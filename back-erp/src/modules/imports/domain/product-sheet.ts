@@ -1,4 +1,7 @@
-import { DomainError, err, ok, type Result } from '@commerce/kernel';
+import { type DomainError, ok, type Result } from '@commerce/kernel';
+import { parseSoles, readSheet, type RowError, type SheetRow, templateCsv } from './sheet';
+
+export { MAX_IMPORT_ROWS, parseSoles, type RowError, type SheetRow } from './sheet';
 
 /**
  * Plantilla CSV de productos (doc 17 §3.9): una fila por variante (SKU). Las filas con el mismo
@@ -34,25 +37,11 @@ export const PRODUCT_COLUMNS = [
 export type ProductColumn = (typeof PRODUCT_COLUMNS)[number]['name'];
 export type ProductRecord = Partial<Record<ProductColumn, string>>;
 
-/** Tope por archivo: la ejecución corre dentro de una función de Vercel (duración limitada). */
-export const MAX_IMPORT_ROWS = 1000;
 const OPTION_SLOTS = [1, 2, 3] as const;
 const PRODUCT_FIELDS = ['nombre', 'descripcion', 'categoria', 'marca'] as const;
 const TAX_CATEGORIES = ['gravado', 'exonerado', 'inafecto'] as const;
 const YES = ['si', 'sí', 's', 'true', '1', 'x'];
 const NO = ['no', 'n', 'false', '0'];
-
-export interface RowError {
-  readonly field: ProductColumn | null;
-  readonly code: string;
-  readonly message: string;
-}
-
-/** Fila leída: el registro original (para mostrarlo) y su número en la hoja (encabezado = 1). */
-export interface SheetRow {
-  readonly rowNumber: number;
-  readonly record: ProductRecord;
-}
 
 export interface VariantDraft {
   readonly rowNumber: number;
@@ -86,58 +75,10 @@ export interface SheetValidation {
 // ─── Lectura de la hoja ──────────────────────────────────────────────────────
 
 /** Encabezados conocidos y obligatorios; descarta filas totalmente vacías. */
-export function readProductSheet(cells: readonly (readonly string[])[]): Result<SheetRow[], DomainError> {
-  const header = (cells[0] ?? []).map((name) => normalizeHeader(name));
-  const known = new Set<string>(PRODUCT_COLUMNS.map((column) => column.name));
-  const unknown = header.filter((name) => name !== '' && !known.has(name));
-  const missing = PRODUCT_COLUMNS.filter((c) => c.required && !header.includes(c.name)).map((c) => c.name);
-  if (unknown.length > 0 || missing.length > 0) {
-    return err(
-      DomainError.validation('imports.invalid_header', 'Los encabezados no coinciden con la plantilla', {
-        unknown,
-        missing,
-        expected: PRODUCT_COLUMNS.map((column) => column.name),
-      }),
-    );
-  }
-  const duplicated = header.filter((name, i) => name !== '' && header.indexOf(name) !== i);
-  if (duplicated.length > 0) {
-    return err(
-      DomainError.validation('imports.duplicated_columns', 'Hay columnas repetidas', { columns: duplicated }),
-    );
-  }
-
-  const rows: SheetRow[] = [];
-  cells.slice(1).forEach((line, index) => {
-    if (line.every((cell) => cell.trim() === '')) return;
-    const record: ProductRecord = {};
-    header.forEach((name, column) => {
-      const value = line[column]?.trim() ?? '';
-      if (name !== '' && value !== '') record[name as ProductColumn] = value;
-    });
-    rows.push({ rowNumber: index + 2, record });
-  });
-  if (rows.length === 0) {
-    return err(DomainError.validation('imports.empty_file', 'El archivo no tiene filas de datos'));
-  }
-  if (rows.length > MAX_IMPORT_ROWS) {
-    return err(
-      DomainError.validation('imports.too_many_rows', `El archivo admite hasta ${MAX_IMPORT_ROWS} filas`, {
-        rows: rows.length,
-        max: MAX_IMPORT_ROWS,
-      }),
-    );
-  }
-  return ok(rows);
-}
-
-function normalizeHeader(name: string): string {
-  return name
-    .trim()
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[̀-ͯ]/g, '')
-    .replace(/[\s-]+/g, '_');
+export function readProductSheet(
+  cells: readonly (readonly string[])[],
+): Result<SheetRow<ProductRecord>[], DomainError> {
+  return readSheet(cells, PRODUCT_COLUMNS);
 }
 
 // ─── Validación de filas y agrupación ────────────────────────────────────────
@@ -146,13 +87,13 @@ function normalizeHeader(name: string): string {
  * Valida cada fila, agrupa las variantes por producto y comprueba la coherencia del grupo.
  * Si una fila de un grupo tiene errores, el producto entero queda fuera (no se crea a medias).
  */
-export function validateProductRows(rows: readonly SheetRow[]): SheetValidation {
+export function validateProductRows(rows: readonly SheetRow<ProductRecord>[]): SheetValidation {
   const errors = new Map<number, RowError[]>();
   const addError = (rowNumber: number, error: RowError) => {
     errors.set(rowNumber, [...(errors.get(rowNumber) ?? []), error]);
   };
 
-  const groups = new Map<string, { row: SheetRow; variant: VariantDraft | null }[]>();
+  const groups = new Map<string, { row: SheetRow<ProductRecord>; variant: VariantDraft | null }[]>();
   const firstRowBySku = new Map<string, number>();
   for (const row of rows) {
     const parsed = parseVariant(row);
@@ -232,7 +173,7 @@ export function productError(product: ProductDraft, error: RowError): Map<number
   return new Map(product.variants.map((variant) => [variant.rowNumber, [error]]));
 }
 
-function parseVariant(row: SheetRow): { variant: VariantDraft | null; errors: RowError[] } {
+function parseVariant(row: SheetRow<ProductRecord>): { variant: VariantDraft | null; errors: RowError[] } {
   const r = row.record;
   const errors: RowError[] = [];
   const fail = (field: ProductColumn, code: string, message: string) => errors.push({ field, code, message });
@@ -306,54 +247,15 @@ function parseVariant(row: SheetRow): { variant: VariantDraft | null; errors: Ro
   };
 }
 
-/**
- * Soles → céntimos sin pasar por coma flotante. Acepta `49.90`, `49,90`, `S/ 1,299.00` y
- * `1.299,00` (el último separador es el decimal si le siguen 1 o 2 dígitos).
- */
-export function parseSoles(raw: string, allowZero = false): Result<number, DomainError> {
-  const invalid = () =>
-    err(
-      DomainError.validation(
-        'imports.invalid_amount',
-        'Monto inválido: use soles con hasta 2 decimales (49.90 o 49,90)',
-      ),
-    );
-  const text = raw
-    .trim()
-    .replace(/^s\/\.?/i, '')
-    .replace(/\s/g, '');
-  if (!/^\d[\d.,]*$/.test(text)) return invalid();
-  const lastSeparator = Math.max(text.lastIndexOf('.'), text.lastIndexOf(','));
-  let integer = text;
-  let decimals = '';
-  if (lastSeparator !== -1 && /^\d{1,2}$/.test(text.slice(lastSeparator + 1))) {
-    integer = text.slice(0, lastSeparator);
-    decimals = text.slice(lastSeparator + 1);
-  }
-  const thousands = /^\d{1,3}([.,]\d{3})*$/;
-  if (/[.,]/.test(integer)) {
-    if (!thousands.test(integer) || new Set(integer.replace(/\d/g, '')).size > 1) return invalid();
-    integer = integer.replace(/[.,]/g, '');
-  }
-  if (!/^\d{1,9}$/.test(integer)) return invalid();
-  const cents = Number(integer) * 100 + Number(decimals.padEnd(2, '0'));
-  if (cents === 0 && !allowZero) {
-    return err(DomainError.validation('imports.invalid_amount', 'El precio debe ser mayor que cero'));
-  }
-  return ok(cents);
-}
-
 function sameText(a: string, b: string | undefined): boolean {
   return b !== undefined && a.trim().toLocaleLowerCase('es') === b.trim().toLocaleLowerCase('es');
 }
 
 /** Plantilla descargable: encabezados y dos productos de ejemplo. */
 export function productTemplateCsv(): string {
-  const header = PRODUCT_COLUMNS.map((column) => column.name).join(',');
-  const examples = [
+  return templateCsv(PRODUCT_COLUMNS, [
     'POLO-BASICO,Polo básico,Polo de algodón pima,ROPA,Marca Perú,POLO-ROJ-S,,Color,Rojo,Talla,S,,,,gravado,si,180,49.90,',
     'POLO-BASICO,Polo básico,,,,POLO-ROJ-M,,Color,Rojo,Talla,M,,,,gravado,si,180,49.90,',
     ',Taza de cerámica,,,,TAZA-001,,,,,,,,7751271002141,gravado,si,350,25.00,20.00',
-  ];
-  return `${[header, ...examples].join('\r\n')}\r\n`;
+  ]);
 }

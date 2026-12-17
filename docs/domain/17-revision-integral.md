@@ -45,7 +45,7 @@ Revisión de toda la documentación (`CLAUDE.md` de las 5 carpetas y docs 01–1
 | **`settings`** (empresa, parámetros tributarios con vigencia, políticas) | — | ❌ **Falta** (§3.6) |
 | **`approvals`** (motor común de aprobaciones) | — | ✅ Implementado en `back-erp` (§3.7): políticas, solicitudes por niveles y decisiones; lo usan las promociones del e-commerce |
 | **`files`** (adjuntos) | — | ⚠️ Disperso (§3.8) |
-| **`imports`** (carga inicial y masiva) | — | 🟡 Productos implementados en `back-erp`; faltan stock inicial valorizado, proveedores, clientes y saldos de apertura (§3.9) |
+| **`imports`** (carga inicial y masiva) | — | 🟡 Productos y **stock inicial valorizado** implementados en `back-erp`; faltan proveedores, clientes y saldos de apertura (§3.9) |
 
 ### 1.3 Fronts
 | App | Estado |
@@ -167,6 +167,8 @@ Para salir en vivo hace falta cargar: productos y variantes, **stock inicial val
 - Ejecución en lote con registro (`import_jobs`, `import_job_rows`: fila, resultado, error, entidad creada).
 - Movimientos de inventario de tipo **saldo inicial** con su documento (doc 13 §4.2).
 - Reutilizable después para actualizaciones masivas (precios, stock mínimo).
+
+**Implementado (2026-12-17)** en `back-erp` (detalle en `back-erp/CLAUDE.md` «Importaciones»): **productos** con sus variantes y precios, y el **stock inicial valorizado** (almacén, ubicación, SKU, unidades, costo unitario sin IGV y estado), que se contabiliza como documentos `initial_balance` por almacén con el mismo caso de uso del alta manual (tipo de operación SUNAT 16, costo promedio y `StockUpdated` a la tienda). Solo admite SKUs sin movimientos en el almacén; lo que ya se movió se corrige con un ajuste.
 
 ### 3.10 Retención y purga de datos
 No hay política de cuánto tiempo se guarda cada dato.

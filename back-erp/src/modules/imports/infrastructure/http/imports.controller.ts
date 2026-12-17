@@ -1,5 +1,6 @@
 import {
   Controller,
+  ForbiddenException,
   Get,
   Header,
   HttpCode,
@@ -14,6 +15,7 @@ import { CommandBus, QueryBus } from '@nestjs/cqrs';
 import { FileInterceptor } from '@nestjs/platform-express';
 import {
   ApiBody,
+  type ApiBodyOptions,
   ApiConsumes,
   ApiCreatedResponse,
   ApiOkResponse,
@@ -38,11 +40,22 @@ import {
   type ImportRowView,
   type Page,
 } from '../../application/ports';
+import {
+  ExecuteInitialStockImportCommand,
+  SimulateInitialStockImportCommand,
+} from '../../application/initial-stock-import';
 import { ExecuteProductImportCommand, SimulateProductImportCommand } from '../../application/product-import';
 import { GetImportJobQuery, ListImportJobsQuery, ListImportRowsQuery } from '../../application/queries';
-import { MAX_IMPORT_ROWS, PRODUCT_COLUMNS, productTemplateCsv } from '../../domain/product-sheet';
+import { INITIAL_STOCK_COLUMNS, initialStockTemplateCsv } from '../../domain/initial-stock-sheet';
+import { PRODUCT_COLUMNS, productTemplateCsv } from '../../domain/product-sheet';
+import { MAX_IMPORT_ROWS } from '../../domain/sheet';
 
 const RUN = 'erp:imports.run';
+/** Además de `erp:imports.run`, lo que exige cargar cada entidad (lo mismo que el alta manual). */
+const ENTITY_PERMISSIONS: Readonly<Record<string, readonly string[]>> = {
+  products: ['erp:products.write', 'erp:prices.write'],
+  initial_stock: ['erp:inventory.adjust'],
+};
 const BOM = String.fromCharCode(0xfeff);
 /** Un CSV de 1 000 filas pesa bastante menos; el tope evita cargar archivos enormes en memoria. */
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
@@ -52,6 +65,26 @@ interface UploadedCsv {
   readonly originalname: string;
   readonly mimetype: string;
   readonly buffer: Buffer;
+}
+
+const CSV_BODY: ApiBodyOptions = {
+  schema: {
+    type: 'object',
+    required: ['file'],
+    properties: {
+      file: {
+        type: 'string',
+        format: 'binary',
+        description: `CSV (coma, punto y coma o tabulador; UTF-8 o Windows-1252), hasta ${MAX_IMPORT_ROWS} filas`,
+      },
+    },
+  },
+};
+
+/** Windows suele enviar los .csv como application/vnd.ms-excel. */
+function csvFile(file: UploadedCsv) {
+  const contentType = /\.csv$/i.test(file.originalname) ? 'text/csv' : file.mimetype;
+  return { originalName: file.originalname, contentType, content: new Uint8Array(file.buffer) };
 }
 
 class JobParamsDto {
@@ -96,19 +129,7 @@ export class ImportsController {
   @RequirePermissions(RUN, 'erp:products.write', 'erp:prices.write')
   @UseInterceptors(FileInterceptor('file', { limits: { fileSize: MAX_FILE_BYTES, files: 1 } }))
   @ApiConsumes('multipart/form-data')
-  @ApiBody({
-    schema: {
-      type: 'object',
-      required: ['file'],
-      properties: {
-        file: {
-          type: 'string',
-          format: 'binary',
-          description: `CSV (coma, punto y coma o tabulador; UTF-8 o Windows-1252), hasta ${MAX_IMPORT_ROWS} filas`,
-        },
-      },
-    },
-  })
+  @ApiBody(CSV_BODY)
   @ApiCreatedResponse({
     description: 'Simulación: trabajo `validated` con `okRows` y `errorRows` (no crea nada)',
   })
@@ -116,33 +137,74 @@ export class ImportsController {
     @UploadedFile(new ParseFilePipeBuilder().build({ fileIsRequired: true })) file: UploadedCsv,
     @CurrentStaff() staff: AuthenticatedStaff,
   ): Promise<ImportJobView> {
-    // Windows suele enviar los .csv como application/vnd.ms-excel.
-    const contentType = /\.csv$/i.test(file.originalname) ? 'text/csv' : file.mimetype;
     return unwrapOrThrow(
       await this.commands.execute<SimulateProductImportCommand, Result<ImportJobView, DomainError>>(
-        new SimulateProductImportCommand(
-          { originalName: file.originalname, contentType, content: new Uint8Array(file.buffer) },
-          staff.userId,
-        ),
+        new SimulateProductImportCommand(csvFile(file), staff.userId),
+      ),
+    );
+  }
+
+  @Get('templates/initial-stock')
+  @RequirePermissions(RUN)
+  @Header('Content-Type', 'text/csv; charset=utf-8')
+  @Header('Content-Disposition', 'attachment; filename="plantilla-stock-inicial.csv"')
+  @ApiProduces('text/csv')
+  @ApiOkResponse({
+    description: `Plantilla CSV (UTF-8) con ejemplos. Columnas: ${INITIAL_STOCK_COLUMNS.map((c) => c.name).join(', ')}`,
+  })
+  initialStockTemplate(): string {
+    return `${BOM}${initialStockTemplateCsv()}`;
+  }
+
+  /**
+   * Stock inicial valorizado: una fila por SKU, almacén, ubicación y estado con el costo unitario
+   * **sin IGV**. Al ejecutarse crea documentos `initial_balance` (uno por almacén).
+   */
+  @Post('initial-stock')
+  @RequirePermissions(RUN, 'erp:inventory.adjust')
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: MAX_FILE_BYTES, files: 1 } }))
+  @ApiConsumes('multipart/form-data')
+  @ApiBody(CSV_BODY)
+  @ApiCreatedResponse({
+    description: 'Simulación: trabajo `validated` con `okRows` y `errorRows` (no mueve stock)',
+  })
+  async simulateInitialStock(
+    @UploadedFile(new ParseFilePipeBuilder().build({ fileIsRequired: true })) file: UploadedCsv,
+    @CurrentStaff() staff: AuthenticatedStaff,
+  ): Promise<ImportJobView> {
+    return unwrapOrThrow(
+      await this.commands.execute<SimulateInitialStockImportCommand, Result<ImportJobView, DomainError>>(
+        new SimulateInitialStockImportCommand(csvFile(file), staff.userId),
       ),
     );
   }
 
   @Post(':id/execute')
-  @RequirePermissions(RUN, 'erp:products.write', 'erp:prices.write')
+  @RequirePermissions(RUN)
   @HttpCode(200)
   @ApiOkResponse({
     description:
-      'Crea lo simulado (solo si la simulación no tuvo errores). 409 si ya se ejecutó o se está ejecutando',
+      'Crea lo simulado (solo si la simulación no tuvo errores). Exige además los permisos de la ' +
+      'entidad: productos `erp:products.write` y `erp:prices.write`; stock inicial `erp:inventory.adjust`. ' +
+      '409 si ya se ejecutó o se está ejecutando',
   })
   async execute(
     @Param() { id }: JobParamsDto,
     @CurrentStaff() staff: AuthenticatedStaff,
   ): Promise<ImportJobView> {
-    return unwrapOrThrow(
-      await this.commands.execute<ExecuteProductImportCommand, Result<ImportJobView, DomainError>>(
-        new ExecuteProductImportCommand(id, staff.userId),
+    const job = unwrapOrThrow(
+      await this.queries.execute<GetImportJobQuery, Result<ImportJobView, DomainError>>(
+        new GetImportJobQuery(id),
       ),
+    );
+    const missing = (ENTITY_PERMISSIONS[job.entity] ?? []).filter((p) => !staff.permissions.includes(p));
+    if (missing.length > 0) throw new ForbiddenException(`Requiere ${missing.join(', ')}`);
+    const command =
+      job.entity === 'initial_stock'
+        ? new ExecuteInitialStockImportCommand(id, staff)
+        : new ExecuteProductImportCommand(id, staff.userId);
+    return unwrapOrThrow(
+      await this.commands.execute<typeof command, Result<ImportJobView, DomainError>>(command),
     );
   }
 

@@ -1,7 +1,7 @@
 import { Inject } from '@nestjs/common';
 import { CommandBus, CommandHandler, type ICommandHandler } from '@nestjs/cqrs';
 import { UploadFile } from '@commerce/files';
-import { type Clock, DomainError, err, type IdGenerator, ok, type Result } from '@commerce/kernel';
+import { type Clock, type DomainError, type IdGenerator, ok, type Result } from '@commerce/kernel';
 import { CLOCK, ID_GENERATOR } from '../../../shared/application/tokens';
 import {
   CreateProductCommand,
@@ -18,6 +18,7 @@ import {
   readProductSheet,
   validateProductRows,
 } from '../domain/product-sheet';
+import { startExecution } from './import-jobs';
 import {
   IMPORT_JOB_REPOSITORY,
   IMPORT_READ_MODEL,
@@ -30,8 +31,7 @@ import {
   type ProductImportLookup,
 } from './ports';
 
-/** Una ejecución que lleva más que esto ya murió (una función de Vercel dura como máximo ~13 min). */
-export const STALE_EXECUTION_MS = 15 * 60_000;
+export { STALE_EXECUTION_MS } from './import-jobs';
 
 interface CheckedProduct {
   readonly draft: ProductDraft;
@@ -249,28 +249,9 @@ export class ExecuteProductImportHandler implements ICommandHandler<
     jobId,
     staffId,
   }: ExecuteProductImportCommand): Promise<Result<ImportJobView, DomainError>> {
-    const job = await this.jobs.find(jobId);
-    if (job === null || job.entity !== 'products') {
-      return err(DomainError.notFound('imports.job_not_found', 'La importación no existe', { jobId }));
-    }
-    if (job.status === 'completed') {
-      return err(DomainError.conflict('imports.already_executed', 'La importación ya se ejecutó', { jobId }));
-    }
-    if (job.status === 'validated' && job.errorRows > 0) {
-      return err(
-        DomainError.businessRule(
-          'imports.has_errors',
-          'La simulación tiene filas con errores: corrige el archivo y vuelve a subirlo',
-          { errorRows: job.errorRows },
-        ),
-      );
-    }
-    const now = this.clock.now();
-    if (!(await this.jobs.claim(jobId, now, new Date(now.getTime() - STALE_EXECUTION_MS)))) {
-      return err(
-        DomainError.conflict('imports.in_progress', 'La importación ya se está ejecutando', { jobId }),
-      );
-    }
+    const started = await startExecution(this.jobs, jobId, 'products', this.clock);
+    if (!started.ok) return started;
+    const now = started.value;
 
     const pending = await this.jobs.pendingRows(jobId);
     const check = await checkProductRows(pending, this.lookup, now);

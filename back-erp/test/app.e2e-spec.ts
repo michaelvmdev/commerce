@@ -1271,6 +1271,144 @@ describe('ERP API (e2e con PostgreSQL real)', () => {
       });
     });
 
+    it('imports: el stock inicial por CSV crea un saldo inicial por almacén, valorizado y en el kardex', async () => {
+      const STOCK_HEADER = 'almacen;ubicacion;sku;producto;cantidad;costo_unitario;estado';
+      const upload = (lines: string[], token = adminToken) =>
+        http()
+          .post('/api/v1/imports/initial-stock')
+          .set('Authorization', `Bearer ${token}`)
+          .attach('file', Buffer.from([STOCK_HEADER, ...lines].join('\r\n'), 'latin1'), {
+            filename: 'stock.csv',
+            contentType: 'application/vnd.ms-excel',
+          });
+      const template = await http()
+        .get('/api/v1/imports/templates/initial-stock')
+        .set(admin())
+        .buffer(true)
+        .expect(200);
+      expect(template.headers['content-disposition']).toContain('plantilla-stock-inicial.csv');
+      expect(template.text.charCodeAt(0)).toBe(0xfeff);
+      expect(template.text).toContain('almacen,ubicacion,sku,producto,cantidad,costo_unitario,estado');
+      await upload(['ALM01;;TAZA-INV-1;;1;1;'], salesToken).expect(403);
+
+      const created = await http()
+        .post('/api/v1/products')
+        .set(admin())
+        .send({
+          name: 'Plato hondo',
+          kind: 'variant',
+          variants: [
+            { sku: 'PLATO-CSV-1', optionValues: { Color: 'Blanco' } },
+            { sku: 'PLATO-CSV-2', optionValues: { Color: 'Negro' } },
+          ],
+        })
+        .expect(201);
+      const [plate1, plate2] = created.body.variantIds as string[];
+
+      const withErrors = await upload([
+        'alm01;;plato-csv-1;Plato blanco;12;8,40;',
+        'ALM01;CUARENTENA;PLATO-CSV-1;Plato blanco;1;8.40;dañado',
+        'ALM01;;TAZA-INV-1;Taza;3;12.50;',
+        'ALM99;;PLATO-CSV-2;;1;1;',
+      ]).expect(201);
+      expect(withErrors.body).toMatchObject({ entity: 'initial_stock', okRows: 2, errorRows: 2 });
+      const errorRows = await http()
+        .get(`/api/v1/imports/${withErrors.body.id}/rows?status=error`)
+        .set(admin())
+        .expect(200);
+      expect(
+        errorRows.body.items.map((r: { rowNumber: number; errors: { code: string }[] }) => [
+          r.rowNumber,
+          r.errors.map((e) => e.code),
+        ]),
+      ).toEqual([
+        [4, ['imports.stock_already_loaded']],
+        [5, ['imports.unknown_warehouse']],
+      ]);
+      const blocked = await http()
+        .post(`/api/v1/imports/${withErrors.body.id}/execute`)
+        .set(admin())
+        .expect(422);
+      expect(blocked.body.code).toBe('imports.has_errors');
+
+      const simulated = await upload([
+        'alm01;;plato-csv-1;Plato blanco;12;8,40;',
+        'ALM01;CUARENTENA;PLATO-CSV-1;Plato blanco;1;8.40;dañado',
+        'ALM01;;PLATO-CSV-2;Plato negro;5;9.00;disponible',
+      ]).expect(201);
+      expect(simulated.body).toMatchObject({ okRows: 3, errorRows: 0 });
+      const id = simulated.body.id as string;
+      expect(await prisma().stockMovement.count({ where: { variantId: { in: [plate1!, plate2!] } } })).toBe(
+        0,
+      );
+
+      // Quien puede importar pero no hacer ajustes de inventario no carga stock.
+      const billing = await prisma().role.findUniqueOrThrow({ where: { code: 'billing' } });
+      await prisma().rolePermission.create({
+        data: { roleId: billing.id, permissionCode: 'erp:imports.run' },
+      });
+      try {
+        const login = await http()
+          .post('/api/v1/auth/login')
+          .send({ email: 'luis@empresa.pe', password: 'la llama sube al nevado' })
+          .expect(200);
+        const denied = await http()
+          .post(`/api/v1/imports/${id}/execute`)
+          .set({ Authorization: `Bearer ${login.body.accessToken}` })
+          .expect(403);
+        expect(denied.body.detail).toContain('erp:inventory.adjust');
+      } finally {
+        await prisma().rolePermission.delete({
+          where: { roleId_permissionCode: { roleId: billing.id, permissionCode: 'erp:imports.run' } },
+        });
+      }
+
+      const executed = await http().post(`/api/v1/imports/${id}/execute`).set(admin()).expect(200);
+      expect(executed.body).toMatchObject({ status: 'completed', okRows: 3, errorRows: 0 });
+      const rows = await http().get(`/api/v1/imports/${id}/rows`).set(admin()).expect(200);
+      const documentIds = new Set(rows.body.items.map((r: { createdEntityId: string }) => r.createdEntityId));
+      expect(
+        rows.body.items.every(
+          (r: { createdEntityType: string }) => r.createdEntityType === 'inventory_document',
+        ),
+      ).toBe(true);
+      expect(documentIds.size).toBe(1);
+      const document = await http()
+        .get(`/api/v1/inventory/documents/${[...documentIds][0]}`)
+        .set(admin())
+        .expect(200);
+      expect(document.body).toMatchObject({
+        type: 'initial_balance',
+        status: 'posted',
+        reference: `Importación ${id}`,
+      });
+
+      const plate = (await http().get(`/api/v1/inventory/stock/${plate1}`).set(admin()).expect(200)).body;
+      expect(plate).toMatchObject({
+        valuation: { quantity: 13, valueCents: 10_920, averageUnitCostCents: 840 },
+        online: { available: 12 },
+        warehouses: [{ code: 'ALM01', onHand: 13, blocked: 1, available: 12 }],
+      });
+      const kardex = await http()
+        .get(`/api/v1/inventory/movements?variantId=${plate2}`)
+        .set(admin())
+        .expect(200);
+      expect(kardex.body.items).toEqual([
+        expect.objectContaining({
+          direction: 'in',
+          quantity: 5,
+          totalCostCents: 4_500,
+          sunatOperationType: '16',
+        }),
+      ]);
+      const again = await http().post(`/api/v1/imports/${id}/execute`).set(admin()).expect(409);
+      expect(again.body.code).toBe('imports.already_executed');
+      const reloaded = await upload(['ALM01;;PLATO-CSV-2;;1;1;']).expect(201);
+      expect(reloaded.body.errorRows).toBe(1);
+      const list = await http().get('/api/v1/imports?entity=initial_stock').set(admin()).expect(200);
+      expect(list.body.total).toBe(3);
+    });
+
     it('una merma espera la aprobación del gerente y se contabiliza al aprobarse', async () => {
       const salesUser = await http()
         .post('/api/v1/inventory/documents')
@@ -1533,7 +1671,8 @@ describe('ERP API (e2e con PostgreSQL real)', () => {
         items: [{ sku: 'TAZA-INV-1', onHand: 8, sellable: 8, valueCents: 10_000 }],
       });
       const docs = await http().get('/api/v1/inventory/documents?status=posted').set(admin()).expect(200);
-      expect(docs.body.total).toBe(2);
+      // Saldo inicial manual, el importado por CSV y la merma aprobada.
+      expect(docs.body.total).toBe(3);
     });
 
     it('consultas con filtros, ids desconocidos y errores de almacén o documento', async () => {
