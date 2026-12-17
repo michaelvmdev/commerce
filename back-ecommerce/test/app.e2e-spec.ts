@@ -10,6 +10,9 @@ import {
   createIntegrationEvent,
   integrationWebhookHeaders,
   invoiceIssuedV1,
+  returnInspectedV1,
+  shipmentDeliveredV1,
+  shipmentDispatchedV1,
   parseIntegrationEvent,
   verifyIntegrationWebhook,
 } from '@commerce/contracts';
@@ -2990,7 +2993,12 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
               expectedTotalCents: view.totals.totalCents,
             })
             .expect(201);
-          const order = placed.body as { id: string; number: number; totals: { totalCents: number } };
+          const order = placed.body as {
+            id: string;
+            number: number;
+            totals: { totalCents: number };
+            lines: { id: string; sku: string; quantity: number }[];
+          };
           const pay = (idempotencyKey: string | null, body: object = { sourceId: 'tkn_test_e2eCard01' }) => {
             const req = http().post(`/api/v1/store/orders/${order.id}/payments`).set('X-Cart-Token', token);
             return (idempotencyKey === null ? req : req.set('Idempotency-Key', idempotencyKey)).send(body);
@@ -3335,7 +3343,7 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
         });
 
         it('sin respuesta de Culqi el pedido no vence; el webhook verificado lo confirma y la sincronización no duplica', async () => {
-          const { order, pay } = await guestOrder('e2e-pay-order-0002');
+          const { token, order, pay } = await guestOrder('e2e-pay-order-0002');
           const total = order.totals.totalCents;
           culqi.next.push({ kind: 'unavailable', message: 'timeout' });
           const processing = await pay('e2e-pay-0101').expect(200);
@@ -3445,6 +3453,265 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
             reason: 'duplicado',
           });
           expect(both.body.order.paymentStatus).toBe('paid');
+
+          // El ERP despacha y luego registra la entrega: el pedido y el cliente se enteran.
+          const shipmentId = '0193a1b2-c3d4-7e5f-8a6b-0000000e1001';
+          const lines = order.lines;
+          const snapshot = {
+            shipmentId,
+            orderId: order.id,
+            shipmentNumber: `WEB-${order.number}-1`,
+            carrier: { code: 'OLVA', name: 'Olva Courier' },
+            trackingNumber: 'OLV 123',
+            trackingUrl: 'https://tracking.olva.example/?guia=OLV%20123',
+            dispatchedAt: new Date(Date.now() - 60_000).toISOString(),
+            receivedBy: null,
+            estimatedFrom: null,
+            estimatedTo: null,
+            items: lines.map((line) => ({ orderLineId: line.id, sku: line.sku, quantity: line.quantity })),
+          };
+          const shipped = createIntegrationEvent(
+            shipmentDispatchedV1,
+            { eventId: nextEventId(), occurredAt: new Date() },
+            { ...snapshot, status: 'dispatched', deliveredAt: null, version: 0 },
+          );
+          const shipments = () =>
+            http().get(`/api/v1/store/orders/${order.id}/shipments`).set('X-Cart-Token', token);
+          expect((await shipments().expect(200)).body).toEqual([]);
+          expect((await deliverFromErp(shipped, 200)).body.outcome).toBe('applied');
+          expect((await deliverFromErp(shipped, 200)).body.outcome).toBe('duplicate');
+          expect((await shipments().expect(200)).body).toEqual([
+            expect.objectContaining({
+              id: shipmentId,
+              status: 'dispatched',
+              carrier: { code: 'OLVA', name: 'Olva Courier' },
+              trackingNumber: 'OLV 123',
+              deliveredAt: null,
+              items: snapshot.items,
+            }),
+          ]);
+          const afterDispatch = await http()
+            .get(`/api/v1/store/orders/${order.id}`)
+            .set('X-Cart-Token', token)
+            .expect(200);
+          expect(afterDispatch.body.fulfillmentStatus).toBe('shipped');
+          await shipments().set('X-Cart-Token', 'otro-token').expect(404);
+
+          const deliveredAt = new Date().toISOString();
+          const arrived = createIntegrationEvent(
+            shipmentDeliveredV1,
+            { eventId: nextEventId(), occurredAt: new Date() },
+            { ...snapshot, status: 'delivered', deliveredAt, receivedBy: 'Ana Torres', version: 1 },
+          );
+          expect((await deliverFromErp(arrived, 200)).body.outcome).toBe('applied');
+          // Un "despachado" repetido que llega tarde no retrocede nada.
+          const late = createIntegrationEvent(
+            shipmentDispatchedV1,
+            { eventId: nextEventId(), occurredAt: new Date() },
+            { ...snapshot, status: 'dispatched', deliveredAt: null, version: 0 },
+          );
+          expect((await deliverFromErp(late, 200)).body.outcome).toBe('stale');
+          const staffShipments = await http()
+            .get(`/api/v1/backoffice/orders/${order.id}/shipments`)
+            .set(as(manager))
+            .expect(200);
+          expect(staffShipments.body).toEqual([
+            expect.objectContaining({ status: 'delivered', deliveredAt, receivedBy: 'Ana Torres' }),
+          ]);
+          const timeline = await http()
+            .get(`/api/v1/backoffice/orders/${order.id}`)
+            .set(as(manager))
+            .expect(200);
+          expect(timeline.body.fulfillmentStatus).toBe('delivered');
+          const fulfillmentEvents = await prisma().orderEvent.findMany({
+            where: { orderId: order.id, type: { startsWith: 'fulfillment.' } },
+            orderBy: { occurredAt: 'asc' },
+          });
+          expect(fulfillmentEvents.map((e) => [e.type, e.visibleToCustomer])).toEqual([
+            ['fulfillment.shipped', true],
+            ['fulfillment.delivered', true],
+          ]);
+          const mails = await prisma().notificationLog.findMany({
+            where: {
+              idempotencyKey: { in: [`shipment_dispatched:${shipmentId}`, `order_delivered:${shipmentId}`] },
+            },
+            orderBy: { queuedAt: 'asc' },
+          });
+          expect(mails.map((m) => [m.idempotencyKey.split(':')[0], m.status, m.recipient])).toEqual([
+            ['shipment_dispatched', 'sent', 'pagos@example.com'],
+            ['order_delivered', 'sent', 'pagos@example.com'],
+          ]);
+
+          // ── Devolución (RMA): el cliente la pide, el ERP la inspecciona y se reembolsa ──
+          const returnsUrl = `/api/v1/store/orders/${order.id}/returns`;
+          const [line] = lines;
+          const options = await http().get(`${returnsUrl}/options`).set('X-Cart-Token', token).expect(200);
+          expect(options.body).toMatchObject({ orderNumber: order.number, windowDays: 30 });
+          expect(options.body.lines[0]).toMatchObject({
+            orderLineId: line!.id,
+            deliveredQuantity: line!.quantity,
+            returnableQuantity: line!.quantity,
+            notReturnableReason: null,
+          });
+          expect(options.body.reasons.map((r: { code: string }) => r.code)).toContain('size_fit');
+          await http().get(`${returnsUrl}/options`).set('X-Cart-Token', 'otro-token').expect(404);
+
+          const requestReturn = (key: string | null, body: object) => {
+            const req = http().post(returnsUrl).set('X-Cart-Token', token);
+            return (key === null ? req : req.set('Idempotency-Key', key)).send(body);
+          };
+          expect(
+            (
+              await requestReturn(null, {
+                reasonCode: 'size_fit',
+                items: [{ orderLineId: line!.id, quantity: 1 }],
+              }).expect(422)
+            ).body.code,
+          ).toBe('idempotency.key_required');
+          // Un defecto exige comentario y lo revisa el personal; el cliente puede desistir.
+          expect(
+            (
+              await requestReturn('e2e-return-0001', {
+                reasonCode: 'defective',
+                items: [{ orderLineId: line!.id, quantity: 1 }],
+              }).expect(422)
+            ).body.code,
+          ).toBe('returns.comment_required');
+          const defect = await requestReturn('e2e-return-0002', {
+            reasonCode: 'defective',
+            items: [{ orderLineId: line!.id, quantity: 1 }],
+            comment: 'Llegó con una costura abierta',
+          }).expect(201);
+          expect(defect.body).toMatchObject({ status: 'requested', approvedAt: null });
+          const cancelled = await http()
+            .post(`${returnsUrl}/${defect.body.id}/cancel`)
+            .set('X-Cart-Token', token)
+            .expect(200);
+          expect(cancelled.body.status).toBe('cancelled');
+
+          // Talla: se aprueba sola y sale al ERP.
+          const sizeBody = { reasonCode: 'size_fit', items: [{ orderLineId: line!.id, quantity: 1 }] };
+          const sized = await requestReturn('e2e-return-0003', sizeBody).expect(201);
+          const replay = await requestReturn('e2e-return-0003', sizeBody).expect(201);
+          expect(replay.headers['idempotent-replayed']).toBe('true');
+          expect(replay.body.id).toBe(sized.body.id);
+          const returnId = sized.body.id as string;
+          const refundCents = sized.body.estimatedRefundCents as number;
+          expect(sized.body).toMatchObject({ status: 'approved', shippingRefundCents: 0 });
+          expect(refundCents).toBeGreaterThan(0);
+          await http().post(`${returnsUrl}/${returnId}/cancel`).set('X-Cart-Token', token).expect(409);
+          const requested = await prisma().outboxEvent.findFirstOrThrow({
+            where: { eventType: 'ReturnRequested', aggregateId: returnId },
+          });
+          expect(requested.payload).toMatchObject({
+            returnId,
+            orderId: order.id,
+            reason: { code: 'size_fit', restockable: true },
+            items: [{ orderLineId: line!.id, sku: line!.sku, quantity: 1, refundCents }],
+          });
+          const requestedMail = await prisma().notificationLog.findUniqueOrThrow({
+            where: { idempotencyKey: `return_requested:${returnId}` },
+          });
+          expect(requestedMail.status).toBe('sent');
+
+          // Backoffice: bandeja, permisos y reembolso solo tras la inspección.
+          const returnsAgent = await issuer.sign({
+            permissions: ['ecommerce:orders.read', 'ecommerce:returns.manage', 'ecommerce:payments.refund'],
+          });
+          const inbox = await http()
+            .get('/api/v1/backoffice/returns')
+            .query({ q: String(order.number) })
+            .set(as(returnsAgent))
+            .expect(200);
+          expect(inbox.body.items.map((r: { id: string; status: string }) => [r.id, r.status])).toEqual(
+            expect.arrayContaining([
+              [returnId, 'approved'],
+              [defect.body.id, 'cancelled'],
+            ]),
+          );
+          await http()
+            .post(`/api/v1/backoffice/returns/${returnId}/refund`)
+            .set(as(manager))
+            .send({ version: 0 })
+            .expect(403);
+          expect(
+            (
+              await http()
+                .post(`/api/v1/backoffice/returns/${returnId}/refund`)
+                .set(as(returnsAgent))
+                .send({ version: 0 })
+                .expect(409)
+            ).body.code,
+          ).toBe('returns.not_inspected');
+
+          // El ERP recibe el producto y lo inspecciona.
+          const inspected = createIntegrationEvent(
+            returnInspectedV1,
+            { eventId: nextEventId(), occurredAt: new Date() },
+            {
+              returnId,
+              orderId: order.id,
+              receiptNumber: `DEV-${sized.body.number}`,
+              receivedAt: new Date().toISOString(),
+              inspectedAt: new Date().toISOString(),
+              items: [
+                { orderLineId: line!.id, quantity: 1, condition: 'resellable', accepted: true, notes: null },
+              ],
+            },
+          );
+          expect((await deliverFromErp(inspected, 200)).body.outcome).toBe('applied');
+          expect((await deliverFromErp(inspected, 200)).body.outcome).toBe('duplicate');
+          const detail = await http()
+            .get(`/api/v1/backoffice/returns/${returnId}`)
+            .set(as(returnsAgent))
+            .expect(200);
+          expect(detail.body).toMatchObject({
+            status: 'inspected',
+            approvedRefundCents: refundCents,
+            receiptNumber: `DEV-${sized.body.number}`,
+            email: 'pagos@example.com',
+            refund: null,
+          });
+
+          const refunded = await http()
+            .post(`/api/v1/backoffice/returns/${returnId}/refund`)
+            .set(as(returnsAgent))
+            .send({ version: detail.body.version })
+            .expect(200);
+          expect(refunded.body).toMatchObject({ status: 'resolved', refund: { status: 'succeeded' } });
+          expect(culqi.refunds.at(-1)).toMatchObject({ amountCents: refundCents });
+          const completed = await prisma().outboxEvent.findFirstOrThrow({
+            where: { eventType: 'RefundCompleted', aggregateId: returnId },
+          });
+          expect(completed.payload).toMatchObject({
+            returnId,
+            orderId: order.id,
+            amountCents: refundCents,
+            refundId: refunded.body.refund.id,
+            items: [{ orderLineId: line!.id, quantity: 1, totalCents: refundCents }],
+            shipping: null,
+          });
+          // Repetir el reembolso no cobra dos veces.
+          const refundsBefore = culqi.refunds.length;
+          await http()
+            .post(`/api/v1/backoffice/returns/${returnId}/refund`)
+            .set(as(returnsAgent))
+            .send({ version: refunded.body.version })
+            .expect(200);
+          expect(culqi.refunds).toHaveLength(refundsBefore);
+
+          const mine = await http().get(returnsUrl).set('X-Cart-Token', token).expect(200);
+          expect(mine.body.map((r: { id: string; status: string }) => [r.id, r.status])).toEqual(
+            expect.arrayContaining([
+              [returnId, 'resolved'],
+              [defect.body.id, 'cancelled'],
+            ]),
+          );
+          const afterReturn = await http()
+            .get(`/api/v1/store/orders/${order.id}`)
+            .set('X-Cart-Token', token)
+            .expect(200);
+          expect(afterReturn.body.paymentStatus).toBe('partially_refunded');
         });
       });
     });

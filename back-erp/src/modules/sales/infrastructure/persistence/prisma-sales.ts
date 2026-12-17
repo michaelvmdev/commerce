@@ -13,8 +13,19 @@ import { PrismaService } from '../../../../shared/infrastructure/prisma/prisma.s
 import { InventoryDocument } from '../../../inventory/domain/inventory-document';
 import { PrismaStockLedger } from '../../../inventory/infrastructure/persistence/prisma-inventory';
 import { centsToSoles, solesToCents } from '../../../inventory/infrastructure/persistence/stock-summaries';
-import { type DispatchedShipment, type SalesFulfillment, type StaffRef } from '../../application/ports';
-import { type SalesOrderRepository } from '../../domain/repositories';
+import { writeOutbox } from '../../../../shared/infrastructure/persistence/outbox';
+import {
+  type DeliveredShipment,
+  type DispatchedShipment,
+  type SalesFulfillment,
+  type ShipmentMessage,
+  type ShipmentTracking,
+  type StaffRef,
+} from '../../application/ports';
+import { shipmentMessage } from '../../application/shipment-events';
+import { Carrier } from '../../domain/carrier';
+import { type CarrierRepository, type SalesOrderRepository } from '../../domain/repositories';
+import { Shipment } from '../../domain/shipment';
 import {
   type BuyerData,
   type PaymentData,
@@ -250,7 +261,9 @@ export class PrismaSalesFulfillment implements SalesFulfillment {
     orderId: string;
     expectedVersion: number;
     warehouseId: string | null;
+    carrierId: string | null;
     trackingNumber: string | null;
+    trackingUrl: string | null;
     staff: StaffRef;
     now: Date;
   }): Promise<Result<DispatchedShipment, DomainError>> {
@@ -269,7 +282,9 @@ export class PrismaSalesFulfillment implements SalesFulfillment {
       orderId: string;
       expectedVersion: number;
       warehouseId: string | null;
+      carrierId: string | null;
       trackingNumber: string | null;
+      trackingUrl: string | null;
       staff: StaffRef;
       now: Date;
     },
@@ -313,6 +328,10 @@ export class PrismaSalesFulfillment implements SalesFulfillment {
       throw new Rollback(
         DomainError.businessRule('sales.no_default_location', 'El almacén no tiene ubicación por defecto'),
       );
+    }
+    const carrier = input.carrierId === null ? null : await findCarrier(tx, input.carrierId);
+    if (input.carrierId !== null && (carrier === null || !carrier.isActive)) {
+      throw new Rollback(carrierNotFound());
     }
 
     // 3. Salida por venta (SUNAT 01): una línea por SKU, al costo promedio.
@@ -370,27 +389,51 @@ export class PrismaSalesFulfillment implements SalesFulfillment {
     }
     await writeHeader(tx, order, input.expectedVersion);
 
-    // 5. Despacho con sus ítems y el primer evento de seguimiento.
-    const shipmentId = this.ids.next();
+    // 5. Despacho con sus ítems, el primer evento de seguimiento y `ShipmentDispatched`.
+    const shipment = Shipment.dispatched({
+      id: this.ids.next(),
+      number: shipmentNumber,
+      salesOrderId: s.id,
+      warehouseId,
+      carrier:
+        carrier === null
+          ? null
+          : { id: carrier.id, code: carrier.snapshot().code, name: carrier.snapshot().name },
+      trackingNumber: input.trackingNumber,
+      trackingUrl: input.trackingUrl ?? carrier?.trackingUrl(input.trackingNumber) ?? null,
+      estimatedFrom: s.shipping.estimatedFrom,
+      estimatedTo: s.shipping.estimatedTo,
+      items: lines.map((line) => ({
+        salesOrderLineId: line.id,
+        externalLineId: line.externalLineId,
+        sku: line.sku,
+        quantity: line.quantity,
+      })),
+      now: input.now,
+    });
+    const sh = shipment.snapshot();
     await tx.shipment.create({
       data: {
-        id: shipmentId,
-        number: shipmentNumber,
+        id: sh.id,
+        number: sh.number,
         salesOrderId: s.id,
         warehouseId,
-        status: 'dispatched',
-        trackingNumber: input.trackingNumber,
-        estimatedFrom: dateOrNull(s.shipping.estimatedFrom),
-        estimatedTo: dateOrNull(s.shipping.estimatedTo),
-        dispatchedAt: input.now,
+        carrierId: sh.carrier?.id ?? null,
+        status: sh.status,
+        trackingNumber: sh.trackingNumber,
+        trackingUrl: sh.trackingUrl,
+        estimatedFrom: dateOrNull(sh.estimatedFrom),
+        estimatedTo: dateOrNull(sh.estimatedTo),
+        dispatchedAt: sh.dispatchedAt,
         inventoryDocumentId: document.value.snapshot().id,
+        version: sh.version,
         items: {
           createMany: {
-            data: lines.map((line) => ({
+            data: sh.items.map((item) => ({
               id: this.ids.next(),
-              salesOrderLineId: line.id,
-              variantId: line.variantId,
-              quantity: new Prisma.Decimal(line.quantity),
+              salesOrderLineId: item.salesOrderLineId,
+              variantId: lines.find((line) => line.id === item.salesOrderLineId)?.variantId as string,
+              quantity: new Prisma.Decimal(item.quantity),
             })),
           },
         },
@@ -405,18 +448,230 @@ export class PrismaSalesFulfillment implements SalesFulfillment {
         },
       },
     });
+    await writeShipmentEvent(
+      tx,
+      shipmentMessage(
+        shipment,
+        { channel: s.channel, externalOrderId: s.externalReference },
+        this.ids.next(),
+        input.now,
+      ),
+    );
     return {
-      shipmentId,
+      shipmentId: sh.id,
       number: shipmentNumber,
       warehouseId,
       inventoryDocumentId: document.value.snapshot().id,
       inventoryDocumentNumber: document.value.snapshot().number,
       lines: lines.map((line) => ({ salesOrderLineId: line.id, sku: line.sku, quantity: line.quantity })),
+      carrierCode: sh.carrier?.code ?? null,
+      trackingNumber: sh.trackingNumber,
+      trackingUrl: sh.trackingUrl,
+      shipmentVersion: sh.version,
       orderStatus: order.status,
       orderVersion: order.version,
     };
   }
 }
 
+const shipmentInclude = {
+  carrier: { select: { id: true, code: true, name: true } },
+  items: { include: { salesOrderLine: { select: { externalLineId: true, sku: true } } } },
+  salesOrder: { select: { channel: true, externalReference: true } },
+} satisfies Prisma.ShipmentInclude;
+
+type ShipmentRow = Prisma.ShipmentGetPayload<{ include: typeof shipmentInclude }>;
+
+function toShipment(row: ShipmentRow): Shipment {
+  const proof = row.deliveryProof as { receivedBy?: string | null } | null;
+  return Shipment.restore({
+    id: row.id,
+    number: row.number,
+    salesOrderId: row.salesOrderId,
+    warehouseId: row.warehouseId,
+    status: row.status,
+    carrier: row.carrier,
+    trackingNumber: row.trackingNumber,
+    trackingUrl: row.trackingUrl,
+    estimatedFrom: row.estimatedFrom?.toISOString().slice(0, 10) ?? null,
+    estimatedTo: row.estimatedTo?.toISOString().slice(0, 10) ?? null,
+    dispatchedAt: row.dispatchedAt,
+    deliveredAt: row.deliveredAt,
+    receivedBy: proof?.receivedBy ?? null,
+    items: row.items.map((item) => ({
+      salesOrderLineId: item.salesOrderLineId,
+      externalLineId: item.salesOrderLine.externalLineId as string,
+      sku: item.salesOrderLine.sku,
+      quantity: Number(item.quantity),
+    })),
+    version: row.version,
+  });
+}
+
+/** Entrega manual de un despacho, con `ShipmentDelivered` al outbox en la misma transacción. */
+@Injectable()
+export class PrismaShipmentTracking implements ShipmentTracking {
+  constructor(
+    private readonly prisma: PrismaService,
+    @Inject(ID_GENERATOR) private readonly ids: IdGenerator,
+  ) {}
+
+  async markDelivered(input: {
+    shipmentId: string;
+    expectedVersion: number;
+    deliveredAt: Date;
+    receivedBy: string | null;
+    staff: StaffRef;
+    now: Date;
+  }): Promise<Result<DeliveredShipment, DomainError>> {
+    if (!UUID.test(input.shipmentId)) return err(shipmentNotFound());
+    try {
+      return ok(
+        await this.prisma.$transaction(async (tx) => {
+          await tx.$queryRaw`SELECT id FROM shipments WHERE id = ${input.shipmentId}::uuid FOR UPDATE`;
+          const row = await tx.shipment.findUnique({
+            where: { id: input.shipmentId },
+            include: shipmentInclude,
+          });
+          if (row === null) throw new Rollback(shipmentNotFound());
+          if (row.version !== input.expectedVersion) {
+            throw new Rollback(
+              DomainError.conflict('sales.version_mismatch', 'Otro usuario modificó el despacho: recárgalo', {
+                version: row.version,
+              }),
+            );
+          }
+          const shipment = toShipment(row);
+          const delivered = shipment.markDelivered({
+            deliveredAt: input.deliveredAt,
+            receivedBy: input.receivedBy,
+            now: input.now,
+          });
+          if (!delivered.ok) throw new Rollback(delivered.error);
+          const sh = shipment.snapshot();
+          await tx.shipment.update({
+            where: { id: sh.id },
+            data: {
+              status: sh.status,
+              deliveredAt: sh.deliveredAt,
+              deliveryProof: {
+                receivedBy: sh.receivedBy,
+                recordedBy: { userId: input.staff.userId, name: input.staff.name },
+              },
+              version: sh.version,
+              events: {
+                create: {
+                  id: this.ids.next(),
+                  status: 'delivered',
+                  description: (sh.receivedBy === null
+                    ? `Entrega registrada por ${input.staff.name}`
+                    : `Recibió ${sh.receivedBy}; registrado por ${input.staff.name}`
+                  ).slice(0, 250),
+                  source: 'manual',
+                  occurredAt: sh.deliveredAt as Date,
+                },
+              },
+            },
+          });
+          await writeShipmentEvent(
+            tx,
+            shipmentMessage(
+              shipment,
+              {
+                channel: row.salesOrder.channel as SalesChannel,
+                externalOrderId: row.salesOrder.externalReference,
+              },
+              this.ids.next(),
+              input.now,
+            ),
+          );
+          return {
+            shipmentId: sh.id,
+            number: sh.number,
+            status: sh.status,
+            deliveredAt: sh.deliveredAt as Date,
+            receivedBy: sh.receivedBy,
+            version: sh.version,
+          };
+        }),
+      );
+    } catch (error) {
+      if (error instanceof Rollback) return err(error.error);
+      throw error;
+    }
+  }
+}
+
+async function writeShipmentEvent(tx: Prisma.TransactionClient, message: ShipmentMessage | null) {
+  if (message === null) return;
+  await writeOutbox(tx, [{ ...message, aggregateType: 'shipment' }]);
+}
+
+// ─── Couriers ───────────────────────────────────────────────────────────────
+
+type CarrierRow = Prisma.CarrierGetPayload<{ select: typeof carrierSelect }>;
+const carrierSelect = {
+  id: true,
+  code: true,
+  name: true,
+  trackingUrlTemplate: true,
+  isActive: true,
+} satisfies Prisma.CarrierSelect;
+
+const toCarrier = (row: CarrierRow): Carrier => Carrier.restore(row);
+
+async function findCarrier(db: Client, id: string): Promise<Carrier | null> {
+  if (!UUID.test(id)) return null;
+  const row = await db.carrier.findUnique({ where: { id }, select: carrierSelect });
+  return row === null ? null : toCarrier(row);
+}
+
+@Injectable()
+export class PrismaCarrierRepository implements CarrierRepository {
+  constructor(private readonly prisma: PrismaService) {}
+
+  async list(): Promise<Carrier[]> {
+    const rows = await this.prisma.carrier.findMany({
+      select: carrierSelect,
+      orderBy: [{ isActive: 'desc' }, { name: 'asc' }],
+    });
+    return rows.map(toCarrier);
+  }
+
+  findById(id: string): Promise<Carrier | null> {
+    return findCarrier(this.prisma, id);
+  }
+
+  async create(carrier: Carrier): Promise<boolean> {
+    const c = carrier.snapshot();
+    try {
+      await this.prisma.carrier.create({
+        data: {
+          id: c.id,
+          code: c.code,
+          name: c.name,
+          trackingUrlTemplate: c.trackingUrlTemplate,
+          isActive: c.isActive,
+        },
+      });
+      return true;
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') return false;
+      throw error;
+    }
+  }
+
+  async update(carrier: Carrier): Promise<void> {
+    const c = carrier.snapshot();
+    await this.prisma.carrier.update({
+      where: { id: c.id },
+      data: { name: c.name, trackingUrlTemplate: c.trackingUrlTemplate, isActive: c.isActive },
+    });
+  }
+}
+
+const carrierNotFound = () =>
+  DomainError.validation('sales.carrier_not_found', 'El courier no existe o está inactivo');
+const shipmentNotFound = () => DomainError.notFound('sales.shipment_not_found', 'El despacho no existe');
 const notFoundError = () => DomainError.notFound('sales.order_not_found', 'El pedido de venta no existe');
 const notFound = () => err(notFoundError());

@@ -121,6 +121,7 @@ function toAggregate(row: InvoiceRow): Invoice {
           },
     noteReasonCode: row.noteReasonCode as CreditNoteReasonCode | null,
     noteReason: row.noteReason,
+    externalReference: row.externalReference,
     // Los borradores solo existen dentro de la transacción que emite.
     status: row.status as InvoiceStatus,
     pse: {
@@ -215,6 +216,14 @@ export class PrismaInvoiceRepository implements InvoiceRepository {
     return row === null ? null : toAggregate(row);
   }
 
+  async findByExternalReference(externalReference: string): Promise<Invoice | null> {
+    const row = await this.prisma.invoice.findFirst({
+      where: { externalReference, status: { not: 'rejected' } },
+      include: invoiceInclude,
+    });
+    return row === null ? null : toAggregate(row);
+  }
+
   async issue(
     request: SeriesRequest,
     build: (numbering: Numbering) => Result<Invoice, DomainError>,
@@ -287,6 +296,7 @@ export class PrismaInvoiceRepository implements InvoiceRepository {
         referenceInvoiceId: s.reference?.invoiceId ?? null,
         noteReasonCode: s.noteReasonCode,
         noteReason: s.noteReason,
+        externalReference: s.externalReference,
         status: 'draft',
         nextAttemptAt: s.nextAttemptAt,
         lines: {
@@ -394,6 +404,7 @@ export class SalesBillableOrders implements BillableOrders {
       taxCents: s.totals.taxCents,
       lines: s.lines.map((line) => ({
         salesOrderLineId: line.id,
+        externalLineId: line.externalLineId,
         variantId: line.variantId,
         sku: line.sku,
         description: line.description,

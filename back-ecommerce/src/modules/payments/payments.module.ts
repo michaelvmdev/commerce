@@ -72,5 +72,7 @@ import { PrismaPaymentRepository, PrismaWebhookInbox } from './infrastructure/pe
     RefundOrderHandler,
     SyncPaymentHandler,
   ],
+  // `returns` consulta los reembolsos de cada devolución.
+  exports: [PAYMENT_REPOSITORY],
 })
 export class PaymentsModule {}

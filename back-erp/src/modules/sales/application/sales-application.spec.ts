@@ -217,6 +217,10 @@ describe('Comandos de ventas', () => {
       inventoryDocumentId: 'd',
       inventoryDocumentNumber: 'INV-000001',
       lines: [],
+      carrierCode: null,
+      trackingNumber: 'GUIA-1',
+      trackingUrl: null,
+      shipmentVersion: 0,
       orderStatus: 'shipped',
       orderVersion: 2,
     };
@@ -233,8 +237,15 @@ describe('Comandos de ventas', () => {
       unwrap(await handler.execute(new DispatchSalesOrderCommand('o', 1, null, '  GUIA-1 ', STAFF))),
     ).toBe(shipment);
     await handler.execute(new DispatchSalesOrderCommand('o', 1, 'bad', '   ', STAFF));
-    await handler.execute(new DispatchSalesOrderCommand('o', 1, null, null, STAFF));
+    await handler.execute(
+      new DispatchSalesOrderCommand('o', 1, null, null, STAFF, 'c1', ' https://t.example/1 '),
+    );
     expect(calls.map((call) => call.trackingNumber)).toEqual(['GUIA-1', null, null]);
+    expect(calls.map((call) => [call.carrierId, call.trackingUrl])).toEqual([
+      [null, null],
+      [null, null],
+      ['c1', 'https://t.example/1'],
+    ]);
     expect(calls[0]).toMatchObject({
       orderId: 'o',
       expectedVersion: 1,

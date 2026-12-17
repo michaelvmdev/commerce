@@ -16,8 +16,8 @@ Revisión de toda la documentación (`CLAUDE.md` de las 5 carpetas y docs 01–1
 | `promotions` | 03 | ✅ — núcleo implementado (motor de producto/pedido/envío, cupones, envío gratis, backoffice); canje reservado al crear el pedido y confirmado al pagar; **aprobación de descuentos altos** con el motor `approvals` del ERP (§3.7); faltan regalos y lotes de códigos |
 | `shipping` (cotización) | 05 | ✅ — implementado (zonas por Ubigeo, métodos, tarifas plana/peso/monto, fecha estimada en días hábiles, backoffice); faltan puntos de recojo, peso volumétrico y courier (§3.12) |
 | `orders` | 04, 05 | ✅ — checkout implementado (Idempotency-Key, pedido `pending_payment` con snapshots e IGV por línea, boleta/factura, reserva de canjes, cancelación y vencimiento); cobro y devoluciones con `payments`; reserva de stock en el ERP antes de cobrar (§3.4) y `OrderCancelled` al outbox; correos de confirmación y cancelación con `notifications` |
-| `payments` (Culqi) | 04 | ✅ — implementado: cargo por token (tarjeta/Yape) con 3DS e Idempotency-Key, webhook verificado consultando el cargo (ADR 0004), cobros duplicados o tardíos devueltos solos, devoluciones parciales/totales; `OrderPaid` al outbox; faltan conciliación diaria, contracargos, órdenes de pago asíncronas y `RefundCompleted` |
-| `returns` (solicitud) | 06 | ✅ |
+| `payments` (Culqi) | 04 | ✅ — implementado: cargo por token (tarjeta/Yape) con 3DS e Idempotency-Key, webhook verificado consultando el cargo (ADR 0004), cobros duplicados o tardíos devueltos solos, devoluciones parciales/totales; `OrderPaid` al outbox; reembolso de devoluciones con `RefundCompleted`; faltan conciliación diaria, contracargos, órdenes de pago asíncronas y `RefundCompleted` de reembolsos sin devolución |
+| `returns` (solicitud) | 06 | ✅ — implementado (fase 3): elegibilidad por lo entregado y 30 días, motivos, monto prorrateado, aprobación automática o manual, `ReturnRequested`, resultado de la inspección y reembolso por Culqi; faltan exclusiones, fotos, logística inversa, cambios y saldo a favor (doc 06 §3.5) |
 | `complaints` (registro) | 06 | ✅ — implementado: hoja pública sin cuenta, correlativo sin huecos, constancia por correo, plazo de 15 días hábiles con semáforo, respuesta y cierre desde el backoffice del e-commerce, `ComplaintFiled` al outbox y entregado al ERP por el relay (el ERP aún no lo consume: queda estacionado hasta que exista su consumidor) |
 | `reviews` | 07 | ✅ |
 | `feedback` (NPS/CSAT/CES) | 07 | ✅ |
@@ -34,11 +34,11 @@ Revisión de toda la documentación (`CLAUDE.md` de las 5 carpetas y docs 01–1
 | `purchasing` | 14 | ✅ |
 | `payables` | 14 | ✅ |
 | `treasury` | 14, 15 | ✅ |
-| `sales` | 05, 15 | ✅ — implementado (fase 3, solo e-commerce): pedido de venta desde `OrderPaid` con cliente B2C, abastecimiento automático y reintento manual, despacho con salida por venta y costo de venta, anulación con `OrderCancelled` si nada salió; faltan B2B, cotizaciones, crédito y `ShipmentDispatched` al e-commerce (`shipping`) |
+| `sales` | 05, 15 | ✅ — implementado (fase 3, solo e-commerce): pedido de venta desde `OrderPaid` con cliente B2C, abastecimiento automático y reintento manual, despacho con salida por venta y costo de venta, anulación con `OrderCancelled` si nada salió, `ShipmentDispatched`/`ShipmentDelivered` a la tienda; faltan B2B, cotizaciones y crédito |
 | `receivables` | 15 | ✅ |
-| `shipping` (físico) | 05 | ✅ — courier pendiente |
-| `returns` (inspección) | 06, 13 | ✅ |
-| `billing` (SUNAT) | 10, 15 | ✅ — implementado (fase 3) con un **PSE falso**: boleta/factura al recibir `OrderPaid`, nota de crédito total con `OrderCancelled`, series por canal con correlativo sin huecos, envío con reintentos y `InvoiceIssued` al e-commerce; faltan elegir el PSE real, PDF/XML, notas por devolución (`RefundCompleted`), resumen diario/comunicación de baja (los gestiona el PSE) y validar con el contador los códigos de regalos y del envío |
+| `shipping` (físico) | 05 | 🟡 — couriers manuales, despacho y entrega registrados a mano y publicados a la tienda (en `sales`); falta la integración con el courier (§3.12) |
+| `returns` (inspección) | 06, 13 | ✅ — implementado (fase 3): recepción `DEV-<n>` con `ReturnRequested`, inspección por ítem con destino, entrada `customer_return` (SUNAT 05) al costo de salida y `ReturnInspected` |
+| `billing` (SUNAT) | 10, 15 | ✅ — implementado (fase 3) con un **PSE falso**: boleta/factura al recibir `OrderPaid`, nota de crédito total con `OrderCancelled`, series por canal con correlativo sin huecos, envío con reintentos y `InvoiceIssued` al e-commerce; nota de crédito parcial (07) con `RefundCompleted`; faltan elegir el PSE real, PDF/XML, resumen diario/comunicación de baja (los gestiona el PSE) y validar con el contador los códigos de regalos y del envío |
 | `accounting` | 16 | ✅ |
 | `complaints` (gestión) | 06 | ✅ — mientras no exista el relay e-commerce → ERP, la respuesta se da en el backoffice del e-commerce; responsable e historial de acciones (`complaint_cases`) pendientes |
 | `reports` | 11 | ✅ |
@@ -191,7 +191,7 @@ Hoy: email/WhatsApp + notas en el pedido (doc 06 §9). Falta decidir si se const
 **Recomendación:** MVP sin tickets propios. En la fase de crecimiento, evaluar un helpdesk externo integrado (los tickets enlazan pedido y cliente por API) antes que construirlo.
 
 ### 3.12 Couriers e integración logística
-El courier está pendiente y faltan: generación de **etiquetas**, **manifiesto** de entrega al courier, recojo programado y recepción de estados por webhook.
+Hoy hay un catálogo manual de couriers con plantilla de enlace de seguimiento, y el despacho y la entrega se registran a mano en el ERP (doc 05 §6.5). Faltan: generación de **etiquetas**, **manifiesto** de entrega al courier, recojo programado y recepción de estados por webhook.
 
 **Recomendación:** decidir el o los couriers **antes de la fase 3**; el módulo `shipping` del ERP los integra detrás de un puerto `CarrierGateway` (cotizar, crear envío, etiqueta, tracking, cancelar).
 

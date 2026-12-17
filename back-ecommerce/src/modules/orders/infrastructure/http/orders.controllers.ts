@@ -61,6 +61,8 @@ import {
   type OrderRequester,
 } from '../../application/order-commands';
 import { GetOrderDocumentsQuery, type OrderDocument } from '../../application/order-documents';
+import { GetOrderShipmentsQuery } from '../../application/order-shipments';
+import { type OrderShipment } from '../../domain/order-shipments';
 import { type OrderSummary } from '../../application/ports';
 import { type OrderProps } from '../../domain/order';
 import {
@@ -68,6 +70,7 @@ import {
   CheckoutRequestDto,
   ListOrdersQueryDto,
   OrderDocumentDto,
+  OrderShipmentDto,
   OrderListResponseDto,
   OrderParamsDto,
   OrderResponseDto,
@@ -212,6 +215,22 @@ export class StoreOrdersController {
     return unwrapOrThrow(result).map((document) => OrderDocumentDto.from(document));
   }
 
+  @Get(':orderId/shipments')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ summary: 'Despachos del pedido: courier, guía, seguimiento y entrega' })
+  @ApiOkResponse({ type: [OrderShipmentDto] })
+  @ApiNotFoundResponse({ description: 'No existe o no es de quien pide' })
+  async shipments(
+    @MaybeCustomer() customer: VerifiedCustomer | null,
+    @Param() params: OrderParamsDto,
+    @Headers(CART_TOKEN_HEADER) token?: string,
+  ): Promise<OrderShipmentDto[]> {
+    const result = await this.queries.execute<GetOrderShipmentsQuery, Result<OrderShipment[], DomainError>>(
+      new GetOrderShipmentsQuery(params.orderId, requesterOf(customer, token)),
+    );
+    return unwrapOrThrow(result).map((shipment) => OrderShipmentDto.from(shipment));
+  }
+
   @Post(':orderId/cancel')
   @HttpCode(200)
   @Header('Cache-Control', 'no-store')
@@ -281,6 +300,20 @@ export class BackofficeOrdersController {
       new GetOrderDocumentsQuery(params.orderId, { kind: 'staff', staffId: staff.userId }),
     );
     return unwrapOrThrow(result).map((document) => OrderDocumentDto.from(document));
+  }
+
+  @Get(':orderId/shipments')
+  @RequirePermissions(READ)
+  @ApiOperation({ summary: 'Despachos del pedido informados por el ERP' })
+  @ApiOkResponse({ type: [OrderShipmentDto] })
+  async shipments(
+    @CurrentStaff() staff: AuthenticatedStaff,
+    @Param() params: OrderParamsDto,
+  ): Promise<OrderShipmentDto[]> {
+    const result = await this.queries.execute<GetOrderShipmentsQuery, Result<OrderShipment[], DomainError>>(
+      new GetOrderShipmentsQuery(params.orderId, { kind: 'staff', staffId: staff.userId }),
+    );
+    return unwrapOrThrow(result).map((shipment) => OrderShipmentDto.from(shipment));
   }
 
   @Post(':orderId/cancel')

@@ -86,6 +86,7 @@ FROM (VALUES
   ('manager',          'erp:inventory.adjust'),
   ('warehouse',        'erp:inventory.%'),
   ('warehouse',        'erp:shipping.write'),
+  ('warehouse',        'erp:sales.read'),
   ('warehouse',        'erp:returns.inspect'),
   ('warehouse',        'erp:products.read'),
   ('warehouse',        'erp:purchasing.read'),

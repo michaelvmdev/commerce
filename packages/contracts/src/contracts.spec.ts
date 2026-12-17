@@ -7,9 +7,14 @@ import {
   parseIntegrationEvent,
   priceChangedV1,
   productCreatedV1,
+  refundCompletedV1,
   reserveStockRequestSchema,
+  returnInspectedV1,
+  returnRequestedV1,
   reserveStockResponseSchema,
   settingsChangedV1,
+  shipmentDeliveredV1,
+  shipmentDispatchedV1,
   stockUpdatedV1,
 } from './index';
 
@@ -294,6 +299,105 @@ describe('parseIntegrationEvent', () => {
       ok: false,
       reason: 'invalid',
     });
+  });
+
+  it('valida ShipmentDispatched y ShipmentDelivered con la foto del despacho', () => {
+    const shipment = {
+      shipmentId: EVENT_ID,
+      orderId: PRODUCT_ID,
+      shipmentNumber: 'WEB-10004-1',
+      status: 'dispatched' as const,
+      carrier: { code: 'OLVA', name: 'Olva Courier' },
+      trackingNumber: 'OLV123',
+      trackingUrl: 'https://tracking.example/OLV123',
+      dispatchedAt: '2026-12-16T15:00:00.000Z',
+      deliveredAt: null,
+      receivedBy: null,
+      estimatedFrom: '2026-12-18',
+      estimatedTo: '2026-12-21',
+      items: [{ orderLineId: VARIANT_ID, sku: 'POLO-ROJ-M', quantity: 2 }],
+      version: 0,
+    };
+    const dispatched = createIntegrationEvent(shipmentDispatchedV1, meta, shipment);
+    expect(parseIntegrationEvent(dispatched)).toMatchObject({
+      ok: true,
+      event: { eventType: 'ShipmentDispatched', producer: 'erp' },
+    });
+    const delivered = createIntegrationEvent(shipmentDeliveredV1, meta, {
+      ...shipment,
+      status: 'delivered',
+      deliveredAt: '2026-12-19T20:00:00.000Z',
+      receivedBy: 'Ana Quispe',
+      version: 1,
+    });
+    expect(parseIntegrationEvent(delivered).ok).toBe(true);
+    // Un "entregado" sin fecha o un despacho sin ítems no cumplen el contrato.
+    expect(
+      parseIntegrationEvent({ ...delivered, payload: { ...delivered.payload, deliveredAt: null } }).ok,
+    ).toBe(false);
+    expect(parseIntegrationEvent({ ...dispatched, payload: { ...dispatched.payload, items: [] } }).ok).toBe(
+      false,
+    );
+  });
+
+  it('valida el ciclo de una devolución: ReturnRequested, ReturnInspected y RefundCompleted', () => {
+    const requested = createIntegrationEvent(returnRequestedV1, meta, {
+      returnId: EVENT_ID,
+      returnNumber: 3,
+      orderId: PRODUCT_ID,
+      orderNumber: 10004,
+      reason: {
+        code: 'wrong_item',
+        name: 'Producto equivocado',
+        storePaysShipping: true,
+        restockable: true,
+        isDefect: false,
+      },
+      comment: null,
+      customer: { name: 'Ana Quispe', email: 'ana@example.com' },
+      items: [{ orderLineId: VARIANT_ID, sku: 'POLO-ROJ-M', quantity: 1, refundCents: 4990 }],
+      shippingRefundCents: 1000,
+      approvedAt: '2026-12-20T15:00:00.000Z',
+    });
+    expect(parseIntegrationEvent(requested)).toMatchObject({
+      ok: true,
+      event: { eventType: 'ReturnRequested', producer: 'ecommerce' },
+    });
+    expect(parseIntegrationEvent({ ...requested, payload: { ...requested.payload, items: [] } }).ok).toBe(
+      false,
+    );
+
+    const inspected = createIntegrationEvent(returnInspectedV1, meta, {
+      returnId: EVENT_ID,
+      orderId: PRODUCT_ID,
+      receiptNumber: 'DEV-3',
+      receivedAt: '2026-12-22T15:00:00.000Z',
+      inspectedAt: '2026-12-22T16:00:00.000Z',
+      items: [{ orderLineId: VARIANT_ID, quantity: 1, condition: 'resellable', accepted: true, notes: null }],
+    });
+    expect(parseIntegrationEvent(inspected)).toMatchObject({ ok: true, event: { producer: 'erp' } });
+    expect(
+      parseIntegrationEvent({
+        ...inspected,
+        payload: { ...inspected.payload, items: [{ ...inspected.payload.items[0], condition: 'usado' }] },
+      }).ok,
+    ).toBe(false);
+
+    const refunded = createIntegrationEvent(refundCompletedV1, meta, {
+      refundId: VARIANT_ID,
+      returnId: EVENT_ID,
+      orderId: PRODUCT_ID,
+      orderNumber: 10004,
+      amountCents: 5990,
+      refundedAt: '2026-12-23T15:00:00.000Z',
+      items: [{ orderLineId: VARIANT_ID, quantity: 1, totalCents: 4990, taxCents: 761 }],
+      shipping: { totalCents: 1000, taxCents: 153 },
+    });
+    expect(parseIntegrationEvent(refunded).ok).toBe(true);
+    // Un reembolso en cero no genera nota de crédito.
+    expect(parseIntegrationEvent({ ...refunded, payload: { ...refunded.payload, amountCents: 0 } }).ok).toBe(
+      false,
+    );
   });
 
   it('valida SettingsChanged con valores JSON y fechas calendario', () => {

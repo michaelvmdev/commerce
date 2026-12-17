@@ -13,6 +13,7 @@ import { PromotionsModule } from './modules/promotions/promotions.module';
 import { OrdersModule } from './modules/orders/orders.module';
 import { PaymentsModule } from './modules/payments/payments.module';
 import { ComplaintsModule } from './modules/complaints/complaints.module';
+import { ReturnsModule } from './modules/returns/returns.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
 import { ShippingModule } from './modules/shipping/shipping.module';
 import { loggerParams } from './shared/infrastructure/http/logger.config';
@@ -34,6 +35,7 @@ import { SharedModule } from './shared/shared.module';
     OrdersModule,
     PaymentsModule,
     ComplaintsModule,
+    ReturnsModule,
     CartModule,
     IntegrationModule,
   ],

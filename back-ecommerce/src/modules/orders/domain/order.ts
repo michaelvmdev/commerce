@@ -636,6 +636,27 @@ export class Order extends AggregateRoot {
     return ok(undefined);
   }
 
+  /**
+   * El ERP informó sus despachos (doc 05 §3.3): el estado de preparación se deriva de todos ellos
+   * (`fulfillmentFromShipments`). Cada cambio queda en el historial, visible al cliente. true si
+   * cambió.
+   */
+  updateFulfillment(status: FulfillmentStatus, now: Date): boolean {
+    const fromStatus = this.props.fulfillmentStatus;
+    if (status === fromStatus) return false;
+    this.props = { ...this.props, fulfillmentStatus: status };
+    this.addEvent({
+      type: `fulfillment.${status}`,
+      fromStatus,
+      toStatus: status,
+      actor: { type: 'system', id: null },
+      note: null,
+      visibleToCustomer: true,
+      now,
+    });
+    return true;
+  }
+
   private addEvent(event: {
     type: string;
     fromStatus: string | null;

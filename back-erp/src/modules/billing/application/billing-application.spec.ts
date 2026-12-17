@@ -1,4 +1,9 @@
-import { createIntegrationEvent, orderCancelledV1, type IntegrationEvent } from '@commerce/contracts';
+import {
+  createIntegrationEvent,
+  orderCancelledV1,
+  refundCompletedV1,
+  type IntegrationEvent,
+} from '@commerce/contracts';
 import {
   ConcurrencyConflictError,
   type DomainError,
@@ -55,7 +60,16 @@ class FakeInvoices implements InvoiceRepository {
     );
   }
   async findAnnulmentOf(invoiceId: string): Promise<Invoice | null> {
-    return [...this.invoices.values()].find((i) => i.reference?.invoiceId === invoiceId) ?? null;
+    return (
+      [...this.invoices.values()].find(
+        (i) => i.reference?.invoiceId === invoiceId && i.noteReasonCode === '01',
+      ) ?? null
+    );
+  }
+  async findByExternalReference(externalReference: string): Promise<Invoice | null> {
+    return (
+      [...this.invoices.values()].find((i) => i.snapshot().externalReference === externalReference) ?? null
+    );
   }
   async issue(
     request: SeriesRequest,
@@ -104,6 +118,7 @@ function billable(overrides: Partial<BillableOrder> = {}): BillableOrder {
     lines: [
       {
         salesOrderLineId: 'sol-1',
+        externalLineId: '0193a1b2-c3d4-7e5f-8a6b-00000000b001',
         variantId: 'var-1',
         sku: 'POLO-M',
         description: 'Polo',
@@ -292,6 +307,80 @@ describe('billing: OrderCancelled', () => {
     expect(await events.handle(cancelEvent())).toEqual(ok('stale'));
     orders.order = null;
     expect(await events.handle(cancelEvent())).toEqual(ok('stale'));
+  });
+});
+
+const REFUND_ID = '0193a1b2-c3d4-7e5f-8a6b-00000000f001';
+const refundEvent = (
+  items = [
+    { orderLineId: '0193a1b2-c3d4-7e5f-8a6b-00000000b001', quantity: 1, totalCents: 2490, taxCents: 380 },
+  ],
+  shipping: { totalCents: number; taxCents: number } | null = null,
+): IntegrationEvent =>
+  createIntegrationEvent(
+    refundCompletedV1,
+    { eventId: '0193a1b2-c3d4-7e5f-8a6b-00000000e003', occurredAt: NOW },
+    {
+      refundId: REFUND_ID,
+      returnId: '0193a1b2-c3d4-7e5f-8a6b-00000000f002',
+      orderId: ORDER_ID,
+      orderNumber: 1001,
+      amountCents: 2490,
+      refundedAt: NOW.toISOString(),
+      items,
+      shipping,
+    },
+  );
+
+describe('billing: RefundCompleted', () => {
+  it('emite la nota de crédito parcial (07) del reembolso; repetido = duplicate', async () => {
+    const { events, invoices, trigger } = setup();
+    await events.handle(paidEvent());
+    expect(await events.handle(refundEvent())).toEqual(ok('applied'));
+    expect(invoices.requests.at(-1)).toEqual({ docType: 'nota_credito', channel: 'ecommerce', prefix: 'B' });
+    const note = [...invoices.invoices.values()].find((i) => i.docType === 'nota_credito');
+    expect(note?.snapshot()).toMatchObject({
+      series: 'BC01',
+      noteReasonCode: '07',
+      noteReason: 'Devolución de productos del pedido WEB-1001',
+      externalReference: REFUND_ID,
+      totals: { totalCents: 2490, igvCents: 380 },
+      lines: [{ salesOrderLineId: 'sol-1', quantity: 1 }],
+    });
+    expect(trigger.calls).toBe(2);
+    expect(await events.handle(refundEvent())).toEqual(ok('duplicate'));
+  });
+
+  it('sin pedido o comprobante pide reintentar; sin tasa, también', async () => {
+    const { events, orders, rates } = setup();
+    expect(await events.handle(refundEvent())).toMatchObject({
+      ok: false,
+      error: { code: 'billing.invoice_not_found', kind: 'conflict' },
+    });
+    orders.order = null;
+    expect(await events.handle(refundEvent())).toMatchObject({
+      error: { code: 'billing.invoice_not_found' },
+    });
+    orders.order = billable();
+    await events.handle(paidEvent());
+    rates.rate = null;
+    expect(await events.handle(refundEvent())).toMatchObject({ error: { code: 'billing.igv_rate_missing' } });
+  });
+
+  it('una línea que no es del pedido o montos imposibles son errores de validación', async () => {
+    const { events } = setup();
+    await events.handle(paidEvent());
+    expect(
+      await events.handle(
+        refundEvent([
+          { orderLineId: '0193a1b2-c3d4-7e5f-8a6b-00000000b009', quantity: 1, totalCents: 1, taxCents: 0 },
+        ]),
+      ),
+    ).toMatchObject({ ok: false, error: { code: 'billing.invalid_credit_line' } });
+    expect(await events.handle(refundEvent([], { totalCents: 500, taxCents: 76 }))).toMatchObject({
+      ok: false,
+      error: { code: 'billing.invalid_credit_line' },
+    });
   });
 });
 

@@ -9,6 +9,7 @@ import { ImportsModule } from './modules/imports/imports.module';
 import { InventoryModule } from './modules/inventory/inventory.module';
 import { SalesModule } from './modules/sales/sales.module';
 import { BillingModule } from './modules/billing/billing.module';
+import { ReturnsModule } from './modules/returns/returns.module';
 import { SettingsModule } from './modules/settings/settings.module';
 import { IntegrationModule } from './modules/integration/integration.module';
 import { ProductsModule } from './modules/products/products.module';
@@ -28,6 +29,7 @@ import { SharedModule } from './shared/shared.module';
     InventoryModule,
     SalesModule,
     BillingModule,
+    ReturnsModule,
     IntegrationModule,
     FilesModule,
   ],

@@ -2,6 +2,7 @@ import { type DomainError, type Result } from '@commerce/kernel';
 
 import { type InvoiceDataInput, validateInvoiceData } from './invoice-data';
 import { type CheckoutLine, Order, PAYMENT_WINDOW_MINUTES, type PlaceOrderInput } from './order';
+import { fulfillmentFromShipments } from './order-shipments';
 
 const NOW = new Date('2026-12-14T15:00:00Z');
 const LATER = new Date(NOW.getTime() + PAYMENT_WINDOW_MINUTES * 60_000);
@@ -370,5 +371,51 @@ describe('transiciones del pedido', () => {
     expect(restored.pendingEvents()).toEqual([
       expect.objectContaining({ id: 'order-1:1', actor: { type: 'staff', id: 'staff-1' } }),
     ]);
+  });
+});
+
+describe('Estado de preparación desde los despachos del ERP', () => {
+  const lines = [
+    { id: 'l1', quantity: 2 },
+    { id: 'l2', quantity: 1 },
+  ];
+  const item = (orderLineId: string, quantity: number) => ({ orderLineId, sku: 'SKU', quantity });
+
+  it('parcial mientras falte algo; enviado al salir todo; entregado cuando llegó todo', () => {
+    expect(fulfillmentFromShipments(lines, [])).toBeNull();
+    expect(fulfillmentFromShipments(lines, [{ status: 'dispatched', items: [item('l1', 2)] }])).toBe(
+      'partially_shipped',
+    );
+    // Entregado en parte también es parcial.
+    expect(fulfillmentFromShipments(lines, [{ status: 'delivered', items: [item('l1', 1)] }])).toBe(
+      'partially_shipped',
+    );
+    const both = [
+      { status: 'delivered' as const, items: [item('l1', 2)] },
+      { status: 'dispatched' as const, items: [item('l2', 1)] },
+    ];
+    expect(fulfillmentFromShipments(lines, both)).toBe('shipped');
+    expect(
+      fulfillmentFromShipments(
+        lines,
+        both.map((s) => ({ ...s, status: 'delivered' as const })),
+      ),
+    ).toBe('delivered');
+  });
+
+  it('cada cambio queda en el historial visible al cliente; repetir el estado no hace nada', () => {
+    const order = value(Order.place(input()));
+    value(order.markPaid(LATER));
+    expect(order.updateFulfillment('shipped', LATER)).toBe(true);
+    expect(order.fulfillmentStatus).toBe('shipped');
+    expect(order.updateFulfillment('shipped', LATER)).toBe(false);
+    expect(order.pendingEvents().at(-1)).toMatchObject({
+      type: 'fulfillment.shipped',
+      fromStatus: 'unfulfilled',
+      toStatus: 'shipped',
+      actor: { type: 'system', id: null },
+      visibleToCustomer: true,
+      occurredAt: LATER,
+    });
   });
 });

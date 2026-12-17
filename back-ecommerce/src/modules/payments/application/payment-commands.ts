@@ -452,6 +452,8 @@ export class RefundOrderCommand {
     /** Cancelar el pedido además de devolver (solo devolución total y sin preparar). */
     readonly cancelOrder: boolean,
     readonly expectedOrderVersion: number,
+    /** Reembolso de una devolución de productos (la resuelve al confirmarse). */
+    readonly returnRequestId: string | null = null,
   ) {}
 }
 
@@ -516,6 +518,7 @@ export class RefundOrderHandler implements ICommandHandler<
       reason: cmd.reason,
       actor,
       now,
+      returnRequestId: cmd.returnRequestId,
     });
     if (!requested.ok) return requested;
     try {

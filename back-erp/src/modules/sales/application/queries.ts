@@ -1,4 +1,5 @@
 import { type SalesOrderStatus } from '../domain/sales-order';
+import { type ShipmentStatus } from '../domain/shipment';
 
 export interface Page<T> {
   readonly items: T[];
@@ -89,9 +90,14 @@ export interface SalesOrderDetail {
     readonly number: string;
     readonly status: string;
     readonly warehouseCode: string;
+    readonly carrier: { readonly code: string; readonly name: string } | null;
     readonly trackingNumber: string | null;
+    readonly trackingUrl: string | null;
     readonly dispatchedAt: Date | null;
+    readonly deliveredAt: Date | null;
+    readonly receivedBy: string | null;
     readonly inventoryDocumentId: string | null;
+    readonly version: number;
     readonly items: { readonly salesOrderLineId: string; readonly sku: string; readonly quantity: number }[];
   }[];
   /** Comprobantes del pedido (`billing`): la boleta o factura y sus notas. */
@@ -106,9 +112,38 @@ export interface SalesOrderDetail {
   readonly version: number;
 }
 
+export interface ShipmentFilter {
+  readonly status: ShipmentStatus | null;
+  /** Número del despacho o del pedido, guía o nombre del cliente. */
+  readonly text: string | null;
+  readonly page: number;
+  readonly pageSize: number;
+}
+
+/** Despacho en la bandeja de seguimiento (los en camino, para registrar la entrega). */
+export interface ShipmentRow {
+  readonly id: string;
+  readonly number: string;
+  readonly status: ShipmentStatus;
+  readonly salesOrderId: string;
+  readonly salesOrderNumber: string;
+  readonly customerName: string | null;
+  /** Distrito de entrega («Miraflores, Lima»). */
+  readonly destination: string | null;
+  readonly warehouseCode: string;
+  readonly carrier: { readonly code: string; readonly name: string } | null;
+  readonly trackingNumber: string | null;
+  readonly trackingUrl: string | null;
+  readonly estimatedTo: string | null;
+  readonly dispatchedAt: Date | null;
+  readonly deliveredAt: Date | null;
+  readonly version: number;
+}
+
 export interface SalesReadModel {
   orders(filter: SalesOrderFilter): Promise<Page<SalesOrderRow>>;
   order(id: string): Promise<SalesOrderDetail | null>;
+  shipments(filter: ShipmentFilter): Promise<Page<ShipmentRow>>;
 }
 
 export const SALES_READ_MODEL = Symbol('SalesReadModel');

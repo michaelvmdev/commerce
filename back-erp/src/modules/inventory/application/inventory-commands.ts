@@ -51,6 +51,7 @@ const TYPE_LABELS: Record<InventoryDocumentType, string> = {
   internal_consumption: 'Consumo interno',
   status_change: 'Cambio de estado',
   sale_shipment: 'Salida por venta',
+  customer_return: 'Devolución de cliente',
 };
 
 export interface DocumentRef {

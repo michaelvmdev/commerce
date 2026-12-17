@@ -171,6 +171,141 @@ El dinero vuelve al mismo medio de pago. Según tu banco, puede tardar algunos d
     },
   },
   {
+    code: 'shipment_dispatched',
+    mandatory: false,
+    required: ['orderNumber'],
+    sample: {
+      customerName: 'Ana Quispe',
+      orderNumber: '#10458',
+      partial: false,
+      items: [
+        { title: 'Zapatilla Andina', quantity: 1 },
+        { title: 'Medias deportivas', quantity: 3 },
+      ],
+      carrierName: 'Olva Courier',
+      trackingNumber: 'OLV123456',
+      trackingUrl: 'https://tracking.example/OLV123456',
+      estimatedDelivery: 'entre el 12/01/2027 y el 15/01/2027',
+      orderUrl: 'https://tienda.pe/cuenta/pedidos/EJEMPLO',
+    },
+    content: {
+      subject: '{{#if partial}}Parte de tu pedido{{else}}Tu pedido{{/if}} {{orderNumber}} está en camino',
+      bodyHtml:
+        page(`<p>Hola {{customerName}}, {{#if partial}}parte de tu pedido{{else}}tu pedido{{/if}} <strong>{{orderNumber}}</strong> salió de nuestro almacén.</p>
+<ul>{{#each items}}<li>{{quantity}} × {{title}}</li>{{/each}}</ul>
+{{#if carrierName}}<p>Lo lleva <strong>{{carrierName}}</strong>{{#if trackingNumber}} con la guía <strong>{{trackingNumber}}</strong>{{/if}}.</p>{{/if}}
+{{#if trackingUrl}}<p><a href="{{trackingUrl}}">Sigue tu envío</a></p>{{/if}}
+{{#if estimatedDelivery}}<p>Llega {{estimatedDelivery}}.</p>{{/if}}
+{{#if partial}}<p>Te avisaremos cuando salga el resto.</p>{{/if}}
+{{#if orderUrl}}<p><a href="{{orderUrl}}">Ver mi pedido</a></p>{{/if}}`),
+      bodyText: `Hola {{customerName}}, {{#if partial}}parte de tu pedido{{else}}tu pedido{{/if}} {{orderNumber}} salió de nuestro almacén.
+{{#each items}}- {{quantity}} × {{title}}
+{{/each}}{{#if carrierName}}Lo lleva {{carrierName}}{{#if trackingNumber}} con la guía {{trackingNumber}}{{/if}}.
+{{/if}}{{#if trackingUrl}}Sigue tu envío: {{trackingUrl}}
+{{/if}}{{#if estimatedDelivery}}Llega {{estimatedDelivery}}.
+{{/if}}{{#if partial}}Te avisaremos cuando salga el resto.
+{{/if}}{{#if orderUrl}}Ver mi pedido: {{orderUrl}}{{/if}}`,
+    },
+  },
+  {
+    code: 'order_delivered',
+    mandatory: false,
+    required: ['orderNumber'],
+    sample: {
+      customerName: 'Ana Quispe',
+      orderNumber: '#10458',
+      partial: false,
+      deliveredAt: '15/01/2027 16:20 (hora de Lima)',
+      receivedBy: 'Ana Quispe',
+      orderUrl: 'https://tienda.pe/cuenta/pedidos/EJEMPLO',
+    },
+    content: {
+      subject:
+        '{{#if partial}}Entregamos parte de tu pedido{{else}}Tu pedido{{/if}} {{orderNumber}}{{#if partial}}{{else}} fue entregado{{/if}}',
+      bodyHtml:
+        page(`<p>Hola {{customerName}}, {{#if partial}}entregamos parte de tu pedido{{else}}tu pedido{{/if}} <strong>{{orderNumber}}</strong>{{#if partial}}{{else}} fue entregado{{/if}} el {{deliveredAt}}{{#if receivedBy}} (recibió {{receivedBy}}){{/if}}.</p>
+<p>Si algo no llegó bien, responde este correo o revisa nuestra política de cambios y devoluciones.</p>
+{{#if orderUrl}}<p><a href="{{orderUrl}}">Ver mi pedido</a></p>{{/if}}`),
+      bodyText: `Hola {{customerName}}, {{#if partial}}entregamos parte de tu pedido{{else}}tu pedido{{/if}} {{orderNumber}}{{#if partial}}{{else}} fue entregado{{/if}} el {{deliveredAt}}{{#if receivedBy}} (recibió {{receivedBy}}){{/if}}.
+Si algo no llegó bien, responde este correo o revisa nuestra política de cambios y devoluciones.
+{{#if orderUrl}}
+Ver mi pedido: {{orderUrl}}{{/if}}`,
+    },
+  },
+  {
+    code: 'return_requested',
+    mandatory: true,
+    required: ['returnNumber', 'orderNumber'],
+    sample: {
+      customerName: 'Ana Quispe',
+      returnNumber: '#7',
+      orderNumber: '#10458',
+      approved: true,
+      reasonName: 'Talla / no me quedó',
+      items: [{ title: 'Zapatilla Andina', quantity: 1 }],
+      estimatedRefund: 'S/ 249.90',
+      returnsUrl: 'https://tienda.pe/cuenta/pedidos/EJEMPLO',
+    },
+    content: {
+      subject: 'Recibimos tu solicitud de devolución {{returnNumber}}',
+      bodyHtml:
+        page(`<p>Hola {{customerName}}, registramos tu devolución <strong>{{returnNumber}}</strong> del pedido <strong>{{orderNumber}}</strong> ({{reasonName}}).</p>
+<ul>{{#each items}}<li>{{quantity}} × {{title}}</li>{{/each}}</ul>
+<p>Reembolso estimado: <strong>{{estimatedRefund}}</strong>, al mismo medio de pago, cuando recibamos y revisemos los productos.</p>
+{{#if approved}}<p>Tu devolución está <strong>aprobada</strong>: envía o lleva los productos, en su empaque y con sus etiquetas, siguiendo nuestra política de cambios y devoluciones.</p>{{else}}<p>La revisaremos y te escribiremos para contarte cómo seguir.</p>{{/if}}
+{{#if returnsUrl}}<p><a href="{{returnsUrl}}">Ver mi pedido</a></p>{{/if}}`),
+      bodyText: `Hola {{customerName}}, registramos tu devolución {{returnNumber}} del pedido {{orderNumber}} ({{reasonName}}).
+{{#each items}}- {{quantity}} × {{title}}
+{{/each}}Reembolso estimado: {{estimatedRefund}}, al mismo medio de pago, cuando recibamos y revisemos los productos.
+{{#if approved}}Tu devolución está aprobada: envía o lleva los productos, en su empaque y con sus etiquetas, siguiendo nuestra política de cambios y devoluciones.{{else}}La revisaremos y te escribiremos para contarte cómo seguir.{{/if}}
+{{#if returnsUrl}}Ver mi pedido: {{returnsUrl}}{{/if}}`,
+    },
+  },
+  {
+    code: 'return_approved',
+    mandatory: true,
+    required: ['returnNumber', 'orderNumber'],
+    sample: {
+      customerName: 'Ana Quispe',
+      returnNumber: '#7',
+      orderNumber: '#10458',
+      estimatedRefund: 'S/ 249.90',
+      returnsUrl: 'https://tienda.pe/cuenta/pedidos/EJEMPLO',
+    },
+    content: {
+      subject: 'Aprobamos tu devolución {{returnNumber}}',
+      bodyHtml:
+        page(`<p>Hola {{customerName}}, aprobamos tu devolución <strong>{{returnNumber}}</strong> del pedido <strong>{{orderNumber}}</strong>.</p>
+<p>Envía o lleva los productos siguiendo nuestra política de cambios y devoluciones. Cuando los recibamos y revisemos, te reembolsaremos <strong>{{estimatedRefund}}</strong> al mismo medio de pago.</p>
+{{#if returnsUrl}}<p><a href="{{returnsUrl}}">Ver mi pedido</a></p>{{/if}}`),
+      bodyText: `Hola {{customerName}}, aprobamos tu devolución {{returnNumber}} del pedido {{orderNumber}}.
+Envía o lleva los productos siguiendo nuestra política de cambios y devoluciones. Cuando los recibamos y revisemos, te reembolsaremos {{estimatedRefund}} al mismo medio de pago.
+{{#if returnsUrl}}Ver mi pedido: {{returnsUrl}}{{/if}}`,
+    },
+  },
+  {
+    code: 'return_rejected',
+    mandatory: true,
+    required: ['returnNumber', 'orderNumber'],
+    sample: {
+      customerName: 'Ana Quispe',
+      returnNumber: '#7',
+      orderNumber: '#10458',
+      afterInspection: false,
+      reason: 'El producto muestra señales de uso.',
+    },
+    content: {
+      subject: 'Tu devolución {{returnNumber}} no fue aceptada',
+      bodyHtml:
+        page(`<p>Hola {{customerName}}, {{#if afterInspection}}revisamos los productos de tu devolución <strong>{{returnNumber}}</strong> (pedido <strong>{{orderNumber}}</strong>) y no pudimos aceptarla: te los devolveremos.{{else}}no pudimos aprobar tu devolución <strong>{{returnNumber}}</strong> del pedido <strong>{{orderNumber}}</strong>.{{/if}}</p>
+{{#if reason}}<p>Motivo: {{reason}}</p>{{/if}}
+<p>Si no estás de acuerdo, responde este correo o registra un reclamo en nuestro Libro de Reclamaciones.</p>`),
+      bodyText: `Hola {{customerName}}, {{#if afterInspection}}revisamos los productos de tu devolución {{returnNumber}} (pedido {{orderNumber}}) y no pudimos aceptarla: te los devolveremos.{{else}}no pudimos aprobar tu devolución {{returnNumber}} del pedido {{orderNumber}}.{{/if}}
+{{#if reason}}Motivo: {{reason}}
+{{/if}}Si no estás de acuerdo, responde este correo o registra un reclamo en nuestro Libro de Reclamaciones.`,
+    },
+  },
+  {
     code: 'complaint_acknowledgment',
     mandatory: true,
     required: ['code', 'rows', 'dueOn', 'legalNotes'],

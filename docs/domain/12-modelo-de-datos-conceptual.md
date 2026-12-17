@@ -138,9 +138,9 @@ erDiagram
 | `OrderPaid` / `OrderCancelled` | e-commerce → ERP | ✅ Implementados. `OrderPaid@1` lleva el pedido completo: cliente, datos del comprobante (boleta/factura, documento, razón social, dirección fiscal), dirección de entrega con Ubigeo, método de envío con fechas estimadas, totales, cobro (id del cargo, método, marca, últimos 4, cuotas, comisión) y líneas con precio efectivo, descuentos **prorrateados**, IGV y regalos. `OrderCancelled@1` lleva el motivo, quién canceló y si estaba pagado. En el ERP, `sales` crea, abastece o anula el pedido de venta e `inventory` confirma o libera la reserva |
 | `ShipmentDispatched` / `ShipmentDelivered` | ERP → e-commerce | Envío, courier, tracking, ítems |
 | `InvoiceIssued` | ERP → e-commerce | Pedido, tipo, serie-correlativo, URL de PDF/XML |
-| `ReturnRequested` | e-commerce → ERP | Devolución, ítems, motivo |
-| `ReturnInspected` / `RefundApproved` | ERP → e-commerce | Resultado de inspección, monto aprobado |
-| `RefundCompleted` | e-commerce → ERP | Reembolso ejecutado (id Culqi) → ERP emite nota de crédito y ajusta la cuenta por cobrar a Culqi |
+| `ReturnRequested` | e-commerce → ERP | ✅ Implementado: devolución **ya aprobada** con número, pedido, motivo (paga envío, reponible, defecto), comentario, cliente, ítems (línea, SKU, unidades, monto) y envío a devolver. El ERP abre la recepción `DEV-<n>` |
+| `ReturnInspected` | ERP → e-commerce | ✅ Implementado: recepción, fechas de llegada e inspección y, por ítem, condición, aceptado y nota. **Sin monto**: la tienda calcula lo aprobado con sus precios (por eso no hay `RefundApproved`) |
+| `RefundCompleted` | e-commerce → ERP | ✅ Implementado para devoluciones: reembolso, devolución, monto y lo reembolsado por línea e IGV (y el envío) → el ERP emite la nota de crédito parcial (motivo 07). Pendiente: reembolsos sin devolución y ajustar la cuenta por cobrar a Culqi |
 | `ChargeDisputed` / `DisputeResolved` | e-commerce → ERP | Contracargo y su resultado (afecta la liquidación) |
 | `ComplaintFiled` | e-commerce → ERP | Reclamo completo con correlativo |
 | `ApprovalRequested` / `ApprovalWithdrawn` | e-commerce → ERP | Solicitud de aprobación de un documento de la tienda (hoy, promociones): id de la solicitud, documento y versión, solicitante, resumen para quien aprueba, monto y % de descuento (doc 17 §3.7) |

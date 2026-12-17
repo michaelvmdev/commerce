@@ -63,6 +63,16 @@ Política decidida: **30 días desde la entrega** (doc 12 §6).
 ```
 Todo en céntimos, mismo redondeo que el pedido.
 
+### 3.5 Cómo funciona hoy (fase 3)
+
+- **Solicitud** (`back-ecommerce`, módulo `returns`): el cliente (o el invitado con el token del pedido) ve qué puede devolver por línea —lo entregado según `ShipmentDelivered`, menos lo ya pedido en devoluciones vigentes, dentro de **30 días desde la entrega** (fecha de Lima); los regalos no se devuelven— y pide líneas y unidades con un motivo del catálogo (`return_reasons`) y un comentario, **obligatorio** si el motivo es un defecto o no es reponible. `Idempotency-Key` obligatoria. Número correlativo por tienda y correo de constancia.
+- **Monto**: precio efectivo prorrateado de las unidades (total e IGV de la línea por unidad, el resto al último) más el **envío cobrado, una sola vez por pedido**, si el motivo es responsabilidad de la tienda. Sin cargos de reposición ni descuento de regalos por ahora.
+- **Aprobación**: automática si el motivo es reponible (talla, cambio de opinión, producto equivocado, llegó tarde); si no (defectuoso, llegó dañado), la decide atención al cliente (`ecommerce:returns.manage`) aprobando o rechazando con motivo. El cliente puede desistir mientras esté `requested`. Aprobada → `ReturnRequested@1` al ERP y correo con las instrucciones.
+- **Recepción e inspección** (`back-erp`, módulo `returns`): `ReturnRequested` abre la recepción `DEV-<n>` (`awaiting`) con el almacén del despacho y el **costo con que salió** cada línea. El almacén (`erp:returns.inspect`) registra la llegada y, por ítem, la condición (`resellable`/`damaged`/`defective`), si se acepta y el destino (`stock` solo si es revendible, `quarantine`, `scrap` → dañado, `supplier` → cuarentena); lo rechazado exige nota. Lo aceptado entra al inventario con un documento `customer_return` (**SUNAT 05**) al costo de salida, sube `quantity_returned` del pedido de venta y sale `ReturnInspected@1`.
+- **Resolución**: la tienda fija el monto aprobado (solo lo aceptado, más el envío si corresponde). Sin nada aceptado queda `rejected_after_inspection`. El personal reembolsa con `ecommerce:payments.refund` (Culqi, reembolso parcial vinculado a la devolución); confirmado el reembolso, la devolución queda `resolved` y sale `RefundCompleted@1` con lo reembolsado por línea e IGV.
+- **Nota de crédito** (`back-erp`, módulo `billing`): `RefundCompleted` emite una **nota de crédito parcial motivo 07** (devolución por ítem) sobre la boleta o factura, con los montos que reembolsó la tienda; idempotente por reembolso.
+- **Pendiente**: exclusiones por producto, fotos (`return_media`), logística inversa con courier (guía, recojo), desistir después de aprobada, saldo a favor y cambios, notas de crédito de reembolsos sin devolución, confirmar con el contador **06 vs 07** cuando se devuelve todo, costo del retorno redondeado al céntimo y almacén tomado del despacho de la primera línea.
+
 ## 4. Reembolsos
 
 | Medio | Cuándo |

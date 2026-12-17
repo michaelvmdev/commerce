@@ -14,6 +14,7 @@ const NOW = new Date('2026-12-16T15:00:00.000Z');
 function line(overrides: Partial<BillableOrderLine> = {}): BillableOrderLine {
   return {
     salesOrderLineId: 'sol-1',
+    externalLineId: null,
     variantId: 'var-1',
     sku: 'POLO-M',
     description: 'Polo talla M',
@@ -335,6 +336,121 @@ const noteInput = {
   issueDate: '2026-12-17',
   now: NOW,
 };
+
+describe('billing: nota de crédito parcial por devolución', () => {
+  const partial = (invoice: Invoice, overrides: Partial<Parameters<Invoice['partialCreditNote']>[0]> = {}) =>
+    invoice.partialCreditNote({
+      id: 'nc-p',
+      numbering: { series: 'BC01', number: 3 },
+      reason: 'Devolución de productos del pedido WEB-1001',
+      externalReference: 'refund-1',
+      items: [{ salesOrderLineId: 'sol-1', quantity: 1, totalCents: 2245, taxCents: 342 }],
+      shipping: null,
+      igvRateBasisPoints: RATE,
+      issueDate: '2026-12-20',
+      now: NOW,
+      ...overrides,
+    });
+
+  it('acredita lo devuelto con los montos reembolsados (motivo 07) y referencia al original', () => {
+    const note = partial(issue());
+    if (!note.ok) throw note.error;
+    const s = note.value.snapshot();
+    expect(s).toMatchObject({
+      docType: 'nota_credito',
+      series: 'BC01',
+      number: 3,
+      noteReasonCode: '07',
+      externalReference: 'refund-1',
+      reference: { invoiceId: 'inv-1', series: 'B001', number: 7 },
+      status: 'queued',
+    });
+    expect(s.lines).toEqual([
+      expect.objectContaining({
+        lineNumber: 1,
+        salesOrderLineId: 'sol-1',
+        sku: 'POLO-M',
+        uomCode: 'NIU',
+        quantity: 1,
+        unitPriceMicros: 24_900_000,
+        taxableBaseCents: 1903,
+        igvCents: 342,
+        totalCents: 2245,
+        discountCents: 207,
+        igvAffectationCode: '10',
+      }),
+    ]);
+    expect(s.totals).toMatchObject({ taxableBaseCents: 1903, igvCents: 342, totalCents: 2245 });
+  });
+
+  it('suma el envío devuelto como servicio', () => {
+    const note = partial(issue(), { shipping: { totalCents: 1000, taxCents: 153 } });
+    if (!note.ok) throw note.error;
+    expect(note.value.snapshot().lines[1]).toMatchObject({
+      sku: null,
+      uomCode: 'ZZ',
+      totalCents: 1000,
+      igvCents: 153,
+      taxableBaseCents: 847,
+    });
+    expect(note.value.snapshot().totals.totalCents).toBe(3245);
+  });
+
+  it('respeta la afectación de líneas exoneradas e inafectas y omite lo que no se cobró', () => {
+    const invoice = issue({
+      shipping: { methodName: 'Recojo', priceCents: 0, discountCents: 0 },
+      taxCents: 0,
+      lines: [
+        line({ salesOrderLineId: 'exo', taxCategory: 'exonerado', taxCents: 0 }),
+        line({ salesOrderLineId: 'ina', taxCategory: 'inafecto', taxCents: 0 }),
+      ],
+    });
+    const note = partial(invoice, {
+      items: [
+        { salesOrderLineId: 'exo', quantity: 1, totalCents: 2245, taxCents: 0 },
+        { salesOrderLineId: 'ina', quantity: 1, totalCents: 0, taxCents: 0 },
+      ],
+    });
+    if (!note.ok) throw note.error;
+    expect(note.value.snapshot().lines.map((l) => [l.salesOrderLineId, l.igvAffectationCode])).toEqual([
+      ['exo', '20'],
+    ]);
+    expect(note.value.snapshot().totals).toMatchObject({ exemptCents: 2245, igvCents: 0 });
+  });
+
+  it.each([
+    [{ items: [{ salesOrderLineId: 'otra', quantity: 1, totalCents: 100, taxCents: 15 }] }],
+    [{ items: [{ salesOrderLineId: 'sol-1', quantity: 3, totalCents: 100, taxCents: 15 }] }],
+    [{ items: [{ salesOrderLineId: 'sol-1', quantity: 1, totalCents: 4491, taxCents: 15 }] }],
+    [{ items: [{ salesOrderLineId: 'sol-1', quantity: 1, totalCents: 100, taxCents: 686 }] }],
+    [{ items: [{ salesOrderLineId: 'sol-1', quantity: 1, totalCents: 10, taxCents: 15 }] }],
+    [{ items: [], shipping: { totalCents: 1001, taxCents: 153 } }],
+    [{ items: [], shipping: { totalCents: 0, taxCents: 0 } }],
+    [{ items: [] }],
+  ])('rechaza lo que supera lo facturado o no tiene monto (%#)', (overrides) => {
+    expect(partial(issue(), overrides)).toMatchObject({
+      ok: false,
+      error: { code: 'billing.invalid_credit_line' },
+    });
+  });
+
+  it('sin envío facturado no se puede devolver envío; sobre un rechazado, no se emite', () => {
+    const noShipping = issue({
+      shipping: { methodName: 'Recojo', priceCents: 0, discountCents: 0 },
+      taxCents: 685,
+    });
+    expect(partial(noShipping, { shipping: { totalCents: 100, taxCents: 15 } })).toMatchObject({
+      ok: false,
+      error: { code: 'billing.invalid_credit_line' },
+    });
+    const rejected = issue();
+    rejected.recordOutcome(
+      { kind: 'rejected', provider: 'fake', externalId: null, code: '2', message: 'x' },
+      NOW,
+    );
+    expect(partial(rejected)).toMatchObject({ ok: false, error: { code: 'billing.not_creditable' } });
+  });
+});
 
 describe('billing: respuesta del PSE', () => {
   it('aceptado: guarda la respuesta, los enlaces y deja de reintentar', () => {

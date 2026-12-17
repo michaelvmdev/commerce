@@ -299,13 +299,20 @@ model OrderEvent {
 model OrderShipment {
   id             String    @id @db.Uuid
   orderId        String    @map("order_id") @db.Uuid
+  /// `WEB-10004-1` (número del despacho en el ERP).
+  number         String    @db.VarChar(30)
   status         String    @db.VarChar(40)
+  carrierCode    String?   @map("carrier_code") @db.VarChar(40)
   carrierName    String?   @map("carrier_name") @db.VarChar(120)
   trackingNumber String?   @map("tracking_number") @db.VarChar(80)
   trackingUrl    String?   @map("tracking_url")
   items          Json      @default("[]")
+  estimatedFrom  DateTime? @map("estimated_from") @db.Date
+  estimatedTo    DateTime? @map("estimated_to") @db.Date
   dispatchedAt   DateTime? @map("dispatched_at") @db.Timestamptz(6)
   deliveredAt    DateTime? @map("delivered_at") @db.Timestamptz(6)
+  /// Quién recibió (prueba de entrega).
+  receivedBy     String?   @map("received_by") @db.VarChar(120)
   sourceVersion  BigInt    @default(0) @map("source_version")
   updatedAt      DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 

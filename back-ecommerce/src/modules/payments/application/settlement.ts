@@ -1,4 +1,5 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
+import { EventBus } from '@nestjs/cqrs';
 import {
   type Clock,
   ConcurrencyConflictError,
@@ -50,6 +51,19 @@ export interface RefundEffect {
 
 export type RefundExecution = 'succeeded' | 'failed' | 'pending';
 
+/**
+ * Evento interno (EventBus): la pasarela confirmó el reembolso de una devolución de productos, ya
+ * sea al pedirlo o más tarde al conciliar. `returns` lo escucha para resolver la devolución.
+ */
+export class ReturnRefundSucceeded {
+  constructor(
+    readonly refundId: string,
+    readonly orderId: string,
+    readonly returnRequestId: string,
+    readonly refundedAt: Date,
+  ) {}
+}
+
 /** Una regla del dominio que aquí no debería fallar (ya se validó antes): si falla, es un error. */
 function must(result: Result<unknown, DomainError>): void {
   if (!result.ok) throw new Error(result.error.message);
@@ -75,6 +89,7 @@ export class PaymentSettlement {
     @Inject(ID_GENERATOR) private readonly ids: IdGenerator,
     @Inject(CLOCK) private readonly clock: Clock,
     private readonly notifications: OrderNotifications,
+    @Optional() private readonly events?: EventBus,
   ) {}
 
   async applyCharge(paymentId: string, attemptId: string | null, charge: ChargeDetails): Promise<Settlement> {
@@ -205,6 +220,9 @@ export class PaymentSettlement {
           { id: refund.id, amountCents: refund.amountCents, reason: refund.reason },
           effect.cancel,
         );
+        if (refund.returnRequestId !== null) {
+          this.events?.publish(new ReturnRefundSucceeded(refund.id, order.id, refund.returnRequestId, now));
+        }
       }
       return;
     }

@@ -96,6 +96,25 @@ const INVOICE_SENT = `
   VALUES ('00000000-0000-7000-8000-000000000300', 'boleta', '03', 'B001', 1, '2026-12-01', 'dni', '12345678',
           'Ana Pérez', 10000, 1800, 11800, 'sent', now());`;
 
+const RETURN_RECEIPT = `
+  INSERT INTO sales_orders (id, number, channel, status)
+    VALUES ('00000000-0000-7000-8000-000000000601', 'WEB-9', 'ecommerce', 'shipped');
+  INSERT INTO sales_order_lines (id, sales_order_id, line_number, variant_id, sku, description, quantity,
+                                 quantity_shipped, unit_price_cents, total_cents)
+    VALUES ('00000000-0000-7000-8000-000000000602', '00000000-0000-7000-8000-000000000601', 1,
+            '00000000-0000-7000-8000-000000000011', 'POLO-ROJ-M', 'Polo', 2, 2, 4990, 9980);
+  INSERT INTO return_receipts (id, number, external_return_id, external_order_id, external_return_number, reason_code,
+                               reason_name, reason_restockable, reason_is_defect, customer_name, customer_email,
+                               sales_order_id, warehouse_id, approved_at)
+    VALUES ('00000000-0000-7000-8000-000000000603', 'DEV-1', 'ret-1', 'order-1', 1, 'size_fit', 'Talla', true, false,
+            'Ana Pérez', 'ana@example.com', '00000000-0000-7000-8000-000000000601', ${WAREHOUSE}, now());`;
+
+const returnItem = (fields: string, values: string) => `
+  INSERT INTO return_receipt_items (id, receipt_id, sales_order_line_id, external_line_id, variant_id, sku, product_name,
+                                    quantity${fields})
+    VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000603', '00000000-0000-7000-8000-000000000602', 'l-1',
+            '00000000-0000-7000-8000-000000000011', 'POLO-ROJ-M', 'Polo', 1${values});`;
+
 const cases: Case[] = [
   {
     name: 'Semillas cargadas e idempotentes',
@@ -464,6 +483,25 @@ const cases: Case[] = [
     },
   },
   {
+    name: 'Despacho entregado antes de despacharse → rechazado',
+    expect: /ck_shipments_delivered/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO sales_orders (id, number, channel, status)
+          VALUES ('00000000-0000-7000-8000-000000000502', 'WEB-3', 'ecommerce', 'shipped');
+        INSERT INTO shipments (id, number, sales_order_id, warehouse_id, status, dispatched_at, delivered_at)
+          VALUES (gen_random_uuid(), 'WEB-3-1', '00000000-0000-7000-8000-000000000502', ${WAREHOUSE}, 'delivered',
+            '2026-12-18T10:00:00Z', '2026-12-17T10:00:00Z');`);
+    },
+  },
+  {
+    name: 'Courier con enlace de seguimiento sin {tracking} → rechazado',
+    expect: /ck_carriers_tracking_url_template/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO carriers (id, code, name, tracking_url_template)
+        VALUES (gen_random_uuid(), 'OLVA', 'Olva Courier', 'https://tracking.example/');`);
+    },
+  },
+  {
     name: 'Nota de crédito sin comprobante de referencia → rechazada',
     expect: /ck_invoices_note_reference/,
     run: async (db) => {
@@ -492,6 +530,89 @@ const cases: Case[] = [
     run: async (db) => {
       await db.exec(`INSERT INTO invoices (id, doc_type, sunat_doc_code, series, number, issue_date, customer_doc_type, customer_doc_number, customer_name, taxable_base_cents, igv_cents, total_cents)
         VALUES (gen_random_uuid(), 'boleta', '03', 'B001', 9, '2026-12-01', 'dni', '12345678', 'Ana Pérez', 10000, 1800, 12000);`);
+    },
+  },
+  {
+    name: 'Devolución con ítem aceptado al stock y revendible → aceptada',
+    expect: 'ok',
+    run: async (db) => {
+      await db.exec(
+        VARIANT +
+          RETURN_RECEIPT +
+          returnItem(', accepted, condition, destination', `, true, 'resellable', 'stock'`) +
+          `UPDATE return_receipts SET status = 'inspected', received_at = now(), inspected_at = now(),
+             inspected_by_user_id = gen_random_uuid() WHERE id = '00000000-0000-7000-8000-000000000603';`,
+      );
+    },
+  },
+  {
+    name: 'Devolución inspeccionada sin quién inspeccionó → rechazada',
+    expect: /ck_return_receipts_inspected/,
+    run: async (db) => {
+      await db.exec(
+        VARIANT +
+          RETURN_RECEIPT +
+          `UPDATE return_receipts SET status = 'inspected', received_at = now(), inspected_at = now()
+             WHERE id = '00000000-0000-7000-8000-000000000603';`,
+      );
+    },
+  },
+  {
+    name: 'Devolución con número que no es DEV-n → rechazada',
+    expect: /ck_return_receipts_number/,
+    run: async (db) => {
+      await db.exec(VARIANT + RETURN_RECEIPT.replace("'DEV-1'", "'RMA-1'"));
+    },
+  },
+  {
+    name: 'Ítem dañado devuelto al stock vendible → rechazado',
+    expect: /ck_return_receipt_items_inspection/,
+    run: async (db) => {
+      await db.exec(
+        VARIANT +
+          RETURN_RECEIPT +
+          returnItem(', accepted, condition, destination', `, true, 'damaged', 'stock'`),
+      );
+    },
+  },
+  {
+    name: 'Ítem rechazado con destino → rechazado',
+    expect: /ck_return_receipt_items_inspection/,
+    run: async (db) => {
+      await db.exec(
+        VARIANT +
+          RETURN_RECEIPT +
+          returnItem(', accepted, condition, destination', `, false, 'damaged', 'scrap'`),
+      );
+    },
+  },
+  {
+    name: 'La misma línea dos veces en una devolución → rechazada',
+    expect: /return_receipt_items_line_key/,
+    run: async (db) => {
+      await db.exec(VARIANT + RETURN_RECEIPT + returnItem('', '') + returnItem('', ''));
+    },
+  },
+  {
+    name: 'Dos notas de crédito por el mismo reembolso → rechazadas',
+    expect: /invoices_external_reference_key/,
+    run: async (db) => {
+      const note = (
+        n: number,
+      ) => `INSERT INTO invoices (id, doc_type, sunat_doc_code, series, number, issue_date,
+          customer_doc_type, customer_doc_number, customer_name, taxable_base_cents, total_cents, reference_invoice_id,
+          note_reason_code, note_reason, external_reference)
+        VALUES (gen_random_uuid(), 'nota_credito', '07', 'BC01', ${n}, '2026-12-02', 'dni', '12345678', 'Ana Pérez',
+          100, 100, '00000000-0000-7000-8000-000000000300', '07', 'Devolución por ítem', 'refund-1');`;
+      await db.exec(INVOICE_SENT + note(1) + note(2));
+    },
+  },
+  {
+    name: 'Referencia externa en una boleta → rechazada',
+    expect: /ck_invoices_external_reference/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO invoices (id, doc_type, sunat_doc_code, series, number, issue_date, customer_doc_type, customer_doc_number, customer_name, unaffected_cents, total_cents, external_reference)
+        VALUES (gen_random_uuid(), 'boleta', '03', 'B001', 9, '2026-12-01', 'dni', '12345678', 'Ana Pérez', 1000, 1000, 'refund-1');`);
     },
   },
   {

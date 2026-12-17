@@ -77,6 +77,8 @@ model Invoice {
   /// Catálogo SUNAT de motivos de NC/ND.
   noteReasonCode       String?           @map("note_reason_code") @db.VarChar(2)
   noteReason           String?           @map("note_reason") @db.VarChar(250)
+  /// Id del reembolso del e-commerce que originó una nota de crédito parcial (idempotencia).
+  externalReference    String?           @map("external_reference") @db.VarChar(80)
   status               BillingDocStatus  @default(draft)
   pseProvider          String?           @map("pse_provider") @db.VarChar(40)
   pseExternalId        String?           @map("pse_external_id") @db.VarChar(80)

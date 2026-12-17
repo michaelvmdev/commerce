@@ -65,6 +65,14 @@ model ReturnRequest {
   rejectionReason      String?           @map("rejection_reason") @db.VarChar(250)
   receivedAt           DateTime?         @map("received_at") @db.Timestamptz(6)
   resolvedAt           DateTime?         @map("resolved_at") @db.Timestamptz(6)
+  /// Envío devuelto con su IGV (solo si la tienda paga el retorno; una vez por pedido).
+  shippingRefundCents  BigInt            @default(0) @map("shipping_refund_cents")
+  shippingTaxCents     BigInt            @default(0) @map("shipping_tax_cents")
+  rejectedAt           DateTime?         @map("rejected_at") @db.Timestamptz(6)
+  cancelledAt          DateTime?         @map("cancelled_at") @db.Timestamptz(6)
+  inspectedAt          DateTime?         @map("inspected_at") @db.Timestamptz(6)
+  /// Recepción en el ERP (`ReturnInspected`).
+  erpReceiptNumber     String?           @map("erp_receipt_number") @db.VarChar(30)
   createdAt            DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt            DateTime          @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
   version              Int               @default(0)
@@ -83,19 +91,25 @@ model ReturnRequest {
 }
 
 model ReturnRequestItem {
-  id                String  @id @default(uuid(7)) @db.Uuid
-  returnRequestId   String  @map("return_request_id") @db.Uuid
-  orderLineId       String  @map("order_line_id") @db.Uuid
+  id                String   @id @default(uuid(7)) @db.Uuid
+  returnRequestId   String   @map("return_request_id") @db.Uuid
+  orderLineId       String   @map("order_line_id") @db.Uuid
   quantity          Int
-  reasonCode        String? @map("reason_code") @db.VarChar(40)
-  declaredCondition String? @map("declared_condition") @db.VarChar(120)
-  inspectionResult  String? @map("inspection_result") @db.VarChar(40)
-  refundCents       BigInt? @map("refund_cents")
+  reasonCode        String?  @map("reason_code") @db.VarChar(40)
+  declaredCondition String?  @map("declared_condition") @db.VarChar(120)
+  inspectionResult  String?  @map("inspection_result") @db.VarChar(40)
+  refundCents       BigInt?  @map("refund_cents")
+  /// IGV contenido en `refundCents`.
+  taxCents          BigInt   @default(0) @map("tax_cents")
+  /// Resultado de la inspección del ERP: se reembolsa (true) o se le devuelve al cliente (false).
+  accepted          Boolean?
+  inspectionNotes   String?  @map("inspection_notes") @db.VarChar(500)
 
   returnRequest ReturnRequest @relation(fields: [returnRequestId], references: [id], onDelete: Cascade)
   orderLine     OrderLine     @relation(fields: [orderLineId], references: [id])
   reason        ReturnReason? @relation(fields: [reasonCode], references: [code])
 
+  @@unique([returnRequestId, orderLineId], map: "return_request_items_line_key")
   @@index([orderLineId])
   @@map("return_request_items")
 }

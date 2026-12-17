@@ -17,6 +17,7 @@ import { PageMetaDto, PaginationQueryDto } from '../../../../shared/infrastructu
 import { AddressRequestDto } from '../../../customers/infrastructure/http/address-dtos';
 import { type CheckoutRequest } from '../../application/checkout';
 import { type OrderDocument } from '../../application/order-documents';
+import { type OrderShipment } from '../../domain/order-shipments';
 import { type OrderSummary } from '../../application/ports';
 import { type OrderProps, type OrderStatus } from '../../domain/order';
 
@@ -444,6 +445,49 @@ export class OrderDocumentDto {
       sunatStatus: document.sunatStatus,
       pdfUrl: document.pdfUrl,
       xmlUrl: document.xmlUrl,
+    };
+  }
+}
+
+class ShipmentCarrierDto {
+  @ApiProperty({ example: 'OLVA' }) code!: string;
+  @ApiProperty({ example: 'Olva Courier' }) name!: string;
+}
+
+class ShipmentItemDto {
+  @ApiProperty({ format: 'uuid' }) orderLineId!: string;
+  @ApiProperty() sku!: string;
+  @ApiProperty() quantity!: number;
+}
+
+export class OrderShipmentDto {
+  @ApiProperty({ format: 'uuid' }) id!: string;
+  @ApiProperty({ example: 'WEB-10004-1' }) number!: string;
+  @ApiProperty({ enum: ['dispatched', 'delivered'] }) status!: string;
+  @ApiProperty({ type: ShipmentCarrierDto, nullable: true }) carrier!: ShipmentCarrierDto | null;
+  @ApiProperty({ nullable: true, type: String }) trackingNumber!: string | null;
+  @ApiProperty({ nullable: true, type: String }) trackingUrl!: string | null;
+  @ApiProperty() dispatchedAt!: Date;
+  @ApiProperty({ nullable: true, type: Date }) deliveredAt!: Date | null;
+  @ApiProperty({ nullable: true, type: String }) receivedBy!: string | null;
+  @ApiProperty({ nullable: true, type: String, example: '2027-01-12' }) estimatedFrom!: string | null;
+  @ApiProperty({ nullable: true, type: String, example: '2027-01-15' }) estimatedTo!: string | null;
+  @ApiProperty({ type: [ShipmentItemDto] }) items!: ShipmentItemDto[];
+
+  static from(shipment: OrderShipment): OrderShipmentDto {
+    return {
+      id: shipment.id,
+      number: shipment.number,
+      status: shipment.status,
+      carrier: shipment.carrier,
+      trackingNumber: shipment.trackingNumber,
+      trackingUrl: shipment.trackingUrl,
+      dispatchedAt: shipment.dispatchedAt,
+      deliveredAt: shipment.deliveredAt,
+      receivedBy: shipment.receivedBy,
+      estimatedFrom: shipment.estimatedFrom,
+      estimatedTo: shipment.estimatedTo,
+      items: shipment.items.map((item) => ({ ...item })),
     };
   }
 }

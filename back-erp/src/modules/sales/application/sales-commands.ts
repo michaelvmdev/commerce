@@ -161,6 +161,8 @@ export class DispatchSalesOrderCommand {
     readonly warehouseId: string | null,
     readonly trackingNumber: string | null,
     readonly staff: AuthenticatedStaff,
+    readonly carrierId: string | null = null,
+    readonly trackingUrl: string | null = null,
   ) {}
 }
 
@@ -177,11 +179,14 @@ export class DispatchSalesOrderHandler implements ICommandHandler<
 
   execute(command: DispatchSalesOrderCommand): Promise<Result<DispatchedShipment, DomainError>> {
     const tracking = command.trackingNumber?.trim() ?? '';
+    const url = command.trackingUrl?.trim() ?? '';
     return this.fulfillment.dispatch({
       orderId: command.orderId,
       expectedVersion: command.version,
       warehouseId: command.warehouseId,
+      carrierId: command.carrierId,
       trackingNumber: tracking.length > 0 ? tracking : null,
+      trackingUrl: url.length > 0 ? url : null,
       staff: { userId: command.staff.userId, name: command.staff.name },
       now: this.clock.now(),
     });

@@ -17,6 +17,11 @@ import {
   OrderDocumentEvents,
 } from './application/order-documents';
 import {
+  GetOrderShipmentsHandler,
+  ORDER_SHIPMENT_STORE,
+  OrderShipmentEvents,
+} from './application/order-shipments';
+import {
   CHECKOUT_CARTS,
   CHECKOUT_DIRECTORY,
   GUEST_ORDER_ACCESS,
@@ -39,6 +44,7 @@ import {
   PrismaOrderRepository,
 } from './infrastructure/persistence/prisma-orders';
 import { PrismaOrderDocumentStore } from './infrastructure/persistence/prisma-order-documents';
+import { PrismaOrderShipmentStore } from './infrastructure/persistence/prisma-order-shipments';
 import {
   ORDER_NOTIFICATION_SETTINGS,
   type OrderNotificationSettings,
@@ -47,8 +53,9 @@ import {
 
 /**
  * Checkout y pedidos (docs 04 y 05): pedido con snapshots y 3 estados, Idempotency-Key, reserva
- * de canjes de promociones, cancelación y vencimiento de pedidos impagos, y los comprobantes
- * electrónicos que emite el ERP (`InvoiceIssued`). El cobro vive en `payments`.
+ * de canjes de promociones, cancelación y vencimiento de pedidos impagos, y lo que informa el
+ * ERP: comprobantes electrónicos (`InvoiceIssued`) y despachos con su entrega
+ * (`ShipmentDispatched`/`ShipmentDelivered`). El cobro vive en `payments`.
  */
 @Module({
   imports: [CqrsModule, CartModule, CustomersModule],
@@ -81,15 +88,21 @@ import {
     { provide: ORDER_DOCUMENT_STORE, useClass: PrismaOrderDocumentStore },
     OrderDocumentEvents,
     GetOrderDocumentsHandler,
+    { provide: ORDER_SHIPMENT_STORE, useClass: PrismaOrderShipmentStore },
+    OrderShipmentEvents,
+    GetOrderShipmentsHandler,
   ],
   // `payments` guarda el pedido en la misma transacción que el pago y avisa al cliente;
-  // `integration` entrega los `InvoiceIssued` del ERP a `OrderDocumentEvents`.
+  // `integration` entrega `InvoiceIssued` a `OrderDocumentEvents` y los despachos a
+  // `OrderShipmentEvents`; `returns` lee los despachos entregados.
   exports: [
     ORDER_REPOSITORY,
     GUEST_ORDER_ACCESS,
     PrismaOrderRepository,
     OrderNotifications,
     OrderDocumentEvents,
+    OrderShipmentEvents,
+    ORDER_SHIPMENT_STORE,
   ],
 })
 export class OrdersModule {}

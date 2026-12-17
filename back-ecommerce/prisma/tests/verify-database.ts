@@ -67,6 +67,15 @@ const NOTIFICATION = `INSERT INTO notification_log
     'ana@example.com', 'queued', 0, now() + interval '10 minutes'
   FROM notification_templates WHERE code = 'order_cancelled';`;
 
+/** Pedido con una línea de 2 polos y una devolución aprobada de 1 (motivo de la semilla). */
+const RETURN_REQUEST = `${ORDER}
+  INSERT INTO order_lines (id, order_id, sku, product_title, quantity, unit_price_cents, line_subtotal_cents, total_cents, tax_cents)
+  VALUES ('00000000-0000-7000-8000-000000000021', '00000000-0000-7000-8000-000000000020', 'POLO-ROJ-M', 'Polo básico', 2, 5000, 10000, 10000, 1525);
+  INSERT INTO return_requests (id, order_id, status, reason_code, estimated_refund_cents, approved_at)
+  VALUES ('00000000-0000-7000-8000-000000000090', '00000000-0000-7000-8000-000000000020', 'approved', 'size_fit', 5000, now());
+  INSERT INTO return_request_items (id, return_request_id, order_line_id, quantity, refund_cents, tax_cents)
+  VALUES ('00000000-0000-7000-8000-000000000091', '00000000-0000-7000-8000-000000000090', '00000000-0000-7000-8000-000000000021', 1, 5000, 763);`;
+
 const cases: Case[] = [
   {
     name: 'Semillas cargadas e idempotentes',
@@ -192,6 +201,16 @@ const cases: Case[] = [
       await db.exec(ORDER);
       await db.exec(`INSERT INTO payments (id, order_id, method, provider, amount_cents, refunded_cents)
         VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000020', 'card', 'culqi', 10000, 10001);`);
+    },
+  },
+  {
+    name: 'Despacho entregado sin fecha de entrega → rechazado',
+    expect: /ck_order_shipments_delivered/,
+    run: async (db) => {
+      await db.exec(ORDER);
+      await db.exec(`INSERT INTO order_shipments (id, order_id, number, status, dispatched_at, delivered_at, items)
+        VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000020', 'WEB-10001-1', 'delivered',
+          '2026-12-18T15:00:00Z', NULL, '[]');`);
     },
   },
   {
@@ -355,6 +374,54 @@ const cases: Case[] = [
         SELECT '00000000-0000-7000-8000-000000000083', id, 1, 'Asunto', '<p>x</p>', 'x'
         FROM notification_templates WHERE code = 'order_cancelled';
         UPDATE notification_template_versions SET subject = 'Otro' WHERE id = '00000000-0000-7000-8000-000000000083';`);
+    },
+  },
+  {
+    name: 'Devoluciones: aprobada → inspeccionada → resuelta',
+    expect: 'ok',
+    run: async (db) => {
+      await db.exec(`${RETURN_REQUEST}
+        UPDATE return_request_items SET inspection_result = 'resellable', accepted = true
+          WHERE id = '00000000-0000-7000-8000-000000000091';
+        UPDATE return_requests SET status = 'inspected', received_at = now(), inspected_at = now(),
+          approved_refund_cents = 5000, erp_receipt_number = 'DEV-1'
+          WHERE id = '00000000-0000-7000-8000-000000000090';
+        UPDATE return_requests SET status = 'resolved', resolved_at = now(), resolution = 'refund'
+          WHERE id = '00000000-0000-7000-8000-000000000090';`);
+    },
+  },
+  {
+    name: 'Devoluciones: rechazada sin motivo → rechazado',
+    expect: /ck_return_requests_rejected/,
+    run: async (db) => {
+      await db.exec(`${RETURN_REQUEST} UPDATE return_requests SET status = 'rejected', rejected_at = now()
+        WHERE id = '00000000-0000-7000-8000-000000000090';`);
+    },
+  },
+  {
+    name: 'Devoluciones: inspeccionada sin recepción ni monto aprobado → rechazado',
+    expect: /ck_return_requests_inspected/,
+    run: async (db) => {
+      await db.exec(`${RETURN_REQUEST} UPDATE return_requests SET status = 'inspected', inspected_at = now()
+        WHERE id = '00000000-0000-7000-8000-000000000090';`);
+    },
+  },
+  {
+    name: 'Devoluciones: reembolso aprobado mayor que el estimado → rechazado',
+    expect: /ck_return_requests_amounts/,
+    run: async (db) => {
+      await db.exec(`${RETURN_REQUEST} UPDATE return_requests SET approved_refund_cents = 6000
+        WHERE id = '00000000-0000-7000-8000-000000000090';`);
+    },
+  },
+  {
+    name: 'Devoluciones: la misma línea dos veces en una solicitud → rechazado',
+    expect: /return_request_items_line_key/,
+    run: async (db) => {
+      await db.exec(`${RETURN_REQUEST}
+        INSERT INTO return_request_items (id, return_request_id, order_line_id, quantity, refund_cents)
+        VALUES ('00000000-0000-7000-8000-000000000092', '00000000-0000-7000-8000-000000000090',
+          '00000000-0000-7000-8000-000000000021', 1, 5000);`);
     },
   },
 ];

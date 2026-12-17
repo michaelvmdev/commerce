@@ -1,3 +1,4 @@
+import { type Carrier } from './carrier';
 import { type SalesChannel, type SalesOrder } from './sales-order';
 
 /** Repositorio del agregado `SalesOrder` (con el cliente de facturación que crea o actualiza). */
@@ -14,3 +15,14 @@ export interface SalesOrderRepository {
 }
 
 export const SALES_ORDER_REPOSITORY = Symbol('SalesOrderRepository');
+
+/** Couriers (catálogo pequeño: se lista entero). */
+export interface CarrierRepository {
+  list(): Promise<Carrier[]>;
+  findById(id: string): Promise<Carrier | null>;
+  /** false si el código ya existe. */
+  create(carrier: Carrier): Promise<boolean>;
+  update(carrier: Carrier): Promise<void>;
+}
+
+export const CARRIER_REPOSITORY = Symbol('CarrierRepository');

@@ -294,6 +294,159 @@ export const invoiceIssuedV1 = defineEvent(
   }),
 );
 
+// ─── ERP → e-commerce: despachos (fase 3) ────────────────────────────────
+
+/**
+ * Foto completa de un despacho del pedido (doc 05 §5–6.5). Ambos eventos traen la misma foto para
+ * tolerar el desorden: el e-commerce guarda la de mayor `version` y deriva de todos los despachos
+ * el estado de preparación del pedido. `items` usa los ids de línea del pedido del e-commerce.
+ */
+const shipmentPayloadSchema = z.object({
+  shipmentId: z.uuid(),
+  orderId: z.uuid(),
+  /** `WEB-10004-1`. */
+  shipmentNumber: z.string().min(1).max(30),
+  status: z.enum(['dispatched', 'delivered']),
+  carrier: z.object({ code: z.string().min(1).max(40), name: z.string().min(1).max(120) }).nullable(),
+  trackingNumber: z.string().min(1).max(80).nullable(),
+  trackingUrl: z.url().nullable(),
+  dispatchedAt: z.iso.datetime({ offset: true }),
+  deliveredAt: z.iso.datetime({ offset: true }).nullable(),
+  /** Quién recibió (prueba de entrega), si se registró. */
+  receivedBy: z.string().min(1).max(120).nullable(),
+  estimatedFrom: z.iso.date().nullable(),
+  estimatedTo: z.iso.date().nullable(),
+  items: z
+    .array(z.object({ orderLineId: z.uuid(), sku: z.string().min(1).max(64), quantity: z.int().positive() }))
+    .min(1),
+  /** Versión del despacho en el ERP: el consumidor descarta las menores o iguales. */
+  version: z.int().nonnegative(),
+});
+
+/** El despacho salió del almacén (salida por venta contabilizada). */
+export const shipmentDispatchedV1 = defineEvent(
+  'ShipmentDispatched',
+  1,
+  'erp',
+  shipmentPayloadSchema.extend({ status: z.literal('dispatched'), deliveredAt: z.null() }),
+);
+
+/** El despacho llegó al cliente. */
+export const shipmentDeliveredV1 = defineEvent(
+  'ShipmentDelivered',
+  1,
+  'erp',
+  shipmentPayloadSchema.extend({
+    status: z.literal('delivered'),
+    deliveredAt: z.iso.datetime({ offset: true }),
+  }),
+);
+
+// ─── Devoluciones (fase 3): e-commerce ⇄ ERP (doc 06 §3) ────────────────────
+
+const returnNumberSchema = z.int().positive();
+const returnReasonSchema = z.object({
+  code: z.string().min(1).max(40),
+  name: z.string().min(1).max(120),
+  /** La tienda paga el retorno (defecto, error, daño, demora): también devuelve el envío. */
+  storePaysShipping: z.boolean(),
+  /** Lo esperable es que vuelva a la venta (talla, cambio de opinión…). */
+  restockable: z.boolean(),
+  isDefect: z.boolean(),
+});
+
+/**
+ * La tienda aprobó una devolución (doc 06 §3.1): el ERP abre la recepción `awaiting` en el almacén
+ * del que salió la mercadería y espera los productos. Montos con IGV; `items` usa los ids de línea
+ * del pedido del e-commerce (una vez cada uno).
+ */
+export const returnRequestedV1 = defineEvent(
+  'ReturnRequested',
+  1,
+  'ecommerce',
+  z.object({
+    returnId: z.uuid(),
+    returnNumber: returnNumberSchema,
+    orderId: z.uuid(),
+    orderNumber: orderNumberSchema,
+    reason: returnReasonSchema,
+    comment: z.string().min(1).max(1000).nullable(),
+    customer: z.object({ name: z.string().min(1).max(200), email: z.email().max(254) }),
+    items: z
+      .array(
+        z.object({
+          orderLineId: z.uuid(),
+          sku: z.string().min(1).max(64),
+          quantity: z.int().positive(),
+          /** Lo que se reembolsaría por estas unidades (precio efectivo prorrateado). */
+          refundCents: centsSchema,
+        }),
+      )
+      .min(1),
+    /** Envío que se devuelve si se acepta algo (solo cuando la tienda paga el retorno). */
+    shippingRefundCents: centsSchema,
+    approvedAt: z.iso.datetime({ offset: true }),
+  }),
+);
+
+/**
+ * El almacén recibió e inspeccionó la devolución (doc 06 §3.1 paso 4). Por cada línea, si se
+ * acepta (entra al stock según su destino y se reembolsa) o no (se le devuelve al cliente). El
+ * e-commerce calcula el monto con sus propios importes y ejecuta el reembolso.
+ */
+export const returnInspectedV1 = defineEvent(
+  'ReturnInspected',
+  1,
+  'erp',
+  z.object({
+    returnId: z.uuid(),
+    orderId: z.uuid(),
+    /** Recepción en el ERP (`DEV-…`). */
+    receiptNumber: z.string().min(1).max(30),
+    receivedAt: z.iso.datetime({ offset: true }),
+    inspectedAt: z.iso.datetime({ offset: true }),
+    items: z
+      .array(
+        z.object({
+          orderLineId: z.uuid(),
+          quantity: z.int().positive(),
+          condition: z.enum(['resellable', 'damaged', 'defective']),
+          accepted: z.boolean(),
+          notes: z.string().min(1).max(500).nullable(),
+        }),
+      )
+      .min(1),
+  }),
+);
+
+/**
+ * Se reembolsó al cliente una devolución (Culqi confirmó). El ERP emite la nota de crédito por
+ * ítem que referencia la boleta o factura: las unidades aceptadas con su total e IGV (los que se
+ * cobraron) y, si se devolvió, el envío.
+ */
+export const refundCompletedV1 = defineEvent(
+  'RefundCompleted',
+  1,
+  'ecommerce',
+  z.object({
+    refundId: z.uuid(),
+    returnId: z.uuid(),
+    orderId: z.uuid(),
+    orderNumber: orderNumberSchema,
+    amountCents: centsSchema.refine((cents) => cents > 0, 'El reembolso debe ser mayor que cero'),
+    refundedAt: z.iso.datetime({ offset: true }),
+    items: z.array(
+      z.object({
+        orderLineId: z.uuid(),
+        quantity: z.int().positive(),
+        totalCents: centsSchema,
+        taxCents: centsSchema,
+      }),
+    ),
+    shipping: z.object({ totalCents: centsSchema, taxCents: centsSchema }).nullable(),
+  }),
+);
+
 // ─── Aprobaciones (fase 2): e-commerce ⇄ ERP (doc 17 §3.7) ──────────────────
 
 const staffRefSchema = z.object({ userId: z.uuid(), name: z.string().min(1).max(160) });
@@ -399,6 +552,11 @@ export const integrationEventSchemas = {
   'OrderPaid@1': orderPaidV1,
   'OrderCancelled@1': orderCancelledV1,
   'InvoiceIssued@1': invoiceIssuedV1,
+  'ShipmentDispatched@1': shipmentDispatchedV1,
+  'ShipmentDelivered@1': shipmentDeliveredV1,
+  'ReturnRequested@1': returnRequestedV1,
+  'ReturnInspected@1': returnInspectedV1,
+  'RefundCompleted@1': refundCompletedV1,
   'ApprovalRequested@1': approvalRequestedV1,
   'ApprovalWithdrawn@1': approvalWithdrawnV1,
   'ApprovalDecided@1': approvalDecidedV1,
@@ -416,6 +574,11 @@ export type ComplaintFiledV1 = z.infer<typeof complaintFiledV1>;
 export type OrderPaidV1 = z.infer<typeof orderPaidV1>;
 export type OrderCancelledV1 = z.infer<typeof orderCancelledV1>;
 export type InvoiceIssuedV1 = z.infer<typeof invoiceIssuedV1>;
+export type ShipmentDispatchedV1 = z.infer<typeof shipmentDispatchedV1>;
+export type ShipmentDeliveredV1 = z.infer<typeof shipmentDeliveredV1>;
+export type ReturnRequestedV1 = z.infer<typeof returnRequestedV1>;
+export type ReturnInspectedV1 = z.infer<typeof returnInspectedV1>;
+export type RefundCompletedV1 = z.infer<typeof refundCompletedV1>;
 export type ApprovalRequestedV1 = z.infer<typeof approvalRequestedV1>;
 export type ApprovalWithdrawnV1 = z.infer<typeof approvalWithdrawnV1>;
 export type ApprovalDecidedV1 = z.infer<typeof approvalDecidedV1>;

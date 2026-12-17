@@ -1,6 +1,6 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { CommandHandler, type ICommandHandler } from '@nestjs/cqrs';
-import { type IntegrationEvent } from '@commerce/contracts';
+import { type IntegrationEvent, type RefundCompletedV1 } from '@commerce/contracts';
 import {
   type Clock,
   ConcurrencyConflictError,
@@ -50,7 +50,7 @@ import {
  */
 @Injectable()
 export class BillingOrderEvents implements EcommerceEventHandler {
-  readonly eventTypes = ['OrderPaid', 'OrderCancelled'] as const;
+  readonly eventTypes = ['OrderPaid', 'OrderCancelled', 'RefundCompleted'] as const;
 
   constructor(
     @Inject(INVOICE_REPOSITORY) private readonly invoices: InvoiceRepository,
@@ -66,6 +66,7 @@ export class BillingOrderEvents implements EcommerceEventHandler {
     if (event.eventType === 'OrderCancelled') {
       return event.payload.wasPaid ? this.annul(event.payload.orderId, event.payload.reason) : ok('stale');
     }
+    if (event.eventType === 'RefundCompleted') return this.creditRefund(event.payload);
     return err(DomainError.businessRule('integration.unsupported_event', `No se consume ${event.eventType}`));
   }
 
@@ -119,6 +120,71 @@ export class BillingOrderEvents implements EcommerceEventHandler {
           reasonCode: '01',
           reason,
           issueDate: limaDate(now),
+          now,
+        }),
+    );
+    return this.outcome(issued);
+  }
+
+  /**
+   * Nota de crédito parcial (motivo 07) por el reembolso de una devolución: lo devuelto por línea
+   * con los montos que reembolsó la tienda, y el envío si se devolvió. Idempotente por reembolso.
+   */
+  private async creditRefund(
+    refund: RefundCompletedV1['payload'],
+  ): Promise<Result<EcommerceEventOutcome, DomainError>> {
+    if ((await this.invoices.findByExternalReference(refund.refundId)) !== null) return ok('duplicate');
+    const order = await this.orders.forEcommerceOrder(refund.orderId);
+    const original = order === null ? null : await this.invoices.findForSalesOrder(order.salesOrderId);
+    if (order === null || original === null) {
+      // Llegó antes que el pedido o su comprobante: el e-commerce reintenta.
+      return err(
+        DomainError.conflict('billing.invoice_not_found', 'El pedido aún no tiene comprobante', {
+          orderId: refund.orderId,
+        }),
+      );
+    }
+    const items: { salesOrderLineId: string; quantity: number; totalCents: number; taxCents: number }[] = [];
+    for (const item of refund.items) {
+      const line = order.lines.find((candidate) => candidate.externalLineId === item.orderLineId);
+      if (line === undefined) {
+        return err(
+          DomainError.validation('billing.invalid_credit_line', 'La línea devuelta no está en el pedido', {
+            orderLineId: item.orderLineId,
+          }),
+        );
+      }
+      items.push({
+        salesOrderLineId: line.salesOrderLineId,
+        quantity: item.quantity,
+        totalCents: item.totalCents,
+        taxCents: item.taxCents,
+      });
+    }
+    const now = this.clock.now();
+    const issueDate = limaDate(now);
+    const rate = await this.rates.igvRateBasisPoints(issueDate);
+    if (rate === null) {
+      return err(
+        DomainError.conflict('billing.igv_rate_missing', `No hay una tasa de IGV vigente el ${issueDate}`),
+      );
+    }
+    const issued = await this.invoices.issue(
+      {
+        docType: 'nota_credito',
+        channel: order.channel,
+        prefix: creditNoteSeriesPrefix(original.snapshot().series),
+      },
+      (numbering) =>
+        original.partialCreditNote({
+          id: this.ids.next(),
+          numbering,
+          reason: `Devolución de productos del pedido WEB-${refund.orderNumber}`,
+          externalReference: refund.refundId,
+          items,
+          shipping: refund.shipping !== null && refund.shipping.totalCents > 0 ? refund.shipping : null,
+          igvRateBasisPoints: rate,
+          issueDate,
           now,
         }),
     );

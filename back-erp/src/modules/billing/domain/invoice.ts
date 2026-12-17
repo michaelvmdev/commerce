@@ -51,6 +51,8 @@ const MICROS_PER_CENT = 10_000;
 
 export interface BillableOrderLine {
   readonly salesOrderLineId: string;
+  /** Id de la línea en el canal (para ubicar lo que devolvió el e-commerce), o null. */
+  readonly externalLineId: string | null;
   readonly variantId: string;
   readonly sku: string;
   readonly description: string;
@@ -208,6 +210,8 @@ export interface InvoiceProps {
   readonly reference: InvoiceReference | null;
   readonly noteReasonCode: CreditNoteReasonCode | null;
   readonly noteReason: string | null;
+  /** Id del reembolso del e-commerce que originó una nota parcial (idempotencia), o null. */
+  readonly externalReference: string | null;
   readonly status: InvoiceStatus;
   readonly pse: PseRecord;
   readonly retryCount: number;
@@ -277,6 +281,7 @@ export class Invoice {
       reference: null,
       noteReasonCode: null,
       noteReason: null,
+      externalReference: null,
       status: 'queued',
       pse: EMPTY_PSE,
       retryCount: 0,
@@ -382,6 +387,7 @@ export class Invoice {
       },
       noteReasonCode: input.reasonCode,
       noteReason: reason,
+      externalReference: null,
       status: 'queued',
       pse: EMPTY_PSE,
       retryCount: 0,
@@ -392,6 +398,115 @@ export class Invoice {
       version: 0,
     });
     note.statusEvents.push({ status: 'queued', code: null, message: null, occurredAt: input.now });
+    return ok(note);
+  }
+
+  /**
+   * Nota de crédito parcial por devolución (motivo 07, doc 15 §5.4): una línea por lo devuelto de
+   * cada línea del comprobante, con el total e IGV que reembolsó la tienda (precio efectivo
+   * prorrateado), y el envío si se devolvió. Ninguna línea supera a la original; el acumulado de
+   * notas lo controla la BD.
+   */
+  partialCreditNote(input: {
+    readonly id: string;
+    readonly numbering: Numbering;
+    readonly reason: string;
+    readonly externalReference: string;
+    readonly items: readonly {
+      readonly salesOrderLineId: string;
+      readonly quantity: number;
+      readonly totalCents: number;
+      readonly taxCents: number;
+    }[];
+    readonly shipping: { readonly totalCents: number; readonly taxCents: number } | null;
+    readonly igvRateBasisPoints: number;
+    readonly issueDate: IsoDate;
+    readonly now: Date;
+  }): Result<Invoice, DomainError> {
+    const base = this.creditNote({
+      id: input.id,
+      numbering: input.numbering,
+      reasonCode: '07',
+      reason: input.reason,
+      issueDate: input.issueDate,
+      now: input.now,
+    });
+    if (!base.ok) return base;
+    const original = this.props;
+    const lines: InvoiceLine[] = [];
+    const invalidLine = (message: string, details?: Record<string, unknown>) =>
+      err(DomainError.validation('billing.invalid_credit_line', message, details));
+    for (const item of input.items) {
+      const line = original.lines.find(
+        (candidate) => candidate.salesOrderLineId === item.salesOrderLineId && !candidate.isFree,
+      );
+      if (line === undefined) {
+        return invalidLine(`La línea devuelta no está en ${this.fullNumber}`, {
+          salesOrderLineId: item.salesOrderLineId,
+        });
+      }
+      // Una unidad que se regaló o se cobró en cero no tiene nada que acreditar.
+      if (item.totalCents === 0 && item.taxCents === 0) continue;
+      if (
+        !Number.isInteger(item.quantity) ||
+        item.quantity <= 0 ||
+        item.quantity > line.quantity ||
+        item.taxCents < 0 ||
+        item.totalCents < item.taxCents ||
+        item.totalCents > line.totalCents ||
+        item.taxCents > line.igvCents
+      ) {
+        return invalidLine(`Lo devuelto de ${line.sku ?? line.description} supera lo facturado`, {
+          sku: line.sku,
+        });
+      }
+      lines.push(
+        chargedLine(
+          lines.length + 1,
+          sourceOf(line),
+          {
+            quantity: item.quantity,
+            unitPriceCents: Math.round(line.unitPriceMicros / MICROS_PER_CENT),
+            totalCents: item.totalCents,
+            taxCents: item.taxCents,
+            taxCategory: taxCategoryOf(line.igvAffectationCode),
+          },
+          input.igvRateBasisPoints,
+        ),
+      );
+    }
+    if (input.shipping !== null) {
+      const line = original.lines.find((candidate) => candidate.uomCode === 'ZZ');
+      if (
+        line === undefined ||
+        input.shipping.totalCents <= 0 ||
+        input.shipping.taxCents < 0 ||
+        input.shipping.totalCents > line.totalCents ||
+        input.shipping.taxCents > line.igvCents
+      ) {
+        return invalidLine(`El envío devuelto no calza con el de ${this.fullNumber}`);
+      }
+      lines.push(
+        chargedLine(
+          lines.length + 1,
+          sourceOf(line),
+          {
+            quantity: 1,
+            unitPriceCents: input.shipping.totalCents,
+            totalCents: input.shipping.totalCents,
+            taxCents: input.shipping.taxCents,
+            taxCategory: 'gravado',
+          },
+          input.igvRateBasisPoints,
+        ),
+      );
+    }
+    const totals = totalsOf(lines);
+    if (lines.length === 0 || totals.totalCents <= 0) {
+      return invalidLine('La nota de crédito no tiene nada que devolver');
+    }
+    const note = base.value;
+    note.props = { ...note.props, lines, totals, externalReference: input.externalReference };
     return ok(note);
   }
 
@@ -674,6 +789,23 @@ function freeLine(
       rateBasisPoints,
     ),
   };
+}
+
+function sourceOf(line: InvoiceLine): LineSource {
+  return {
+    salesOrderLineId: line.salesOrderLineId,
+    variantId: line.variantId,
+    sku: line.sku,
+    description: line.description,
+    uomCode: line.uomCode,
+  };
+}
+
+/** Categoría tributaria de una línea por su código de afectación (catálogo 07). */
+function taxCategoryOf(affectationCode: string): TaxCategory {
+  if (affectationCode.startsWith('2')) return 'exonerado';
+  if (affectationCode.startsWith('3')) return 'inafecto';
+  return 'gravado';
 }
 
 function withoutTax(amount: number, taxed: boolean, rateBasisPoints: number): number {

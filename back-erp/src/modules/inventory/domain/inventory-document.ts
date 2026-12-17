@@ -6,7 +6,7 @@ export type StockStatus = (typeof STOCK_STATUSES)[number];
 
 /**
  * Documentos que mueven stock implementados hoy (doc 13 §4.2). Recepciones de compra,
- * devoluciones, transferencias y conteos llegan con sus módulos y usan el mismo motor.
+ * transferencias y conteos llegan con sus módulos y usan el mismo motor.
  */
 export const DOCUMENT_TYPES = [
   'initial_balance',
@@ -17,12 +17,17 @@ export const DOCUMENT_TYPES = [
   'internal_consumption',
   'status_change',
   'sale_shipment',
+  'customer_return',
 ] as const;
 export type InventoryDocumentType = (typeof DOCUMENT_TYPES)[number];
 
-/** Los que el personal crea a mano en `/inventory/documents`; la salida por venta la crea el despacho. */
+/**
+ * Los que el personal crea a mano en `/inventory/documents`; la salida por venta la crea el
+ * despacho y la entrada por devolución, la inspección de `returns`.
+ */
 export const MANUAL_DOCUMENT_TYPES = DOCUMENT_TYPES.filter(
-  (type): type is Exclude<InventoryDocumentType, 'sale_shipment'> => type !== 'sale_shipment',
+  (type): type is Exclude<InventoryDocumentType, 'sale_shipment' | 'customer_return'> =>
+    type !== 'sale_shipment' && type !== 'customer_return',
 );
 
 export type InventoryDocumentStatus = 'pending_approval' | 'posted' | 'cancelled';
@@ -132,6 +137,8 @@ export function sunatOperationType(type: InventoryDocumentType): string | null {
       return '01';
     case 'initial_balance':
       return '16';
+    case 'customer_return':
+      return '05';
     case 'shrinkage':
       return '13';
     case 'damage':
@@ -329,6 +336,19 @@ function buildLine(
   if (type === 'initial_balance') {
     if (cost === null) {
       return invalid('inventory.cost_required', 'El saldo inicial exige el costo unitario sin IGV', at);
+    }
+    return ok({
+      ...base,
+      direction: 'in',
+      fromStatus: null,
+      toStatus: line.toStatus ?? 'available',
+      unitCostCents: cost,
+    });
+  }
+  if (type === 'customer_return') {
+    // Vuelve al costo con el que salió (no al promedio de hoy) y al estado que decidió la inspección.
+    if (cost === null) {
+      return invalid('inventory.cost_required', 'La devolución exige el costo con el que salió', at);
     }
     return ok({
       ...base,

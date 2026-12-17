@@ -340,6 +340,7 @@ model Shipment {
 
   @@index([salesOrderId])
   @@index([status])
+  @@index([status, dispatchedAt])
   @@index([trackingNumber])
   @@map("shipments")
 }
@@ -382,44 +383,64 @@ model ShipmentEvent {
 
 /// Recepción física e inspección de una devolución del e-commerce (ReturnRequested).
 model ReturnReceipt {
-  id                  String    @id @default(uuid(7)) @db.Uuid
-  number              String    @unique @db.VarChar(30)
-  externalReturnId    String    @unique @map("external_return_id") @db.VarChar(80)
-  salesOrderId        String    @map("sales_order_id") @db.Uuid
-  warehouseId         String    @map("warehouse_id") @db.Uuid
-  /// awaiting | received | inspected | closed
-  status              String    @default("awaiting") @db.VarChar(12)
-  receivedAt          DateTime? @map("received_at") @db.Timestamptz(6)
-  inspectedAt         DateTime? @map("inspected_at") @db.Timestamptz(6)
-  inspectedByUserId   String?   @map("inspected_by_user_id") @db.Uuid
-  approvedRefundCents BigInt?   @map("approved_refund_cents")
-  inventoryDocumentId String?   @map("inventory_document_id") @db.Uuid
-  createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  id                   String    @id @default(uuid(7)) @db.Uuid
+  number               String    @unique @db.VarChar(30)
+  externalReturnId     String    @unique @map("external_return_id") @db.VarChar(80)
+  externalOrderId      String    @map("external_order_id") @db.VarChar(80)
+  externalReturnNumber BigInt    @map("external_return_number")
+  reasonCode           String    @map("reason_code") @db.VarChar(40)
+  reasonName           String    @map("reason_name") @db.VarChar(120)
+  reasonRestockable    Boolean   @map("reason_restockable")
+  reasonIsDefect       Boolean   @map("reason_is_defect")
+  customerComment      String?   @map("customer_comment") @db.VarChar(1000)
+  customerName         String    @map("customer_name") @db.VarChar(200)
+  customerEmail        String    @map("customer_email") @db.VarChar(254)
+  salesOrderId         String    @map("sales_order_id") @db.Uuid
+  warehouseId          String    @map("warehouse_id") @db.Uuid
+  /// awaiting | inspected (received y closed llegarán con la logística inversa)
+  status               String    @default("awaiting") @db.VarChar(12)
+  receivedAt           DateTime? @map("received_at") @db.Timestamptz(6)
+  inspectedAt          DateTime? @map("inspected_at") @db.Timestamptz(6)
+  inspectedByUserId    String?   @map("inspected_by_user_id") @db.Uuid
+  inspectedByName      String?   @map("inspected_by_name") @db.VarChar(200)
+  approvedAt           DateTime  @map("approved_at") @db.Timestamptz(6)
+  approvedRefundCents  BigInt?   @map("approved_refund_cents")
+  inventoryDocumentId  String?   @map("inventory_document_id") @db.Uuid
+  createdAt            DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt            DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  version              Int       @default(0)
 
   salesOrder SalesOrder          @relation(fields: [salesOrderId], references: [id])
   warehouse  Warehouse           @relation(fields: [warehouseId], references: [id])
   items      ReturnReceiptItem[]
 
+  @@index([status, createdAt], map: "return_receipts_status_idx")
   @@map("return_receipts")
 }
 
 model ReturnReceiptItem {
-  id               String   @id @default(uuid(7)) @db.Uuid
-  receiptId        String   @map("receipt_id") @db.Uuid
-  salesOrderLineId String   @map("sales_order_line_id") @db.Uuid
-  variantId        String   @map("variant_id") @db.Uuid
-  quantity         Decimal  @db.Decimal(18, 4)
+  id                   String   @id @default(uuid(7)) @db.Uuid
+  receiptId            String   @map("receipt_id") @db.Uuid
+  salesOrderLineId     String   @map("sales_order_line_id") @db.Uuid
+  externalLineId       String   @map("external_line_id") @db.VarChar(80)
+  variantId            String   @map("variant_id") @db.Uuid
+  sku                  String   @db.VarChar(60)
+  productName          String   @map("product_name") @db.VarChar(250)
+  quantity             Decimal  @db.Decimal(18, 4)
+  requestedRefundCents BigInt   @default(0) @map("requested_refund_cents")
+  accepted             Boolean?
   /// resellable | damaged | defective
-  condition        String?  @db.VarChar(12)
+  condition            String?  @db.VarChar(12)
   /// stock | quarantine | scrap | supplier
-  destination      String?  @db.VarChar(12)
+  destination          String?  @db.VarChar(12)
   /// Costo con que salió (doc 13 §10.2).
-  unitCost         Decimal? @map("unit_cost") @db.Decimal(20, 6)
-  notes            String?
+  unitCost             Decimal? @map("unit_cost") @db.Decimal(20, 6)
+  notes                String?
 
   receipt        ReturnReceipt  @relation(fields: [receiptId], references: [id], onDelete: Cascade)
   salesOrderLine SalesOrderLine @relation(fields: [salesOrderLineId], references: [id])
   variant        Variant        @relation(fields: [variantId], references: [id])
 
+  @@unique([receiptId, salesOrderLineId], map: "return_receipt_items_line_key")
   @@map("return_receipt_items")
 }

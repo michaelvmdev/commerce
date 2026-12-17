@@ -1,3 +1,4 @@
+import { type EventBus } from '@nestjs/cqrs';
 import {
   ConcurrencyConflictError,
   type DomainError,
@@ -38,7 +39,7 @@ import {
   type WebhookInbox,
   type WebhookRecord,
 } from './ports';
-import { PaymentSettlement } from './settlement';
+import { PaymentSettlement, ReturnRefundSucceeded } from './settlement';
 
 const NOW = new Date('2026-12-14T15:00:00Z');
 
@@ -287,6 +288,7 @@ function setup() {
   const inbox = new FakeInbox();
   const ids = sequence('id');
   const notified: NotificationRequest[] = [];
+  const published: unknown[] = [];
   const notifier: Notifier = {
     notify: async (request) => {
       notified.push(request);
@@ -300,6 +302,7 @@ function setup() {
     ids,
     clock,
     new OrderNotifications(notifier, { storefrontUrl: 'https://tienda.pe' }),
+    { publish: (event: unknown) => void published.push(event) } as unknown as EventBus,
   );
   const order = placedOrder();
   orders.put(order);
@@ -315,6 +318,7 @@ function setup() {
   const pay = new PayOrderHandler(orders, guests, payments, gateway, settlement, ids, clock, stock);
   return {
     stock,
+    published,
     notified,
     clock,
     orders,
@@ -859,6 +863,21 @@ describe('devoluciones desde el backoffice', () => {
     const broken = await paidSetup();
     broken.payments.save = () => Promise.reject(new Error('BD caída'));
     await expect(refund(broken, 1_000)).rejects.toThrow('BD caída');
+  });
+
+  it('una devolución de una solicitud de devolución avisa a returns al confirmarse', async () => {
+    const t = await paidSetup();
+    value(
+      await t.refund.execute(
+        new RefundOrderCommand('order-1', 'staff-1', 1_000, 'Devolución RMA 1', false, 1, 'return-1'),
+      ),
+    );
+    expect(t.published).toEqual([
+      expect.objectContaining({ orderId: 'order-1', returnRequestId: 'return-1', refundedAt: NOW }),
+    ]);
+    expect(t.published[0]).toBeInstanceOf(ReturnRefundSucceeded);
+    value(await refund(t, 1_000, false, 2));
+    expect(t.published).toHaveLength(1);
   });
 
   it('si el pedido cambió al registrar la devolución, lo recarga y la registra igual', async () => {

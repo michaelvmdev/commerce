@@ -12,6 +12,8 @@ import {
   createIntegrationEvent,
   orderCancelledV1,
   integrationWebhookHeaders,
+  refundCompletedV1,
+  returnRequestedV1,
   parseIntegrationEvent,
   verifyIntegrationWebhook,
 } from '@commerce/contracts';
@@ -1759,15 +1761,77 @@ describe('ERP API (e2e con PostgreSQL real)', () => {
       await ship({ version: 1 }, 403, { Authorization: `Bearer ${salesToken}` });
       expect((await ship({ version: 0 }, 409)).body.code).toBe('sales.version_mismatch');
       expect((await ship({ version: 'x' }, 422)).body.status).toBe(422);
+      // Couriers: los crea y edita quien gestiona la configuración.
+      const carriers = (body: object, status: number, auth = admin()) =>
+        http().post('/api/v1/sales/carriers').set(auth).send(body).expect(status);
+      await carriers({ code: 'OLVA', name: 'Olva' }, 403, { Authorization: `Bearer ${salesToken}` });
+      const badTemplate = await carriers(
+        { code: 'OLVA', name: 'Olva', trackingUrlTemplate: 'https://tracking.olva.example/' },
+        422,
+      );
+      expect(badTemplate.body.code).toBe('sales.invalid_tracking_template');
+      const olva = await carriers(
+        { code: 'olva', name: 'Olva', trackingUrlTemplate: 'https://tracking.olva.example/?guia={tracking}' },
+        201,
+      );
+      expect(olva.body).toMatchObject({ code: 'OLVA', isActive: true });
+      expect((await carriers({ code: 'OLVA', name: 'Otro' }, 409)).body.code).toBe(
+        'sales.carrier_code_taken',
+      );
+      const renamed = await http()
+        .put(`/api/v1/sales/carriers/${olva.body.id}`)
+        .set(admin())
+        .send({
+          name: 'Olva Courier',
+          trackingUrlTemplate: olva.body.trackingUrlTemplate,
+          isActive: true,
+        })
+        .expect(200);
+      expect(renamed.body.name).toBe('Olva Courier');
+      await http()
+        .put('/api/v1/sales/carriers/0193a1b2-c3d4-7e5f-8a6b-0000000fffff')
+        .set(admin())
+        .send({ name: 'X', isActive: true })
+        .expect(404);
+      const list = await http().get('/api/v1/sales/carriers').set(admin()).expect(200);
+      expect(list.body).toEqual([expect.objectContaining({ code: 'OLVA', name: 'Olva Courier' })]);
+
+      // Un courier inexistente no deja rastro (la transacción se deshace).
+      const unknownCarrier = await ship(
+        { version: 1, carrierId: '0193a1b2-c3d4-7e5f-8a6b-0000000fffff', trackingNumber: 'X' },
+        422,
+      );
+      expect(unknownCarrier.body.code).toBe('sales.carrier_not_found');
+      expect((await ship({ version: 1, trackingUrl: 'http://inseguro.example/1' }, 422)).body.status).toBe(
+        422,
+      );
+
       const before = (await stockOf()).valuation.quantity;
-      const shipped = await ship({ version: 1, trackingNumber: ' OLV-123 ' }, 201);
+      const shipped = await ship({ version: 1, carrierId: olva.body.id, trackingNumber: ' OLV 123 ' }, 201);
       expect(shipped.body).toMatchObject({
         number: 'WEB-1003-1',
         warehouseId,
         inventoryDocumentNumber: expect.stringMatching(/^INV-\d{6}$/),
+        carrierCode: 'OLVA',
+        trackingNumber: 'OLV 123',
+        trackingUrl: 'https://tracking.olva.example/?guia=OLV%20123',
+        shipmentVersion: 0,
         orderStatus: 'shipped',
         orderVersion: 2,
         lines: [{ sku: 'TAZA-INV-1', quantity: 2 }],
+      });
+      const shipmentEvents = (eventType: string) =>
+        prisma().outboxEvent.findMany({ where: { eventType, aggregateId: shipped.body.shipmentId } });
+      const [dispatchedEvent] = await shipmentEvents('ShipmentDispatched');
+      expect(dispatchedEvent?.payload).toMatchObject({
+        orderId: '0193a1b2-c3d4-7e5f-8a6b-0000000f0003',
+        shipmentNumber: 'WEB-1003-1',
+        status: 'dispatched',
+        carrier: { code: 'OLVA', name: 'Olva Courier' },
+        trackingUrl: 'https://tracking.olva.example/?guia=OLV%20123',
+        deliveredAt: null,
+        items: [{ orderLineId: '0193a1b2-c3d4-7e5f-8a6b-0000000f0031', sku: 'TAZA-INV-1', quantity: 2 }],
+        version: 0,
       });
       const stock = await stockOf();
       expect(stock.valuation.quantity).toBe(before - 2);
@@ -1798,10 +1862,66 @@ describe('ERP API (e2e con PostgreSQL real)', () => {
         status: 'shipped',
         lines: [{ quantityShipped: 2, unitCostAtSaleCents: 1_250, reservation: { status: 'consumed' } }],
         shipments: [
-          { number: 'WEB-1003-1', status: 'dispatched', warehouseCode: 'ALM01', trackingNumber: 'OLV-123' },
+          {
+            number: 'WEB-1003-1',
+            status: 'dispatched',
+            warehouseCode: 'ALM01',
+            carrier: { code: 'OLVA', name: 'Olva Courier' },
+            trackingNumber: 'OLV 123',
+            deliveredAt: null,
+            version: 0,
+          },
         ],
       });
       expect((await ship({ version: 2 }, 422)).body.code).toBe('sales.nothing_to_dispatch');
+
+      // Bandeja de seguimiento y entrega manual.
+      const inTransit = await http()
+        .get('/api/v1/sales/shipments?status=dispatched&q=olv 123')
+        .set(admin())
+        .expect(200);
+      expect(inTransit.body).toMatchObject({
+        total: 1,
+        items: [
+          {
+            id: shipped.body.shipmentId,
+            salesOrderNumber: 'WEB-1003',
+            customerName: 'Ana Torres',
+            destination: 'MIRAFLORES, LIMA',
+            carrier: { code: 'OLVA' },
+            version: 0,
+          },
+        ],
+      });
+      const deliverShipment = (body: object, status: number, auth = admin(), id = shipped.body.shipmentId) =>
+        http().post(`/api/v1/sales/shipments/${id}/delivery`).set(auth).send(body).expect(status);
+      await deliverShipment({ version: 0 }, 403, { Authorization: `Bearer ${salesToken}` });
+      expect((await deliverShipment({ version: 3 }, 409)).body.code).toBe('sales.version_mismatch');
+      const future = new Date(Date.now() + 3_600_000).toISOString();
+      expect((await deliverShipment({ version: 0, deliveredAt: future }, 422)).body.code).toBe(
+        'sales.invalid_delivery_date',
+      );
+      expect((await deliverShipment({ version: 0, deliveredAt: 'ayer' }, 422)).body.status).toBe(422);
+      await deliverShipment({ version: 0 }, 404, admin(), '0193a1b2-c3d4-7e5f-8a6b-0000000fffff');
+      await deliverShipment({ version: 0 }, 404, admin(), 'no-es-uuid');
+      const delivered = await deliverShipment({ version: 0, receivedBy: ' Ana Torres ' }, 200);
+      expect(delivered.body).toMatchObject({ status: 'delivered', receivedBy: 'Ana Torres', version: 1 });
+      expect((await deliverShipment({ version: 1 }, 409)).body.code).toBe('sales.shipment_already_delivered');
+      const [deliveredEvent] = await shipmentEvents('ShipmentDelivered');
+      expect(deliveredEvent?.payload).toMatchObject({
+        status: 'delivered',
+        deliveredAt: delivered.body.deliveredAt,
+        receivedBy: 'Ana Torres',
+        version: 1,
+      });
+      expect((await find('WEB-1003')).shipments).toEqual([
+        expect.objectContaining({ status: 'delivered', receivedBy: 'Ana Torres', version: 1 }),
+      ]);
+      const deliveredList = await http()
+        .get('/api/v1/sales/shipments?status=delivered')
+        .set(admin())
+        .expect(200);
+      expect(deliveredList.body.items.map((item: { number: string }) => item.number)).toContain('WEB-1003-1');
 
       // El e-commerce no puede anular lo que ya salió: queda en su outbox (409) sin liberar nada.
       const lateCancel = orderCancelled({
@@ -2185,6 +2305,227 @@ describe('ERP API (e2e con PostgreSQL real)', () => {
       expect(reissued).toHaveLength(2);
       expect(reissued.map((i: { status: string }) => i.status).sort()).toEqual(['queued', 'rejected']);
       expect((await deliver(again)).body.outcome).toBe('duplicate');
+    });
+
+    it('devoluciones: la recepción llega aprobada, la inspección devuelve al stock y el reembolso emite la nota parcial', async () => {
+      const sales = () => ({ Authorization: `Bearer ${salesToken}` });
+      const orderId = '0193a1b2-c3d4-7e5f-8a6b-0000000f0003';
+      const orderLineId = '0193a1b2-c3d4-7e5f-8a6b-0000000f0031';
+      const returnId = '0193a1b2-c3d4-7e5f-8a6b-0000000f0d01';
+      const requested = (eventId: string, overrides: { orderId?: string } = {}) =>
+        createIntegrationEvent(
+          returnRequestedV1,
+          { eventId, occurredAt: new Date() },
+          {
+            returnId,
+            returnNumber: 1,
+            orderId: overrides.orderId ?? orderId,
+            orderNumber: 1003,
+            reason: {
+              code: 'size_fit',
+              name: 'Talla',
+              storePaysShipping: false,
+              restockable: true,
+              isDefect: false,
+            },
+            comment: 'Me queda chico',
+            customer: { name: 'Ana Torres', email: 'ana@example.com' },
+            items: [{ orderLineId, sku: 'TAZA-INV-1', quantity: 1, refundCents: 2_490 }],
+            shippingRefundCents: 0,
+            approvedAt: new Date(Date.now() - 60_000).toISOString(),
+          },
+        );
+      // Sin pedido de venta todavía: el e-commerce reintenta.
+      const early = requested('0193a1b2-c3d4-7e5f-8a6b-0000000f0120', {
+        orderId: '0193a1b2-c3d4-7e5f-8a6b-0000000fffff',
+      });
+      expect((await deliver(early, 409)).body.code).toBe('returns.order_not_received');
+      expect((await deliver(requested('0193a1b2-c3d4-7e5f-8a6b-0000000f0121'))).body.outcome).toBe('applied');
+      expect((await deliver(requested('0193a1b2-c3d4-7e5f-8a6b-0000000f0122'))).body.outcome).toBe(
+        'duplicate',
+      );
+
+      const inbox = await http().get('/api/v1/returns?status=awaiting&q=DEV-1').set(sales()).expect(200);
+      expect(inbox.body).toMatchObject({
+        total: 1,
+        page: 1,
+        items: [
+          { number: 'DEV-1', salesOrderNumber: 'WEB-1003', customerName: 'Ana Torres', status: 'awaiting' },
+        ],
+      });
+      const receiptId = inbox.body.items[0].id;
+      const detail = await http().get(`/api/v1/returns/${receiptId}`).set(sales()).expect(200);
+      expect(detail.body).toMatchObject({
+        number: 'DEV-1',
+        status: 'awaiting',
+        warehouseId,
+        customerComment: 'Me queda chico',
+        items: [{ sku: 'TAZA-INV-1', quantity: 1, unitCostCents: 1_250, accepted: null }],
+        version: 0,
+      });
+      await http().get('/api/v1/returns/0193a1b2-c3d4-7e5f-8a6b-0000000fffff').set(sales()).expect(404);
+
+      const itemId = detail.body.items[0].id;
+      const inspect = (body: object, status: number, auth = admin()) =>
+        http().post(`/api/v1/returns/${receiptId}/inspection`).set(auth).send(body).expect(status);
+      const resellable = { itemId, condition: 'resellable', accepted: true, destination: 'stock' };
+      await inspect({ version: 0, items: [resellable] }, 403, sales());
+      expect((await inspect({ version: 3, items: [resellable] }, 409)).body.code).toBe(
+        'returns.version_mismatch',
+      );
+      expect(
+        (await inspect({ version: 0, items: [{ ...resellable, condition: 'damaged' }] }, 422)).body.code,
+      ).toBe('returns.not_resellable');
+      expect(
+        (await inspect({ version: 0, items: [{ ...resellable, condition: 'roto' }] }, 422)).body.status,
+      ).toBe(422);
+
+      const before = (await stockOf()).valuation.quantity;
+      const inspected = await inspect({ version: 0, items: [{ ...resellable, notes: 'Sin uso' }] }, 200);
+      expect(inspected.body).toMatchObject({
+        status: 'inspected',
+        inventoryDocumentId: expect.any(String),
+        items: [{ accepted: true, condition: 'resellable', destination: 'stock', notes: 'Sin uso' }],
+        version: 1,
+      });
+      expect((await inspect({ version: 1, items: [resellable] }, 409)).body.code).toBe(
+        'returns.already_inspected',
+      );
+      expect((await stockOf()).valuation.quantity).toBe(before + 1);
+      const kardex = await http()
+        .get(`/api/v1/inventory/movements?variantId=${variantId}`)
+        .set(admin())
+        .expect(200);
+      expect(kardex.body.items.at(-1)).toMatchObject({
+        direction: 'in',
+        quantity: 1,
+        unitCostCents: 1_250,
+        sunatOperationType: '05',
+      });
+      const document = await http()
+        .get(`/api/v1/inventory/documents/${inspected.body.inventoryDocumentId}`)
+        .set(admin())
+        .expect(200);
+      expect(document.body).toMatchObject({ type: 'customer_return', status: 'posted', reference: 'DEV-1' });
+      const line = await prisma().salesOrderLine.findFirstOrThrow({ where: { externalLineId: orderLineId } });
+      expect(Number(line.quantityReturned)).toBe(1);
+      const [inspectedEvent] = await prisma().outboxEvent.findMany({
+        where: { eventType: 'ReturnInspected', aggregateId: receiptId },
+      });
+      expect(inspectedEvent?.payload).toMatchObject({
+        returnId,
+        orderId,
+        receiptNumber: 'DEV-1',
+        items: [{ orderLineId, quantity: 1, condition: 'resellable', accepted: true, notes: 'Sin uso' }],
+      });
+
+      // El reembolso de la tienda emite la nota de crédito parcial (motivo 07) sobre la boleta.
+      const refund = (eventId: string) =>
+        createIntegrationEvent(
+          refundCompletedV1,
+          { eventId, occurredAt: new Date() },
+          {
+            refundId: '0193a1b2-c3d4-7e5f-8a6b-0000000f0d02',
+            returnId,
+            orderId,
+            orderNumber: 1003,
+            amountCents: 2_490,
+            refundedAt: new Date().toISOString(),
+            items: [{ orderLineId, quantity: 1, totalCents: 2_490, taxCents: 380 }],
+            shipping: null,
+          },
+        );
+      expect((await deliver(refund('0193a1b2-c3d4-7e5f-8a6b-0000000f0123'))).body.outcome).toBe('applied');
+      expect((await deliver(refund('0193a1b2-c3d4-7e5f-8a6b-0000000f0124'))).body.outcome).toBe('duplicate');
+      const order = await prisma().salesOrder.findFirstOrThrow({ where: { externalReference: orderId } });
+      const invoices = await http()
+        .get(`/api/v1/billing/invoices?salesOrderId=${order.id}&docType=nota_credito`)
+        .set(sales())
+        .expect(200);
+      expect(invoices.body.items).toEqual([
+        expect.objectContaining({
+          docType: 'nota_credito',
+          totalCents: 2_490,
+          reference: expect.stringMatching(/^B001-/),
+        }),
+      ]);
+      const note = await http()
+        .get(`/api/v1/billing/invoices/${invoices.body.items[0].id}`)
+        .set(sales())
+        .expect(200);
+      expect(note.body).toMatchObject({
+        noteReasonCode: '07',
+        lines: [{ sku: 'TAZA-INV-1', quantity: 1, totalCents: 2_490, igvCents: 380 }],
+      });
+
+      // Otra devolución de la unidad que queda: llega dañada y no se acepta (sin movimiento de stock).
+      const second = createIntegrationEvent(
+        returnRequestedV1,
+        { eventId: '0193a1b2-c3d4-7e5f-8a6b-0000000f0125', occurredAt: new Date() },
+        {
+          returnId: '0193a1b2-c3d4-7e5f-8a6b-0000000f0d03',
+          returnNumber: 2,
+          orderId,
+          orderNumber: 1003,
+          reason: {
+            code: 'changed_mind',
+            name: 'Cambié de opinión',
+            storePaysShipping: false,
+            restockable: true,
+            isDefect: false,
+          },
+          comment: null,
+          customer: { name: 'Ana Torres', email: 'ana@example.com' },
+          items: [{ orderLineId, sku: 'TAZA-INV-1', quantity: 1, refundCents: 2_490 }],
+          shippingRefundCents: 0,
+          approvedAt: new Date(Date.now() - 60_000).toISOString(),
+        },
+      );
+      expect((await deliver(second)).body.outcome).toBe('applied');
+      const all = await http().get('/api/v1/returns').set(sales()).expect(200);
+      expect(all.body.items.map((r: { number: string; status: string }) => [r.number, r.status])).toEqual([
+        ['DEV-2', 'awaiting'],
+        ['DEV-1', 'inspected'],
+      ]);
+      const secondId = all.body.items[0].id;
+      const secondDetail = await http().get(`/api/v1/returns/${secondId}`).set(sales()).expect(200);
+      const stockBefore = (await stockOf()).valuation.quantity;
+      const receivedAt = new Date(Date.now() - 30_000).toISOString();
+      const rejected = await http()
+        .post(`/api/v1/returns/${secondId}/inspection`)
+        .set(admin())
+        .send({
+          version: 0,
+          receivedAt,
+          items: [
+            {
+              itemId: secondDetail.body.items[0].id,
+              condition: 'damaged',
+              accepted: false,
+              destination: null,
+              notes: 'Llegó rota y usada',
+            },
+          ],
+        })
+        .expect(200);
+      expect(rejected.body).toMatchObject({
+        status: 'inspected',
+        receivedAt,
+        inventoryDocumentId: null,
+        items: [{ accepted: false, destination: null, notes: 'Llegó rota y usada' }],
+      });
+      expect((await stockOf()).valuation.quantity).toBe(stockBefore);
+      expect(
+        Number(
+          (await prisma().salesOrderLine.findFirstOrThrow({ where: { externalLineId: orderLineId } }))
+            .quantityReturned,
+        ),
+      ).toBe(1);
+      const inspectedList = await http()
+        .get('/api/v1/returns?status=inspected&q=ana@example')
+        .set(sales())
+        .expect(200);
+      expect(inspectedList.body.total).toBe(2);
     });
   });
 

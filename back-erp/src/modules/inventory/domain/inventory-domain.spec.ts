@@ -248,6 +248,7 @@ describe('documento de inventario', () => {
   it('asigna el tipo de operación SUNAT del kardex', () => {
     expect(sunatOperationType('initial_balance')).toBe('16');
     expect(sunatOperationType('shrinkage')).toBe('13');
+    expect(sunatOperationType('customer_return')).toBe('05');
     expect(sunatOperationType('damage')).toBe('14');
     expect(sunatOperationType('internal_consumption')).toBe('12');
     expect(sunatOperationType('theft')).toBe('99');

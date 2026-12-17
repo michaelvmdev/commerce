@@ -1,0 +1,86 @@
+import { Inject, Injectable } from '@nestjs/common';
+
+import { formatSoles } from '../../../shared/application/formatting';
+import { NOTIFIER, type Notifier } from '../../../shared/application/notifications';
+import { type ReturnRequest, type ReturnRequestProps } from '../domain/return-request';
+
+/**
+ * Correos de la devolución (doc 09): constancia al pedirla (`return_requested`, dice si ya quedó
+ * aprobada), aprobación por el personal (`return_approved`) y rechazo, antes o después de la
+ * inspección (`return_rejected`). El reembolso lo avisa `payments` (`refund_completed`).
+ */
+export interface ReturnNotificationSettings {
+  readonly storefrontUrl: string;
+}
+
+export const RETURN_NOTIFICATION_SETTINGS = Symbol('ReturnNotificationSettings');
+
+@Injectable()
+export class ReturnNotifications {
+  constructor(
+    @Inject(NOTIFIER) private readonly notifier: Notifier,
+    @Inject(RETURN_NOTIFICATION_SETTINGS) private readonly settings: ReturnNotificationSettings,
+  ) {}
+
+  async requested(request: ReturnRequest): Promise<void> {
+    const s = request.snapshot();
+    await this.send(s, 'return_requested', {
+      approved: s.status === 'approved',
+      reasonName: s.reason.name,
+      items: s.items.map((item) => ({
+        title: item.variantTitle === null ? item.productTitle : `${item.productTitle} (${item.variantTitle})`,
+        quantity: item.quantity,
+      })),
+      estimatedRefund: formatSoles(s.estimatedRefundCents),
+    });
+  }
+
+  async approved(request: ReturnRequest): Promise<void> {
+    const s = request.snapshot();
+    await this.send(s, 'return_approved', { estimatedRefund: formatSoles(s.estimatedRefundCents) });
+  }
+
+  async rejected(request: ReturnRequest): Promise<void> {
+    const s = request.snapshot();
+    const afterInspection = s.status === 'rejected_after_inspection';
+    await this.send(s, 'return_rejected', {
+      afterInspection,
+      reason: afterInspection
+        ? s.items
+            .map((item) => item.inspectionNotes)
+            .filter((note): note is string => note !== null)
+            .join(' ') || null
+        : s.rejectionReason,
+    });
+  }
+
+  private async send(
+    s: ReturnRequestProps,
+    template: string,
+    variables: Readonly<Record<string, unknown>>,
+  ): Promise<void> {
+    await this.notifier.notify({
+      template,
+      to: s.email,
+      customerId: s.customerId,
+      idempotencyKey: `${template}:${s.id}`,
+      source: { type: template.replace('_', '.'), id: s.id },
+      variables: {
+        customerName: s.customerName,
+        returnNumber: `#${s.number}`,
+        orderNumber: `#${s.orderNumber}`,
+        returnsUrl: this.orderUrl(s),
+        ...variables,
+      },
+    });
+  }
+
+  /** Enlace al pedido en la cuenta del cliente; null para un invitado. */
+  private orderUrl(s: ReturnRequestProps): string | null {
+    if (s.customerId === null) return null;
+    const base = this.settings.storefrontUrl.endsWith('/')
+      ? this.settings.storefrontUrl
+      : `${this.settings.storefrontUrl}/`;
+    return new URL(`cuenta/pedidos/${s.orderId}`, base).toString();
+  }
+}

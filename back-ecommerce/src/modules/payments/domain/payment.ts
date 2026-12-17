@@ -67,6 +67,8 @@ export interface RefundProps {
   readonly reason: string;
   readonly status: RefundStatus;
   readonly providerRefundId: string | null;
+  /** Devolución de productos que originó el reembolso (null: atención al cliente o cobro suelto). */
+  readonly returnRequestId: string | null;
   readonly requestedBy: Actor;
   readonly processedAt: Date | null;
   readonly failureMessage: string | null;
@@ -381,6 +383,7 @@ export class Payment extends AggregateRoot {
     reason: string;
     actor: Actor;
     now: Date;
+    returnRequestId?: string | null;
   }): Result<void, DomainError> {
     if (!this.isPaid || this.props.providerChargeId === null) {
       return businessRule('payments.not_refundable', 'El pago no está cobrado: no hay nada que devolver');
@@ -421,6 +424,7 @@ export class Payment extends AggregateRoot {
           reason,
           status: 'pending',
           providerRefundId: null,
+          returnRequestId: input.returnRequestId ?? null,
           requestedBy: input.actor,
           processedAt: null,
           failureMessage: null,

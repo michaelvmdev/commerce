@@ -7,9 +7,12 @@ import { CLOCK } from '../../shared/application/tokens';
 import { CatalogModule } from '../catalog/catalog.module';
 import { SyncCatalogFromErp } from '../catalog/application/sync-catalog-from-erp';
 import { OrderDocumentEvents } from '../orders/application/order-documents';
+import { OrderShipmentEvents } from '../orders/application/order-shipments';
 import { OrdersModule } from '../orders/orders.module';
 import { PromotionsModule } from '../promotions/promotions.module';
 import { PromotionApprovalEvents } from '../promotions/application/promotion-approvals';
+import { ReturnInspectedEvents } from '../returns/application/return-commands';
+import { ReturnsModule } from '../returns/returns.module';
 import {
   BACKGROUND_TASKS,
   type BackgroundTasks,
@@ -40,17 +43,25 @@ const vercelBackgroundTasks: BackgroundTasks = { run: (task) => void waitUntil(t
  * Saliente: relay del outbox por HTTP firmado, tras cada escritura y por Vercel Cron.
  */
 @Module({
-  imports: [CatalogModule, PromotionsModule, OrdersModule],
+  imports: [CatalogModule, PromotionsModule, OrdersModule, ReturnsModule],
   controllers: [ErpEventsController, OutboxRelayController],
   providers: [
     {
       provide: ReceiveErpEvent,
-      inject: [SyncCatalogFromErp, PromotionApprovalEvents, OrderDocumentEvents],
+      inject: [
+        SyncCatalogFromErp,
+        PromotionApprovalEvents,
+        OrderDocumentEvents,
+        OrderShipmentEvents,
+        ReturnInspectedEvents,
+      ],
       useFactory: (
         catalog: SyncCatalogFromErp,
         approvals: PromotionApprovalEvents,
         documents: OrderDocumentEvents,
-      ) => new ReceiveErpEvent([catalog, approvals, documents]),
+        shipments: OrderShipmentEvents,
+        returns: ReturnInspectedEvents,
+      ) => new ReceiveErpEvent([catalog, approvals, documents, shipments, returns]),
     },
     { provide: OUTBOX_STORE, useClass: PrismaOutboxStore },
     { provide: BACKGROUND_TASKS, useValue: vercelBackgroundTasks },

@@ -8,6 +8,8 @@ import {
   type SalesOrderFilter,
   type SalesOrderRow,
   type SalesReadModel,
+  type ShipmentFilter,
+  type ShipmentRow,
 } from '../../application/queries';
 import { type SalesOrderStatus } from '../../domain/sales-order';
 
@@ -100,6 +102,7 @@ export class PrismaSalesReadModel implements SalesReadModel {
           orderBy: { createdAt: 'asc' },
           include: {
             warehouse: { select: { code: true } },
+            carrier: { select: { code: true, name: true } },
             items: { include: { salesOrderLine: { select: { sku: true } } } },
           },
         },
@@ -173,9 +176,14 @@ export class PrismaSalesReadModel implements SalesReadModel {
         number: shipment.number,
         status: shipment.status,
         warehouseCode: shipment.warehouse.code,
+        carrier: shipment.carrier,
         trackingNumber: shipment.trackingNumber,
+        trackingUrl: shipment.trackingUrl,
         dispatchedAt: shipment.dispatchedAt,
+        deliveredAt: shipment.deliveredAt,
+        receivedBy: receivedBy(shipment.deliveryProof),
         inventoryDocumentId: shipment.inventoryDocumentId,
+        version: shipment.version,
         items: shipment.items.map((item) => ({
           salesOrderLineId: item.salesOrderLineId,
           sku: item.salesOrderLine.sku,
@@ -192,4 +200,69 @@ export class PrismaSalesReadModel implements SalesReadModel {
       version: row.version,
     };
   }
+
+  async shipments(filter: ShipmentFilter): Promise<Page<ShipmentRow>> {
+    const text = filter.text?.trim() ?? '';
+    const where: Prisma.ShipmentWhereInput = {
+      status: filter.status ?? undefined,
+      OR:
+        text.length === 0
+          ? undefined
+          : [
+              { number: { contains: text, mode: 'insensitive' } },
+              { trackingNumber: { contains: text, mode: 'insensitive' } },
+              { salesOrder: { customer: { name: { contains: text, mode: 'insensitive' } } } },
+            ],
+    };
+    const [total, rows] = await Promise.all([
+      this.prisma.shipment.count({ where }),
+      this.prisma.shipment.findMany({
+        where,
+        // Los más antiguos primero: los que llevan más tiempo en camino.
+        orderBy: [{ dispatchedAt: 'asc' }, { id: 'asc' }],
+        skip: (filter.page - 1) * filter.pageSize,
+        take: filter.pageSize,
+        include: {
+          warehouse: { select: { code: true } },
+          carrier: { select: { code: true, name: true } },
+          salesOrder: {
+            select: { number: true, shipToAddress: true, customer: { select: { name: true } } },
+          },
+        },
+      }),
+    ]);
+    return {
+      items: rows.map((row) => ({
+        id: row.id,
+        number: row.number,
+        status: row.status,
+        salesOrderId: row.salesOrderId,
+        salesOrderNumber: row.salesOrder.number,
+        customerName: row.salesOrder.customer?.name ?? null,
+        destination: destination(row.salesOrder.shipToAddress),
+        warehouseCode: row.warehouse.code,
+        carrier: row.carrier,
+        trackingNumber: row.trackingNumber,
+        trackingUrl: row.trackingUrl,
+        estimatedTo: row.estimatedTo?.toISOString().slice(0, 10) ?? null,
+        dispatchedAt: row.dispatchedAt,
+        deliveredAt: row.deliveredAt,
+        version: row.version,
+      })),
+      total,
+      page: filter.page,
+      pageSize: filter.pageSize,
+    };
+  }
+}
+
+function receivedBy(proof: unknown): string | null {
+  const value = (proof as { receivedBy?: unknown } | null)?.receivedBy;
+  return typeof value === 'string' ? value : null;
+}
+
+function destination(shipTo: unknown): string | null {
+  const address = shipTo as { district?: unknown; province?: unknown } | null;
+  if (typeof address?.district !== 'string') return null;
+  return typeof address.province === 'string' ? `${address.district}, ${address.province}` : address.district;
 }
