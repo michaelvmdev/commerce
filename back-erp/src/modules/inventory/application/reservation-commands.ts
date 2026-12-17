@@ -11,7 +11,12 @@ import {
   type EcommerceEventOutcome,
 } from '../../../shared/application/ecommerce-events';
 import { CLOCK } from '../../../shared/application/tokens';
-import { RESERVATION_STORE, type ReservationStore } from '../domain/repositories';
+import {
+  type AllocationLineInput,
+  type AllocationOutcome,
+  RESERVATION_STORE,
+  type ReservationStore,
+} from '../domain/repositories';
 
 // ─── Reserva síncrona (única llamada entre sistemas, doc 17 §3.4) ───────────
 
@@ -71,6 +76,40 @@ export class ExpireReservationsHandler implements ICommandHandler<
 
   async execute({ limit }: ExpireReservationsCommand): Promise<{ expired: number }> {
     return { expired: await this.store.expireDue(this.clock.now(), limit) };
+  }
+}
+
+// ─── Asignación a almacén (la pide `sales` al crear el pedido de venta) ──────
+
+export class AllocateOrderStockCommand {
+  constructor(
+    /** Pedido del e-commerce (`external_order_id` de las reservas). */
+    readonly orderId: string,
+    readonly lines: readonly AllocationLineInput[],
+    /** Ubigeo de entrega: decide la cercanía (doc 13 §7.1). */
+    readonly destinationUbigeo: string | null,
+  ) {}
+}
+
+/** Elige el almacén de cada línea de un pedido pagado y pasa su reserva a ese almacén. */
+@CommandHandler(AllocateOrderStockCommand)
+export class AllocateOrderStockHandler implements ICommandHandler<
+  AllocateOrderStockCommand,
+  AllocationOutcome
+> {
+  constructor(
+    @Inject(RESERVATION_STORE) private readonly store: ReservationStore,
+    @Inject(CLOCK) private readonly clock: Clock,
+  ) {}
+
+  async execute(command: AllocateOrderStockCommand): Promise<AllocationOutcome> {
+    if (command.lines.length === 0) return { allocated: [], pending: [], changed: false };
+    return this.store.allocate({
+      orderId: command.orderId,
+      lines: command.lines,
+      destinationUbigeo: command.destinationUbigeo,
+      now: this.clock.now(),
+    });
   }
 }
 

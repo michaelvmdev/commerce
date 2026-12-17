@@ -60,12 +60,14 @@ import {
   ListOrdersQuery,
   type OrderRequester,
 } from '../../application/order-commands';
+import { GetOrderDocumentsQuery, type OrderDocument } from '../../application/order-documents';
 import { type OrderSummary } from '../../application/ports';
 import { type OrderProps } from '../../domain/order';
 import {
   BackofficeOrderResponseDto,
   CheckoutRequestDto,
   ListOrdersQueryDto,
+  OrderDocumentDto,
   OrderListResponseDto,
   OrderParamsDto,
   OrderResponseDto,
@@ -194,6 +196,22 @@ export class StoreOrdersController {
     return OrderResponseDto.from(unwrapOrThrow(result));
   }
 
+  @Get(':orderId/documents')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ summary: 'Boletas, facturas y notas de crédito del pedido (aceptadas por SUNAT)' })
+  @ApiOkResponse({ type: [OrderDocumentDto] })
+  @ApiNotFoundResponse({ description: 'No existe o no es de quien pide' })
+  async documents(
+    @MaybeCustomer() customer: VerifiedCustomer | null,
+    @Param() params: OrderParamsDto,
+    @Headers(CART_TOKEN_HEADER) token?: string,
+  ): Promise<OrderDocumentDto[]> {
+    const result = await this.queries.execute<GetOrderDocumentsQuery, Result<OrderDocument[], DomainError>>(
+      new GetOrderDocumentsQuery(params.orderId, requesterOf(customer, token)),
+    );
+    return unwrapOrThrow(result).map((document) => OrderDocumentDto.from(document));
+  }
+
   @Post(':orderId/cancel')
   @HttpCode(200)
   @Header('Cache-Control', 'no-store')
@@ -249,6 +267,20 @@ export class BackofficeOrdersController {
       new GetOrderQuery(params.orderId, { kind: 'staff', staffId: staff.userId }),
     );
     return BackofficeOrderResponseDto.from(unwrapOrThrow(result));
+  }
+
+  @Get(':orderId/documents')
+  @RequirePermissions(READ)
+  @ApiOperation({ summary: 'Comprobantes electrónicos del pedido emitidos por el ERP' })
+  @ApiOkResponse({ type: [OrderDocumentDto] })
+  async documents(
+    @CurrentStaff() staff: AuthenticatedStaff,
+    @Param() params: OrderParamsDto,
+  ): Promise<OrderDocumentDto[]> {
+    const result = await this.queries.execute<GetOrderDocumentsQuery, Result<OrderDocument[], DomainError>>(
+      new GetOrderDocumentsQuery(params.orderId, { kind: 'staff', staffId: staff.userId }),
+    );
+    return unwrapOrThrow(result).map((document) => OrderDocumentDto.from(document));
   }
 
   @Post(':orderId/cancel')

@@ -3,8 +3,8 @@ import { DomainError, err, ok, type Result } from '@commerce/kernel';
 /**
  * Reservas de stock (doc 13 §6). La de **red** nace al iniciar el pago (llamada síncrona del
  * e-commerce, doc 17 §3.4) sin almacén, vence a los 15 min (doc 12 §6.4) y se confirma con
- * `OrderPaid` o se libera con `OrderCancelled`. Asignar almacén y consumir llegan con `sales`
- * y el despacho.
+ * `OrderPaid` o se libera con `OrderCancelled`. Con el pedido de venta (`sales`) se **asigna** a
+ * un almacén (pasa a ocupar el stock de ese almacén) y el despacho la **consume**.
  */
 export type ReservationStatus = 'soft' | 'confirmed' | 'allocated' | 'consumed' | 'released' | 'expired';
 
@@ -17,6 +17,8 @@ export interface ReservationLine {
   readonly quantity: number;
   readonly status: ReservationStatus;
   readonly expiresAt: Date | null;
+  /** Almacén asignado (null mientras es de red). */
+  readonly warehouseId: string | null;
 }
 
 export interface RequestedLine {
@@ -28,6 +30,10 @@ export interface RequestedLine {
 /** ¿La reserva ocupa stock de red? (las asignadas ocupan el de su almacén). */
 export const holdsNetworkStock = (status: ReservationStatus): boolean =>
   status === 'soft' || status === 'confirmed';
+
+/** ¿Ocupa stock (de red o de un almacén)? Lo que se libera al cancelar el pedido. */
+export const holdsStock = (status: ReservationStatus): boolean =>
+  holdsNetworkStock(status) || status === 'allocated';
 
 export interface ReservationPlan {
   /** Líneas nuevas o vencidas/liberadas que necesitan volver a tomar stock. */
@@ -101,9 +107,9 @@ export function planConfirmation(existing: readonly ReservationLine[]): Confirma
   return { toConfirm, toRehold, demand: sumByVariant(toRehold) };
 }
 
-/** Al cancelarse el pedido: se libera lo que ocupa stock de red (lo asignado lo liberará `sales`). */
+/** Al cancelarse el pedido: se libera lo que ocupa stock, de red o ya asignado a un almacén. */
 export function planRelease(existing: readonly ReservationLine[]): readonly ReservationLine[] {
-  return existing.filter((line) => holdsNetworkStock(line.status));
+  return existing.filter((line) => holdsStock(line.status));
 }
 
 /** Reservas `soft` vencidas que el barrido debe liberar. */

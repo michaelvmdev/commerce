@@ -150,6 +150,8 @@ Decidir **desde qué almacén** se despacha cada línea. Reglas en orden:
 
 Para el MVP con un almacén: la regla 1 basta, pero el motor existe y se prueba con varios.
 
+> **Implementado (fase 3):** `planAllocation` (dominio de `inventory`) con las reglas 1, 2, 3 y 4: elegibles = activos con `sellsOnline` (la cobertura por zona y método queda para cuando haya varios almacenes reales), todo el pedido desde uno si alguno lo cubre, cercanía por coincidencia de Ubigeo (distrito > provincia > departamento), prioridad (mayor primero) y código. Si ninguno cubre todo, cada línea sale del mejor que la cubra **entera** (una línea no se parte) y lo que no cabe queda pendiente (backorder) hasta que `sales` reintente. Disponible del almacén = físico − bloqueado − reservado (el colchón solo aplica a lo que se muestra online). La regla 5 (balance) no se aplica aún.
+
 ### 7.2 Stock por canal
 - Flag por almacén: `sellsOnline`.
 - **Colchón** (*buffer*) por canal: guardar 1–2 unidades por SKU en tiendas físicas para no vender online algo que ya se llevó un cliente presencial (el stock de tienda se desactualiza más rápido).
@@ -322,6 +324,7 @@ Factura del proveedor ─────── conciliación de 3 vías: OC ↔ rec
 3. Preparación         → picking por ubicación (FEFO si hay lotes) → packing
 4. Despacho            → movimiento de salida al costo promedio, reserva consumida,
                           unitCostAtSale guardado, ShipmentDispatched, StockUpdated
+                          (✅ implementado salvo ShipmentDispatched, que llega con `shipping`)
 5. Devolución          → entrada a cuarentena al costo de salida → inspección →
                           disponible (vuelve a vender) o dañado (desmedro / proveedor)
 ```

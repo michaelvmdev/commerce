@@ -137,8 +137,10 @@ export const complaintFiledV1 = defineEvent(
 const orderNumberSchema = z.int().positive();
 
 /**
- * El pedido quedó pagado (cobro aprobado por Culqi). El ERP confirma la reserva de stock y, con
- * `sales`/`billing`/`receivables`, emitirá el comprobante y la cuenta por cobrar a Culqi.
+ * El pedido quedó pagado (cobro aprobado por Culqi). Lleva todo lo que el ERP necesita para el
+ * pedido de venta (doc 15 §1): el ERP confirma la reserva de stock, crea el pedido de venta con su
+ * cliente, lo asigna a un almacén y, con `billing`/`receivables`, emitirá el comprobante y la
+ * cuenta por cobrar a Culqi. No hay `OrderPlaced`: la reserva es síncrona (doc 17 §3.4).
  */
 export const orderPaidV1 = defineEvent(
   'OrderPaid',
@@ -147,10 +149,53 @@ export const orderPaidV1 = defineEvent(
   z.object({
     orderId: z.uuid(),
     orderNumber: orderNumberSchema,
+    placedAt: z.iso.datetime({ offset: true }),
     paidAt: z.iso.datetime({ offset: true }),
     currency: currencySchema,
-    /** Total del pedido con IGV. */
-    totalCents: centsSchema,
+    /** Quién compró (la cuenta es del e-commerce; el ERP guarda lo necesario para facturar). */
+    customer: z.object({
+      ecommerceCustomerId: z.uuid().nullable(),
+      name: z.string().min(1).max(200),
+      email: z.email().max(254),
+      phone: z.string().min(1).max(20),
+    }),
+    /** Datos del comprobante que pidió el cliente (boleta con DNI/CE/pasaporte o factura con RUC). */
+    invoice: z.object({
+      kind: z.enum(['boleta', 'factura']),
+      documentType: z.enum(['dni', 'ce', 'ruc', 'passport']),
+      documentNumber: z.string().min(1).max(20),
+      name: z.string().min(1).max(200),
+      fiscalAddress: z.string().min(1).max(250).nullable(),
+    }),
+    shipTo: z.object({
+      recipientName: z.string().min(1).max(200),
+      phone: z.string().min(1).max(20),
+      ubigeoCode: z.string().regex(/^\d{6}$/),
+      department: z.string().min(1).max(60),
+      province: z.string().min(1).max(60),
+      district: z.string().min(1).max(60),
+      addressLine1: z.string().min(1).max(250),
+      addressLine2: z.string().min(1).max(250).nullable(),
+      reference: z.string().min(1).max(250).nullable(),
+    }),
+    shipping: z.object({
+      methodCode: z.string().min(1).max(40),
+      methodName: z.string().min(1).max(120),
+      priceCents: centsSchema,
+      discountCents: centsSchema,
+      estimatedFrom: z.iso.date().nullable(),
+      estimatedTo: z.iso.date().nullable(),
+    }),
+    /** Montos con IGV incluido (céntimos); `taxCents` es el IGV contenido en el total. */
+    totals: z.object({
+      itemsSubtotalCents: centsSchema,
+      itemsDiscountCents: centsSchema,
+      orderDiscountCents: centsSchema,
+      shippingCents: centsSchema,
+      shippingDiscountCents: centsSchema,
+      taxCents: centsSchema,
+      totalCents: centsSchema,
+    }),
     payment: z.object({
       paymentId: z.uuid(),
       provider: z.literal('culqi'),
@@ -166,13 +211,25 @@ export const orderPaidV1 = defineEvent(
       /** Comisión de Culqi si el cargo la informó (base de la cuenta por cobrar). */
       feeCents: centsSchema.nullable(),
     }),
+    /** Líneas con el precio efectivo: los descuentos del pedido ya vienen prorrateados (doc 03 §7). */
     lines: z
       .array(
         z.object({
           orderLineId: z.uuid(),
           variantId: z.uuid().nullable(),
           sku: z.string().min(1).max(60),
+          description: z.string().min(1).max(250),
           quantity: z.int().positive(),
+          /** Precio unitario de lista con IGV. */
+          unitPriceCents: centsSchema,
+          discountCents: centsSchema,
+          /** Total efectivo de la línea con IGV (cantidad × precio − descuentos). */
+          totalCents: centsSchema,
+          taxCategory: taxCategorySchema,
+          taxCents: centsSchema,
+          isGift: z.boolean(),
+          /** Valor referencial de un regalo (para el comprobante). */
+          referenceUnitPriceCents: centsSchema.nullable(),
         }),
       )
       .min(1),
@@ -192,6 +249,48 @@ export const orderCancelledV1 = defineEvent(
     cancelledAt: z.iso.datetime({ offset: true }),
     /** true si hubo cobro (ya devuelto por completo). */
     wasPaid: z.boolean(),
+  }),
+);
+
+// ─── ERP → e-commerce: comprobantes (fase 3) ────────────────────────────────
+
+const billingDocTypeSchema = z.enum(['boleta', 'factura', 'nota_credito', 'nota_debito']);
+const invoiceSeriesSchema = z.string().regex(/^[A-Z0-9]{4}$/);
+
+/**
+ * Comprobante electrónico del pedido válido ante SUNAT (aceptado, con o sin observaciones): la
+ * boleta o factura al pagarse, o la nota de crédito que la anula o devuelve (doc 15 §14). El
+ * e-commerce lo proyecta en el pedido y se lo envía al cliente. Los enlaces son del PSE.
+ */
+export const invoiceIssuedV1 = defineEvent(
+  'InvoiceIssued',
+  1,
+  'erp',
+  z.object({
+    invoiceId: z.uuid(),
+    orderId: z.uuid(),
+    docType: billingDocTypeSchema,
+    series: invoiceSeriesSchema,
+    number: z.int().positive(),
+    issueDate: z.iso.date(),
+    issuedAt: z.iso.datetime({ offset: true }),
+    currency: currencySchema,
+    totalCents: centsSchema,
+    taxCents: centsSchema,
+    sunatStatus: z.enum(['accepted', 'observed']),
+    pdfUrl: z.url().nullable(),
+    xmlUrl: z.url().nullable(),
+    /** Comprobante que modifica una nota. */
+    reference: z
+      .object({
+        invoiceId: z.uuid(),
+        docType: billingDocTypeSchema,
+        series: invoiceSeriesSchema,
+        number: z.int().positive(),
+      })
+      .nullable(),
+    /** Motivo de la nota. */
+    reason: z.string().min(1).max(250).nullable(),
   }),
 );
 
@@ -299,6 +398,7 @@ export const integrationEventSchemas = {
   'ComplaintFiled@1': complaintFiledV1,
   'OrderPaid@1': orderPaidV1,
   'OrderCancelled@1': orderCancelledV1,
+  'InvoiceIssued@1': invoiceIssuedV1,
   'ApprovalRequested@1': approvalRequestedV1,
   'ApprovalWithdrawn@1': approvalWithdrawnV1,
   'ApprovalDecided@1': approvalDecidedV1,
@@ -315,6 +415,7 @@ export type SettingsChangedV1 = z.infer<typeof settingsChangedV1>;
 export type ComplaintFiledV1 = z.infer<typeof complaintFiledV1>;
 export type OrderPaidV1 = z.infer<typeof orderPaidV1>;
 export type OrderCancelledV1 = z.infer<typeof orderCancelledV1>;
+export type InvoiceIssuedV1 = z.infer<typeof invoiceIssuedV1>;
 export type ApprovalRequestedV1 = z.infer<typeof approvalRequestedV1>;
 export type ApprovalWithdrawnV1 = z.infer<typeof approvalWithdrawnV1>;
 export type ApprovalDecidedV1 = z.infer<typeof approvalDecidedV1>;

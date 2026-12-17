@@ -134,8 +134,8 @@ erDiagram
 | `SettingsChanged` | ERP → e-commerce | Parámetros que la tienda necesita (IGV vigente, políticas) |
 | `CustomerAnonymized` | e-commerce → ERP | Documento del cliente; el ERP conserva lo fiscal y anonimiza lo demás |
 | `StockUpdated` | ERP → e-commerce | SKU, disponible, `version`. ✅ Implementado: lotes de hasta 200 variantes con disponible online, estado (`in_stock`/`low_stock`/`out_of_stock`) y `version` del resumen; el e-commerce lo proyecta en `variant_availability` |
-| `OrderPlaced` | e-commerce → ERP | Pedido, líneas con precio efectivo y ajustes **prorrateados**, regalos, dirección, datos del comprobante |
-| `OrderPaid` / `OrderCancelled` | e-commerce → ERP | Pedido, montos, motivo. ✅ Implementados: `OrderPaid@1` lleva el cobro (id del cargo, método, marca, últimos 4, cuotas, comisión) y las líneas; `OrderCancelled@1` el motivo, quién canceló y si estaba pagado. Hoy el ERP los usa para confirmar y liberar la reserva de stock |
+| ~~`OrderPlaced`~~ | — | **No se usa**: la reserva de stock es síncrona antes de cobrar (doc 17 §3.4) y el ERP solo necesita el pedido una vez pagado, así que `OrderPaid@1` lleva el pedido completo |
+| `OrderPaid` / `OrderCancelled` | e-commerce → ERP | ✅ Implementados. `OrderPaid@1` lleva el pedido completo: cliente, datos del comprobante (boleta/factura, documento, razón social, dirección fiscal), dirección de entrega con Ubigeo, método de envío con fechas estimadas, totales, cobro (id del cargo, método, marca, últimos 4, cuotas, comisión) y líneas con precio efectivo, descuentos **prorrateados**, IGV y regalos. `OrderCancelled@1` lleva el motivo, quién canceló y si estaba pagado. En el ERP, `sales` crea, abastece o anula el pedido de venta e `inventory` confirma o libera la reserva |
 | `ShipmentDispatched` / `ShipmentDelivered` | ERP → e-commerce | Envío, courier, tracking, ítems |
 | `InvoiceIssued` | ERP → e-commerce | Pedido, tipo, serie-correlativo, URL de PDF/XML |
 | `ReturnRequested` | e-commerce → ERP | Devolución, ítems, motivo |

@@ -16,6 +16,7 @@ import {
 import { PageMetaDto, PaginationQueryDto } from '../../../../shared/infrastructure/http/pagination';
 import { AddressRequestDto } from '../../../customers/infrastructure/http/address-dtos';
 import { type CheckoutRequest } from '../../application/checkout';
+import { type OrderDocument } from '../../application/order-documents';
 import { type OrderSummary } from '../../application/ports';
 import { type OrderProps, type OrderStatus } from '../../domain/order';
 
@@ -413,6 +414,36 @@ export class OrderListResponseDto extends PageMetaDto {
       pageSize: query.pageSize,
       total: result.total,
       items: result.items.map((item) => ({ ...item })),
+    };
+  }
+}
+
+// ─── Comprobantes electrónicos (del ERP) ──────────────────────────────────────
+
+export class OrderDocumentDto {
+  @ApiProperty({ format: 'uuid' }) id!: string;
+  @ApiProperty({ enum: ['boleta', 'factura', 'nota_credito', 'nota_debito'] }) docType!: string;
+  @ApiProperty({ example: 'B001' }) series!: string;
+  @ApiProperty({ example: 7 }) number!: number;
+  @ApiProperty({ example: 'B001-00000007' }) fullNumber!: string;
+  @ApiProperty() issuedAt!: Date;
+  @ApiProperty({ description: 'Céntimos, IGV incluido' }) totalCents!: number;
+  @ApiProperty({ enum: ['accepted', 'observed'] }) sunatStatus!: string;
+  @ApiProperty({ nullable: true, type: String }) pdfUrl!: string | null;
+  @ApiProperty({ nullable: true, type: String }) xmlUrl!: string | null;
+
+  static from(document: OrderDocument): OrderDocumentDto {
+    return {
+      id: document.id,
+      docType: document.docType,
+      series: document.series,
+      number: document.number,
+      fullNumber: `${document.series}-${String(document.number).padStart(8, '0')}`,
+      issuedAt: document.issuedAt,
+      totalCents: document.totalCents,
+      sunatStatus: document.sunatStatus,
+      pdfUrl: document.pdfUrl,
+      xmlUrl: document.xmlUrl,
     };
   }
 }

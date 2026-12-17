@@ -9,6 +9,7 @@ import {
 } from './application/inventory-commands';
 import { INVENTORY_READ_MODEL } from './application/queries';
 import {
+  AllocateOrderStockHandler,
   ExpireReservationsHandler,
   InventoryOrderEvents,
   ReserveStockHandler,
@@ -32,7 +33,8 @@ import { PrismaInventoryReadModel } from './infrastructure/persistence/prisma-in
 /**
  * Inventario (doc 13): almacenes, documentos que mueven stock por un ledger inmutable con costo
  * promedio ponderado, ajustes aprobados con `approvals`, disponible online (`StockUpdated` al
- * outbox) y la reserva síncrona que el e-commerce pide antes de cobrar.
+ * outbox), la reserva síncrona que el e-commerce pide antes de cobrar y la asignación a almacén
+ * de los pedidos pagados (`AllocateOrderStockCommand`, la usa `sales`).
  */
 @Module({
   imports: [CqrsModule],
@@ -45,13 +47,16 @@ import { PrismaInventoryReadModel } from './infrastructure/persistence/prisma-in
     AddLocationHandler,
     ReserveStockHandler,
     ExpireReservationsHandler,
+    AllocateOrderStockHandler,
     InventoryOrderEvents,
     { provide: WAREHOUSE_REPOSITORY, useClass: PrismaWarehouseRepository },
     { provide: INVENTORY_DOCUMENT_REPOSITORY, useClass: PrismaInventoryDocumentRepository },
-    { provide: STOCK_LEDGER, useClass: PrismaStockLedger },
+    PrismaStockLedger,
+    { provide: STOCK_LEDGER, useExisting: PrismaStockLedger },
     { provide: RESERVATION_STORE, useClass: PrismaReservationStore },
     { provide: INVENTORY_READ_MODEL, useClass: PrismaInventoryReadModel },
   ],
-  exports: [InventoryOrderEvents],
+  // `sales` contabiliza la salida por venta con el mismo ledger, dentro de su transacción.
+  exports: [InventoryOrderEvents, PrismaStockLedger],
 })
 export class InventoryModule {}

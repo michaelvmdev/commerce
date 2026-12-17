@@ -23,9 +23,13 @@ import {
 import { SignedHttpEventDelivery } from './infrastructure/http/signed-http-event-delivery';
 import { PrismaOutboxStore } from './infrastructure/persistence/prisma-outbox.store';
 import { ApprovalsModule } from '../approvals/approvals.module';
+import { BillingModule } from '../billing/billing.module';
+import { BillingOrderEvents } from '../billing/application/billing-commands';
 import { EcommerceApprovalEvents } from '../approvals/application/ecommerce-approval-events';
 import { InventoryModule } from '../inventory/inventory.module';
 import { InventoryOrderEvents } from '../inventory/application/reservation-commands';
+import { SalesModule } from '../sales/sales.module';
+import { SalesOrderEvents } from '../sales/application/sales-commands';
 import { ReceiveEcommerceEvent } from './application/receive-ecommerce-event';
 import { EcommerceEventsController } from './infrastructure/http/ecommerce-events.controller';
 
@@ -38,14 +42,22 @@ const vercelBackgroundTasks: BackgroundTasks = { run: (task) => void waitUntil(t
  * la firma y reparte cada evento al módulo que lo consume (al sumar un consumidor, agregarlo aquí).
  */
 @Module({
-  imports: [ApprovalsModule, InventoryModule],
+  imports: [ApprovalsModule, InventoryModule, SalesModule, BillingModule],
   controllers: [OutboxRelayController, EcommerceEventsController],
   providers: [
     {
       provide: ReceiveEcommerceEvent,
-      inject: [EcommerceApprovalEvents, InventoryOrderEvents],
-      useFactory: (approvals: EcommerceApprovalEvents, inventory: InventoryOrderEvents) =>
-        new ReceiveEcommerceEvent([approvals, inventory]),
+      inject: [EcommerceApprovalEvents, SalesOrderEvents, InventoryOrderEvents, BillingOrderEvents],
+      // Orden de reparto: ventas antes que inventario (la cancelación de algo despachado se
+      // rechaza sin liberar stock; el pago crea el pedido y asigna almacén, y luego inventario
+      // confirma lo que quedó como reserva de red) y facturación al final (necesita el pedido de
+      // venta; si falla, lo anterior ya quedó hecho y el reintento lo ve como repetido).
+      useFactory: (
+        approvals: EcommerceApprovalEvents,
+        sales: SalesOrderEvents,
+        inventory: InventoryOrderEvents,
+        billing: BillingOrderEvents,
+      ) => new ReceiveEcommerceEvent([approvals, sales, inventory, billing]),
     },
     { provide: OUTBOX_STORE, useClass: PrismaOutboxStore },
     { provide: BACKGROUND_TASKS, useValue: vercelBackgroundTasks },

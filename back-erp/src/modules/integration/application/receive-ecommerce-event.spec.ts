@@ -90,4 +90,37 @@ describe('ReceiveEcommerceEvent', () => {
       error: { code: 'integration.unsupported_event', details: { eventType: 'ApprovalWithdrawn' } },
     });
   });
+
+  it('reparte el evento a todos sus consumidores en orden y combina el resultado', async () => {
+    const calls: string[] = [];
+    const consumer = (name: string, outcome: 'applied' | 'duplicate' | 'stale'): EcommerceEventHandler => ({
+      eventTypes: ['ApprovalRequested'],
+      handle: async () => {
+        calls.push(name);
+        return ok(outcome);
+      },
+    });
+    const run = async (...outcomes: ('applied' | 'duplicate' | 'stale')[]) => {
+      const receiver = new ReceiveEcommerceEvent(outcomes.map((outcome, i) => consumer(`c${i}`, outcome)));
+      const result = await receiver.execute(requested());
+      return result.ok ? result.value.outcome : null;
+    };
+    expect(await run('duplicate', 'applied')).toBe('applied');
+    expect(calls).toEqual(['c0', 'c1']);
+    expect(await run('stale', 'duplicate')).toBe('duplicate');
+    expect(await run('stale', 'stale')).toBe('stale');
+
+    // Si uno falla, los siguientes no corren (el reintento vuelve a pasar por todos).
+    calls.length = 0;
+    const failing: EcommerceEventHandler = {
+      eventTypes: ['ApprovalRequested'],
+      handle: async () => {
+        calls.push('failing');
+        return err(DomainError.conflict('later', 'Aún no'));
+      },
+    };
+    const receiver = new ReceiveEcommerceEvent([failing, consumer('after', 'applied')]);
+    expect((await receiver.execute(requested())).ok).toBe(false);
+    expect(calls).toEqual(['failing']);
+  });
 });

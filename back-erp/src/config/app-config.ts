@@ -45,6 +45,8 @@ export const envSchema = z
     OUTBOX_RELAY_AFTER_REQUEST: z.stringbool().default(true),
     /** Lo envía Vercel Cron en `Authorization: Bearer …` (≥ 16 caracteres). */
     CRON_SECRET: z.string().min(16).optional(),
+    /** Enviar al PSE justo después de emitir un comprobante (además del Cron). */
+    BILLING_SUBMIT_AFTER_ISSUE: z.stringbool().default(true),
   })
   .superRefine((env, ctx) => {
     if (env.ECOMMERCE_EVENTS_URL !== undefined && env.INTEGRATION_EVENTS_SECRET === undefined) {
@@ -91,6 +93,9 @@ export class AppConfig {
     readonly relayAfterRequest: boolean;
     readonly cronSecret: string | null;
   };
+  readonly billing: {
+    readonly submitAfterIssue: boolean;
+  };
 
   constructor(env: Env) {
     this.nodeEnv = env.NODE_ENV;
@@ -123,6 +128,7 @@ export class AppConfig {
       relayAfterRequest: env.OUTBOX_RELAY_AFTER_REQUEST,
       cronSecret: env.CRON_SECRET ?? null,
     };
+    this.billing = { submitAfterIssue: env.BILLING_SUBMIT_AFTER_ISSUE };
   }
 
   get isProduction(): boolean {

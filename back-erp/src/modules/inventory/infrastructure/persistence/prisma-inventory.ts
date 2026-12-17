@@ -20,6 +20,8 @@ import {
 } from '../../domain/inventory-document';
 import { type BalanceKey, balanceKey, planPosting } from '../../domain/posting';
 import {
+  type AllocationLineInput,
+  type AllocationOutcome,
   type ConfirmOutcome,
   type InventoryDocumentRepository,
   type ReservationStore,
@@ -28,7 +30,9 @@ import {
   type WarehouseInfo,
   type WarehouseRepository,
 } from '../../domain/repositories';
+import { type AllocationCandidate, planAllocation } from '../../domain/allocation';
 import {
+  holdsNetworkStock,
   planConfirmation,
   planRelease,
   planReservation,
@@ -363,10 +367,30 @@ export class PrismaStockLedger implements StockLedger {
     postedBy: StaffRef,
     now: Date,
   ): Promise<Result<void, DomainError>> {
+    return this.prisma.$transaction(async (tx) => {
+      const posted = await this.postIn(tx, document, expectedVersion, postedBy, now);
+      return posted.ok ? ok(undefined) : posted;
+    });
+  }
+
+  /**
+   * Contabiliza dentro de una transacción ajena (el despacho de `sales` escribe el envío y el
+   * pedido de venta en la misma). `consumedReservations` son reservas asignadas a este almacén que
+   * la salida consume: dejan de ocupar `warehouse_stocks.reserved`. Devuelve los movimientos con su
+   * costo (el costo de venta de cada línea).
+   */
+  async postIn(
+    tx: Tx,
+    document: InventoryDocument,
+    expectedVersion: number | null,
+    postedBy: StaffRef,
+    now: Date,
+    consumedReservations: readonly { id: string; variantId: string; quantity: number }[] = [],
+  ): Promise<Result<readonly PostedMovement[], DomainError>> {
     const props = document.snapshot();
     const variantIds = sortedUnique(props.lines.map((line) => line.variantId));
     const locationIds = sortedUnique(props.lines.map((line) => line.locationId));
-    return this.prisma.$transaction(async (tx) => {
+    {
       // 1. Bloqueos: valorización por SKU (serializa todo lo que mueve ese SKU) y saldos.
       await tx.$executeRaw`
         INSERT INTO stock_valuations (variant_id)
@@ -402,6 +426,39 @@ export class PrismaStockLedger implements StockLedger {
         balance: (key: BalanceKey) => balances.get(balanceKey(key)) ?? 0,
       });
       if (!plan.ok) return plan;
+
+      // Lo reservado para pedidos no se ajusta ni se bloquea: el disponible del almacén no puede
+      // quedar por debajo de sus reservas (salvo las que esta salida consume).
+      const availableDelta = new Map<string, number>();
+      for (const movement of plan.value.movements) {
+        const delta =
+          (movement.toStatus === 'available' ? movement.quantity : 0) -
+          (movement.fromStatus === 'available' ? movement.quantity : 0);
+        availableDelta.set(movement.variantId, (availableDelta.get(movement.variantId) ?? 0) + delta);
+      }
+      const consumedByVariant = sumByVariant(consumedReservations);
+      const stockRows = await tx.$queryRaw<
+        { variant_id: string; on_hand: Prisma.Decimal; blocked: Prisma.Decimal; reserved: Prisma.Decimal }[]
+      >`
+        SELECT variant_id, on_hand, blocked, reserved FROM warehouse_stocks
+        WHERE warehouse_id = ${props.warehouseId}::uuid AND variant_id = ANY(${variantIds}::uuid[])
+        ORDER BY variant_id FOR UPDATE`;
+      const overReserved = stockRows
+        .filter(
+          (row) =>
+            Number(row.on_hand) - Number(row.blocked) + (availableDelta.get(row.variant_id) ?? 0) <
+            Number(row.reserved) - (consumedByVariant.get(row.variant_id) ?? 0),
+        )
+        .map((row) => row.variant_id);
+      if (overReserved.length > 0) {
+        return err(
+          DomainError.businessRule(
+            'inventory.stock_reserved',
+            'Parte de ese stock está reservada para pedidos pagados',
+            { variantIds: overReserved },
+          ),
+        );
+      }
       const posted = document.markPosted(postedBy, now);
       if (!posted.ok) return posted;
 
@@ -450,6 +507,12 @@ export class PrismaStockLedger implements StockLedger {
           },
         });
       }
+      // Lo reservado que sale deja de ocupar el almacén antes de bajar el físico (reservado ≤ disponible).
+      for (const [variantId, quantity] of sumByVariant(consumedReservations)) {
+        await tx.$executeRaw`
+          UPDATE warehouse_stocks SET reserved = GREATEST(0, reserved - ${quantity}), updated_at = now()
+          WHERE variant_id = ${variantId}::uuid AND warehouse_id = ${props.warehouseId}::uuid`;
+      }
       await tx.$executeRaw`
         INSERT INTO warehouse_stocks (variant_id, warehouse_id, on_hand, blocked)
         SELECT b.variant_id, b.warehouse_id, SUM(b.quantity),
@@ -460,15 +523,36 @@ export class PrismaStockLedger implements StockLedger {
         ON CONFLICT (variant_id, warehouse_id) DO UPDATE
           SET on_hand = EXCLUDED.on_hand, blocked = EXCLUDED.blocked,
               version = warehouse_stocks.version + 1, updated_at = now()`;
+      if (consumedReservations.length > 0) {
+        await tx.stockReservation.updateMany({
+          where: { id: { in: consumedReservations.map((reservation) => reservation.id) } },
+          data: { status: 'consumed', consumedAt: now },
+        });
+      }
 
       // 4. Disponible online y `StockUpdated` para la tienda.
       await ensureSummaries(tx, variantIds);
       await lockSummaries(tx, variantIds);
       const changes = await refreshOnlineAvailable(tx, variantIds);
       await publishStockChanges(tx, changes, this.ids, now);
-      return ok(undefined);
-    });
+      return ok(
+        plan.value.movements.map((movement) => ({
+          lineId: movement.lineId,
+          variantId: movement.variantId,
+          quantity: movement.quantity,
+          unitCostCents: movement.unitCostCents,
+        })),
+      );
+    }
   }
+}
+
+/** Movimiento contabilizado con su costo (céntimos sin IGV, con decimales). */
+export interface PostedMovement {
+  readonly lineId: string;
+  readonly variantId: string;
+  readonly quantity: number;
+  readonly unitCostCents: number;
 }
 
 // ─── Reservas ────────────────────────────────────────────────────────────────
@@ -480,6 +564,7 @@ interface ReservationRow {
   quantity: Prisma.Decimal;
   status: ReservationStatus;
   expires_at: Date | null;
+  warehouse_id: string | null;
 }
 
 const toLine = (row: ReservationRow): ReservationLine => ({
@@ -489,6 +574,7 @@ const toLine = (row: ReservationRow): ReservationLine => ({
   quantity: Number(row.quantity),
   status: row.status,
   expiresAt: row.expires_at,
+  warehouseId: row.warehouse_id,
 });
 
 const sumByVariant = (
@@ -512,7 +598,7 @@ export class PrismaReservationStore implements ReservationStore {
 
   private async lockOrder(tx: Tx, orderId: string): Promise<ReservationLine[]> {
     const rows = await tx.$queryRaw<ReservationRow[]>`
-      SELECT id, external_order_line_id, variant_id, quantity, status, expires_at
+      SELECT id, external_order_line_id, variant_id, quantity, status, expires_at, warehouse_id
       FROM stock_reservations
       WHERE channel = ${CHANNEL} AND external_order_id = ${orderId}
       ORDER BY external_order_line_id FOR UPDATE`;
@@ -628,7 +714,7 @@ export class PrismaReservationStore implements ReservationStore {
   async expireDue(now: Date, limit: number): Promise<number> {
     return this.prisma.$transaction(async (tx) => {
       const rows = await tx.$queryRaw<ReservationRow[]>`
-        SELECT id, external_order_line_id, variant_id, quantity, status, expires_at
+        SELECT id, external_order_line_id, variant_id, quantity, status, expires_at, warehouse_id
         FROM stock_reservations
         WHERE status = 'soft' AND expires_at <= ${now}
         ORDER BY expires_at LIMIT ${limit}
@@ -639,6 +725,112 @@ export class PrismaReservationStore implements ReservationStore {
     });
   }
 
+  async allocate(input: {
+    orderId: string;
+    lines: readonly AllocationLineInput[];
+    destinationUbigeo: string | null;
+    now: Date;
+  }): Promise<AllocationOutcome> {
+    return this.prisma.$transaction(async (tx) => {
+      // 1. Reservas del pedido (las que ya tienen almacén solo se informan).
+      const existing = new Map(
+        (await this.lockOrder(tx, input.orderId)).map((line) => [line.orderLineId, line]),
+      );
+      const done: { orderLineId: string; warehouseId: string }[] = [];
+      const todo: AllocationLineInput[] = [];
+      for (const line of input.lines) {
+        const current = existing.get(line.orderLineId);
+        const warehouseId = current?.warehouseId ?? null;
+        if (warehouseId !== null && (current?.status === 'allocated' || current?.status === 'consumed')) {
+          done.push({ orderLineId: line.orderLineId, warehouseId });
+        } else {
+          todo.push(line);
+        }
+      }
+      if (todo.length === 0) return { allocated: done, pending: [], changed: false };
+
+      // 2. Stock libre por almacén elegible (activo y que vende online), bloqueado en orden.
+      const variantIds = sortedUnique(todo.map((line) => line.variantId));
+      const warehouses = await tx.warehouse.findMany({
+        where: { isActive: true, sellsOnline: true },
+        select: { id: true, code: true, priority: true, ubigeoCode: true },
+      });
+      const rows = await tx.$queryRaw<{ variant_id: string; warehouse_id: string; free: Prisma.Decimal }[]>`
+        SELECT ws.variant_id, ws.warehouse_id, ws.on_hand - ws.blocked - ws.reserved AS free
+        FROM warehouse_stocks ws
+        JOIN warehouses w ON w.id = ws.warehouse_id
+        WHERE ws.variant_id = ANY(${variantIds}::uuid[]) AND w.is_active AND w.sells_online
+        ORDER BY ws.variant_id, ws.warehouse_id
+        FOR UPDATE OF ws`;
+      const candidates: AllocationCandidate[] = warehouses.map((warehouse) => ({
+        warehouseId: warehouse.id,
+        code: warehouse.code,
+        priority: warehouse.priority,
+        ubigeoCode: warehouse.ubigeoCode,
+        available: new Map(
+          rows
+            .filter((row) => row.warehouse_id === warehouse.id)
+            .map((row) => [row.variant_id, Number(row.free)]),
+        ),
+      }));
+      const plan = planAllocation(
+        todo.map((line) => ({ key: line.orderLineId, variantId: line.variantId, quantity: line.quantity })),
+        candidates,
+        input.destinationUbigeo,
+      );
+      if (plan.assignments.size === 0) {
+        return { allocated: done, pending: [...plan.pending], changed: false };
+      }
+
+      // 3. La reserva pasa al almacén: sale de la red (si la ocupaba) y ocupa el stock del almacén.
+      const networkDeltas = new Map<string, number>();
+      const allocated = todo.filter((line) => plan.assignments.has(line.orderLineId));
+      for (const line of [...allocated].sort((a, b) =>
+        `${a.variantId}|${plan.assignments.get(a.orderLineId)}`.localeCompare(
+          `${b.variantId}|${plan.assignments.get(b.orderLineId)}`,
+        ),
+      )) {
+        const warehouseId = plan.assignments.get(line.orderLineId) as string;
+        const current = existing.get(line.orderLineId);
+        if (current !== undefined && holdsNetworkStock(current.status)) {
+          networkDeltas.set(line.variantId, (networkDeltas.get(line.variantId) ?? 0) - current.quantity);
+        }
+        await tx.$executeRaw`
+          INSERT INTO stock_reservations
+            (id, variant_id, warehouse_id, quantity, status, channel, external_order_id,
+             external_order_line_id, sales_order_line_id, allocated_at, confirmed_at)
+          VALUES (${this.ids.next()}::uuid, ${line.variantId}::uuid, ${warehouseId}::uuid, ${line.quantity},
+                  'allocated', ${CHANNEL}, ${input.orderId}, ${line.orderLineId},
+                  ${line.salesOrderLineId}::uuid, ${input.now}, ${input.now})
+          ON CONFLICT (channel, external_order_line_id) DO UPDATE
+            SET status = 'allocated', warehouse_id = EXCLUDED.warehouse_id, quantity = EXCLUDED.quantity,
+                sales_order_line_id = EXCLUDED.sales_order_line_id, allocated_at = EXCLUDED.allocated_at,
+                confirmed_at = COALESCE(stock_reservations.confirmed_at, EXCLUDED.confirmed_at),
+                expires_at = NULL, released_at = NULL, release_reason = NULL, updated_at = now()`;
+        await tx.$executeRaw`
+          UPDATE warehouse_stocks SET reserved = reserved + ${line.quantity}, updated_at = now()
+          WHERE variant_id = ${line.variantId}::uuid AND warehouse_id = ${warehouseId}::uuid`;
+      }
+      const touched = sortedUnique(allocated.map((line) => line.variantId));
+      await ensureSummaries(tx, touched);
+      await lockSummaries(tx, touched);
+      await addNetworkReserved(tx, networkDeltas);
+      const changes = await refreshOnlineAvailable(tx, touched);
+      await publishStockChanges(tx, changes, this.ids, input.now);
+      return {
+        allocated: [
+          ...done,
+          ...allocated.map((line) => ({
+            orderLineId: line.orderLineId,
+            warehouseId: plan.assignments.get(line.orderLineId) as string,
+          })),
+        ],
+        pending: [...plan.pending],
+        changed: true,
+      };
+    });
+  }
+
   private async free(
     tx: Tx,
     lines: readonly ReservationLine[],
@@ -646,9 +838,21 @@ export class PrismaReservationStore implements ReservationStore {
     reason: string,
     now: Date,
   ): Promise<void> {
-    const deltas = sumByVariant(lines, -1);
-    await lockSummaries(tx, sortedUnique(deltas.keys()));
-    const changes: StockChange[] = await addNetworkReserved(tx, deltas);
+    const network = lines.filter((line) => holdsNetworkStock(line.status));
+    const allocated = lines.filter((line) => line.status === 'allocated' && line.warehouseId !== null);
+    // Lo asignado libera el stock de su almacén (bloqueos: warehouse_stocks antes que resúmenes).
+    for (const line of [...allocated].sort((a, b) =>
+      `${a.variantId}|${a.warehouseId}`.localeCompare(`${b.variantId}|${b.warehouseId}`),
+    )) {
+      await tx.$executeRaw`
+        UPDATE warehouse_stocks SET reserved = GREATEST(0, reserved - ${line.quantity}), updated_at = now()
+        WHERE variant_id = ${line.variantId}::uuid AND warehouse_id = ${line.warehouseId}::uuid`;
+    }
+    const deltas = sumByVariant(network, -1);
+    const variantIds = sortedUnique(lines.map((line) => line.variantId));
+    await lockSummaries(tx, variantIds);
+    let changes: StockChange[] = await addNetworkReserved(tx, deltas);
+    if (allocated.length > 0) changes = await refreshOnlineAvailable(tx, variantIds);
     await tx.stockReservation.updateMany({
       where: { id: { in: lines.map((line) => line.id) } },
       data: {

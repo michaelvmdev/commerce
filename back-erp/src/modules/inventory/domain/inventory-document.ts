@@ -5,7 +5,7 @@ export const STOCK_STATUSES = ['available', 'quarantine', 'damaged', 'expired'] 
 export type StockStatus = (typeof STOCK_STATUSES)[number];
 
 /**
- * Documentos que mueven stock implementados hoy (doc 13 §4.2). Recepciones de compra, despachos,
+ * Documentos que mueven stock implementados hoy (doc 13 §4.2). Recepciones de compra,
  * devoluciones, transferencias y conteos llegan con sus módulos y usan el mismo motor.
  */
 export const DOCUMENT_TYPES = [
@@ -16,8 +16,14 @@ export const DOCUMENT_TYPES = [
   'theft',
   'internal_consumption',
   'status_change',
+  'sale_shipment',
 ] as const;
 export type InventoryDocumentType = (typeof DOCUMENT_TYPES)[number];
+
+/** Los que el personal crea a mano en `/inventory/documents`; la salida por venta la crea el despacho. */
+export const MANUAL_DOCUMENT_TYPES = DOCUMENT_TYPES.filter(
+  (type): type is Exclude<InventoryDocumentType, 'sale_shipment'> => type !== 'sale_shipment',
+);
 
 export type InventoryDocumentStatus = 'pending_approval' | 'posted' | 'cancelled';
 export type MovementDirection = 'in' | 'out' | 'none';
@@ -32,8 +38,9 @@ export const ADJUSTMENT_TYPES: readonly InventoryDocumentType[] = [
 ];
 export const APPROVAL_DOCUMENT_TYPE = 'inventory_adjustment';
 
-/** Salidas que solo bajan stock (merma, desmedro, robo, consumo interno). */
+/** Salidas que solo bajan stock (venta, merma, desmedro, robo, consumo interno). */
 const OUTBOUND_TYPES: readonly InventoryDocumentType[] = [
+  'sale_shipment',
   'shrinkage',
   'damage',
   'theft',
@@ -121,6 +128,8 @@ const invalid = (code: string, message: string, details?: Record<string, unknown
 /** Código SUNAT de «tipo de operación» (tabla 12) para el kardex; ⚠️ validar con el contador. */
 export function sunatOperationType(type: InventoryDocumentType): string | null {
   switch (type) {
+    case 'sale_shipment':
+      return '01';
     case 'initial_balance':
       return '16';
     case 'shrinkage':
@@ -343,7 +352,7 @@ function buildLine(
   }
   if (OUTBOUND_TYPES.includes(type)) {
     if (line.direction === 'in') {
-      return invalid('inventory.invalid_direction', 'Este ajuste solo admite salidas', at);
+      return invalid('inventory.invalid_direction', 'Este documento solo admite salidas', at);
     }
     return ok({
       ...base,

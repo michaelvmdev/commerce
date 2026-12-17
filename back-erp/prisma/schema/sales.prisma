@@ -203,6 +203,10 @@ model SalesOrder {
   invoiceKind        InvoiceKind      @default(boleta) @map("invoice_kind")
   shipToAddress      Json?            @map("ship_to_address")
   invoiceData        Json?            @map("invoice_data")
+  /// Cobro del canal (proveedor, método, cargo, monto, comisión).
+  payment            Json?
+  /// Método de envío elegido por el cliente: código, nombre, precio, descuento y fechas estimadas.
+  shipping           Json?
   itemsSubtotalCents BigInt           @default(0) @map("items_subtotal_cents")
   discountCents      BigInt           @default(0) @map("discount_cents")
   shippingCents      BigInt           @default(0) @map("shipping_cents")
@@ -233,7 +237,7 @@ model SalesOrder {
   @@map("sales_orders")
 }
 
-/// Línea con precio efectivo y descuentos YA PRORRATEADOS (llegan en OrderPlaced).
+/// Línea con precio efectivo y descuentos YA PRORRATEADOS (llegan en OrderPaid).
 model SalesOrderLine {
   id                      String      @id @default(uuid(7)) @db.Uuid
   salesOrderId            String      @map("sales_order_id") @db.Uuid
@@ -355,6 +359,7 @@ model ShipmentItem {
   lot            Lot?           @relation(fields: [lotId], references: [id])
   serialNumber   SerialNumber?  @relation(fields: [serialNumberId], references: [id])
 
+  @@unique([shipmentId, salesOrderLineId])
   @@map("shipment_items")
 }
 

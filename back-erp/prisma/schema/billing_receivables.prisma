@@ -89,6 +89,12 @@ model Invoice {
   cdrFileId            String?           @map("cdr_file_id") @db.Uuid
   retryCount           Int               @default(0) @map("retry_count")
   lastError            String?           @map("last_error")
+  /// Próximo envío o consulta al PSE (cola de pendientes).
+  nextAttemptAt        DateTime?         @map("next_attempt_at") @db.Timestamptz(6)
+  /// Enlaces del PSE (mientras no se copien a Vercel Blob).
+  pdfUrl               String?           @map("pdf_url")
+  xmlUrl               String?           @map("xml_url")
+  cdrUrl               String?           @map("cdr_url")
   sentAt               DateTime?         @map("sent_at") @db.Timestamptz(6)
   acceptedAt           DateTime?         @map("accepted_at") @db.Timestamptz(6)
   emailedAt            DateTime?         @map("emailed_at") @db.Timestamptz(6)

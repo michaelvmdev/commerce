@@ -4,6 +4,7 @@ import {
   InventoryDocument,
   type CreateDocumentInput,
   type LineInput,
+  MANUAL_DOCUMENT_TYPES,
   sunatOperationType,
 } from './inventory-document';
 import { balanceKey, type BalanceKey, planPosting, type PostingSnapshot } from './posting';
@@ -15,6 +16,7 @@ import {
   planReservation,
   type ReservationLine,
 } from './reservations';
+import { type AllocationCandidate, closeness, planAllocation, rankCandidates } from './allocation';
 import { averageUnitCostCents, EMPTY_VALUATION, issue, receive, type Valuation } from './valuation';
 import { normalizeCode, validateNewWarehouse, validateWarehouseSettings } from './warehouse';
 
@@ -251,6 +253,17 @@ describe('documento de inventario', () => {
     expect(sunatOperationType('theft')).toBe('99');
     expect(sunatOperationType('count_adjustment')).toBe('99');
     expect(sunatOperationType('status_change')).toBeNull();
+    expect(sunatOperationType('sale_shipment')).toBe('01');
+    expect(MANUAL_DOCUMENT_TYPES).not.toContain('sale_shipment');
+    const sale = unwrap(
+      document('sale_shipment', [{ variantId: POLO, locationId: GENERAL, quantity: 2 }], null),
+    );
+    expect(sale.snapshot()).toMatchObject({
+      status: 'posted',
+      reasonCode: 'sale_shipment',
+      lines: [{ direction: 'out', fromStatus: 'available', toStatus: null }],
+    });
+    expect(sale.needsApproval).toBe(false);
   });
 });
 
@@ -426,6 +439,7 @@ describe('reservas de red', () => {
     quantity,
     status,
     expiresAt: status === 'soft' ? NOW : null,
+    warehouseId: status === 'allocated' ? 'w-1' : null,
   });
 
   it('suma la demanda por SKU y es idempotente por línea', () => {
@@ -481,10 +495,67 @@ describe('reservas de red', () => {
     expect(confirmation.toRehold.map((line) => line.orderLineId)).toEqual([L2]);
     expect([...confirmation.demand.entries()]).toEqual([[POLO, 2]]);
     expect(planRelease(lines).map((line) => line.orderLineId)).toEqual([L1, L3]);
+    expect(
+      planRelease([held(L1, 'allocated'), held(L2, 'consumed')]).map((line) => line.orderLineId),
+    ).toEqual([L1]);
     expect(holdsNetworkStock('allocated')).toBe(false);
     expect(isExpired(held(L1, 'soft'), NOW)).toBe(true);
     expect(isExpired(held(L1, 'soft'), new Date(NOW.getTime() - 1))).toBe(false);
     expect(isExpired(held(L3, 'confirmed'), NOW)).toBe(false);
+  });
+});
+
+describe('abastecimiento de pedidos', () => {
+  const candidate = (
+    warehouseId: string,
+    stock: Record<string, number>,
+    options: { priority?: number; ubigeoCode?: string | null } = {},
+  ): AllocationCandidate => ({
+    warehouseId,
+    code: warehouseId.toUpperCase(),
+    priority: options.priority ?? 0,
+    ubigeoCode: options.ubigeoCode === undefined ? null : options.ubigeoCode,
+    available: new Map(Object.entries(stock)),
+  });
+  const lines = [
+    { key: 'l1', variantId: POLO, quantity: 2 },
+    { key: 'l2', variantId: TAZA, quantity: 1 },
+  ];
+
+  it('mide la cercanía por Ubigeo', () => {
+    expect(closeness('150122', '150122')).toBe(3);
+    expect(closeness('150101', '150122')).toBe(2);
+    expect(closeness('150201', '150122')).toBe(1);
+    expect(closeness('040101', '150122')).toBe(0);
+    expect(closeness(null, '150122')).toBe(0);
+    expect(closeness('150122', null)).toBe(0);
+  });
+
+  it('prefiere un solo almacén para todo el pedido; entre ellos, el más cercano y de mayor prioridad', () => {
+    const far = candidate('alm01', { [POLO]: 10, [TAZA]: 10 }, { priority: 10, ubigeoCode: '040101' });
+    const near = candidate('tda01', { [POLO]: 5, [TAZA]: 5 }, { ubigeoCode: '150122' });
+    const nearPartial = candidate('tda02', { [POLO]: 5 }, { ubigeoCode: '150122', priority: 99 });
+    const plan = planAllocation(lines, [far, nearPartial, near], '150122');
+    expect([...plan.assignments.values()]).toEqual(['tda01', 'tda01']);
+    expect(plan.pending).toEqual([]);
+    expect(rankCandidates([far, near], null).map((c) => c.warehouseId)).toEqual(['alm01', 'tda01']);
+    expect(rankCandidates([candidate('b', {}), candidate('a', {})], null).map((c) => c.warehouseId)).toEqual([
+      'a',
+      'b',
+    ]);
+  });
+
+  it('si ninguno cubre todo, divide por línea y deja pendiente lo que no cabe', () => {
+    const polos = candidate('alm01', { [POLO]: 3 });
+    const tazas = candidate('tda01', { [TAZA]: 1 });
+    const split = planAllocation(
+      [...lines, { key: 'l3', variantId: POLO, quantity: 2 }],
+      [polos, tazas],
+      null,
+    );
+    expect(Object.fromEntries(split.assignments)).toEqual({ l1: 'alm01', l2: 'tda01' });
+    expect(split.pending).toEqual(['l3']);
+    expect(planAllocation(lines, [], '150122')).toEqual({ assignments: new Map(), pending: ['l1', 'l2'] });
   });
 });
 

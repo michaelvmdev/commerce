@@ -1,5 +1,5 @@
 import { type CommandBus } from '@nestjs/cqrs';
-import { createIntegrationEvent, orderCancelledV1, orderPaidV1 } from '@commerce/contracts';
+import { createIntegrationEvent, orderCancelledV1 } from '@commerce/contracts';
 import {
   ConcurrencyConflictError,
   DomainError,
@@ -18,6 +18,7 @@ import {
 import { InventoryDocument, type StaffRef } from '../domain/inventory-document';
 import { balanceKey, planPosting } from '../domain/posting';
 import {
+  type AllocationOutcome,
   type ConfirmOutcome,
   type InventoryDocumentRepository,
   type ReservationStore,
@@ -48,7 +49,10 @@ import {
   InventoryOrderEvents,
   ReserveStockCommand,
   ReserveStockHandler,
+  AllocateOrderStockCommand,
+  AllocateOrderStockHandler,
 } from './reservation-commands';
+import { orderPaid } from '../../../../test/support/ecommerce-orders';
 
 const NOW = new Date('2026-12-18T15:00:00Z');
 const WAREHOUSE = 'b0000000-0000-7000-8000-000000000001';
@@ -525,9 +529,15 @@ class FakeReservations implements ReservationStore {
         quantity: 2,
         status: 'soft',
         expiresAt: null,
+        warehouseId: null,
       },
     ],
   });
+  allocateResult: AllocationOutcome = {
+    allocated: [{ orderLineId: LINE_1, warehouseId: WAREHOUSE }],
+    pending: [],
+    changed: true,
+  };
   confirmResult: ConfirmOutcome = { kind: 'confirmed', shortages: [] };
   released = true;
   readonly calls: string[] = [];
@@ -547,9 +557,33 @@ class FakeReservations implements ReservationStore {
     this.calls.push(`expire:${limit}`);
     return 3;
   }
+  async allocate(input: { orderId: string; destinationUbigeo: string | null }) {
+    this.calls.push(`allocate:${input.orderId}:${input.destinationUbigeo}`);
+    return this.allocateResult;
+  }
 }
 
 describe('Reservas de stock', () => {
+  it('asigna a almacén las líneas de un pedido pagado; sin líneas no hace nada', async () => {
+    const store = new FakeReservations();
+    const handler = new AllocateOrderStockHandler(store, new FixedClock(NOW));
+    expect(await handler.execute(new AllocateOrderStockCommand(ORDER, [], '150122'))).toEqual({
+      allocated: [],
+      pending: [],
+      changed: false,
+    });
+    expect(store.calls).toEqual([]);
+    const outcome = await handler.execute(
+      new AllocateOrderStockCommand(
+        ORDER,
+        [{ orderLineId: LINE_1, salesOrderLineId: LINE_1, variantId: SKU_A, quantity: 2 }],
+        '150122',
+      ),
+    );
+    expect(outcome).toEqual(store.allocateResult);
+    expect(store.calls).toEqual([`allocate:${ORDER}:150122`]);
+  });
+
   const request = {
     orderId: ORDER,
     channel: 'ecommerce' as const,
@@ -589,29 +623,13 @@ describe('Reservas de stock', () => {
   it('OrderPaid confirma y OrderCancelled libera; repetidos son duplicados', async () => {
     const store = new FakeReservations();
     const events = new InventoryOrderEvents(store, new FixedClock(NOW));
-    const paid = createIntegrationEvent(
-      orderPaidV1,
-      { eventId: 'e1000000-0000-7000-8000-000000000001', occurredAt: NOW },
-      {
-        orderId: ORDER,
-        orderNumber: 1001,
-        paidAt: NOW.toISOString(),
-        currency: 'PEN',
-        totalCents: 9_980,
-        payment: {
-          paymentId: ORDER,
-          provider: 'culqi',
-          method: 'card',
-          chargeId: 'chr_test_1',
-          amountCents: 9_980,
-          cardBrand: 'Visa',
-          cardLast4: '1111',
-          installments: null,
-          feeCents: null,
-        },
-        lines: [{ orderLineId: LINE_1, variantId: SKU_A, sku: 'POLO-M', quantity: 2 }],
-      },
-    );
+    const paid = orderPaid({
+      eventId: 'e1000000-0000-7000-8000-000000000001',
+      orderId: ORDER,
+      orderNumber: 1001,
+      paidAt: NOW,
+      lines: [{ orderLineId: LINE_1, variantId: SKU_A, sku: 'POLO-M', quantity: 2 }],
+    });
     expect(unwrap(await events.handle(paid))).toBe('applied');
     store.confirmResult = { kind: 'confirmed', shortages: [{ variantId: SKU_A, quantity: 2 }] };
     expect(unwrap(await events.handle(paid))).toBe('applied');

@@ -9,6 +9,7 @@ import {
   approvalPoliciesChangedV1,
   createIntegrationEvent,
   integrationWebhookHeaders,
+  invoiceIssuedV1,
   parseIntegrationEvent,
   verifyIntegrationWebhook,
 } from '@commerce/contracts';
@@ -3117,16 +3118,80 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
           expect(replay.headers['idempotent-replayed']).toBe('true');
           expect(culqi.charges).toHaveLength(charges + 1);
           expect((await pay('e2e-pay-0004').expect(422)).body.code).toBe('payments.order_not_payable');
-          // El ERP recibe OrderPaid (confirma la reserva de stock).
+          // El ERP recibe OrderPaid (confirma la reserva y crea el pedido de venta).
           const paidEvent = await prisma().outboxEvent.findFirstOrThrow({
             where: { eventType: 'OrderPaid', aggregateId: order.id },
           });
           expect(paidEvent.payload).toMatchObject({
             orderId: order.id,
             orderNumber: order.number,
-            totalCents: total,
+            customer: { email: 'pagos@example.com' },
+            invoice: { kind: 'boleta' },
+            shipTo: { district: 'MIRAFLORES' },
+            totals: { totalCents: total },
             payment: { chargeId: 'chr_test_e2ePaid01', method: 'card', cardLast4: '1111', feeCents: 420 },
           });
+
+          // El ERP emite la boleta y avisa con InvoiceIssued: queda en el pedido.
+          const documents = () =>
+            http().get(`/api/v1/store/orders/${order.id}/documents`).set('X-Cart-Token', token);
+          expect((await documents().expect(200)).body).toEqual([]);
+          const invoiceId = '0193a1b2-c3d4-7e5f-8a6b-0000000e0001';
+          const issued = (sunatStatus: 'accepted' | 'observed', eventId = nextEventId()) =>
+            createIntegrationEvent(
+              invoiceIssuedV1,
+              { eventId, occurredAt: new Date() },
+              {
+                invoiceId,
+                orderId: order.id,
+                docType: 'boleta',
+                series: 'B001',
+                number: 12,
+                issueDate: '2026-12-16',
+                issuedAt: '2026-12-16T15:00:00.000Z',
+                currency: 'PEN',
+                totalCents: total,
+                taxCents: (paidEvent.payload as { totals: { taxCents: number } }).totals.taxCents,
+                sunatStatus,
+                pdfUrl: null,
+                xmlUrl: null,
+                reference: null,
+                reason: null,
+              },
+            );
+          const first = issued('accepted');
+          expect((await deliverFromErp(first, 200)).body.outcome).toBe('applied');
+          expect((await deliverFromErp(first, 200)).body.outcome).toBe('duplicate');
+          const unknownOrder = createIntegrationEvent(
+            invoiceIssuedV1,
+            { eventId: nextEventId(), occurredAt: new Date() },
+            {
+              ...first.payload,
+              invoiceId: '0193a1b2-c3d4-7e5f-8a6b-0000000e0002',
+              orderId: '0193a1b2-c3d4-7e5f-8a6b-0000000e00ff',
+              number: 13,
+            },
+          );
+          expect((await deliverFromErp(unknownOrder, 200)).body.outcome).toBe('stale');
+          expect((await documents().expect(200)).body).toEqual([
+            expect.objectContaining({
+              id: invoiceId,
+              docType: 'boleta',
+              fullNumber: 'B001-00000012',
+              totalCents: total,
+              sunatStatus: 'accepted',
+            }),
+          ]);
+          await http()
+            .get(`/api/v1/store/orders/${order.id}/documents`)
+            .set('X-Cart-Token', 'otro-token')
+            .expect(404);
+          const ordersReader = await issuer.sign({ permissions: ['ecommerce:orders.read'] });
+          const staffDocs = await http()
+            .get(`/api/v1/backoffice/orders/${order.id}/documents`)
+            .set(as(ordersReader))
+            .expect(200);
+          expect(staffDocs.body).toHaveLength(1);
 
           // El canje de la promoción pasa de reservado a usado.
           const redemption = await prisma().redemption.findFirstOrThrow({ where: { orderId: order.id } });

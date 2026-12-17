@@ -269,10 +269,11 @@ Regla por vendedor/categoría (% sobre venta o sobre margen), calculada sobre lo
 
 | Evento | Emisor → receptor | Uso en el ERP |
 |--------|-------------------|---------------|
-| `OrderPaid` (incluye id del cargo, medio, monto, cuotas, comisión estimada) | e-commerce → ERP | Crea pedido de venta, emite comprobante, crea cuenta por cobrar a Culqi |
+| `OrderPaid` (incluye id del cargo, medio, monto, cuotas, comisión estimada) | e-commerce → ERP | Crea pedido de venta, emite comprobante, crea cuenta por cobrar a Culqi. ✅ Hoy: crea el pedido de venta `WEB-<número>` aprobado con su cliente B2C (creado o actualizado por documento) y lo abastece desde un almacén; `billing` emite la **boleta o factura** (serie del canal, correlativo sin huecos, envío al PSE en segundo plano y por Cron). Cuenta por cobrar a Culqi (`receivables`) pendiente |
 | `RefundCompleted` (incluye id del reembolso) | e-commerce → ERP | Nota de crédito + ajuste de la cuenta por cobrar a Culqi |
 | `ChargeDisputed` / `DisputeResolved` | e-commerce → ERP | Contracargo descontado en la liquidación |
-| `InvoiceIssued` | ERP → e-commerce | Envío del comprobante al cliente |
+| `OrderCancelled` (con `wasPaid`) | e-commerce → ERP | ✅ Anula el pedido de venta y, si ya tenía comprobante, emite la **nota de crédito total** (motivo 01, serie `BC01`/`FC01`); aceptada, el comprobante original queda `voided` |
+| `InvoiceIssued` | ERP → e-commerce | Envío del comprobante al cliente. ✅ Hoy se publica cuando el PSE lo acepta u observa (boletas, facturas y notas) y el e-commerce lo guarda en el pedido (`order_documents`, `GET …/orders/:id/documents`); el correo al cliente queda pendiente |
 
 El e-commerce sigue siendo dueño de la **operación** con Culqi (cobrar, reembolsar); el ERP es dueño de la **conciliación financiera** (liquidaciones y banco).
 

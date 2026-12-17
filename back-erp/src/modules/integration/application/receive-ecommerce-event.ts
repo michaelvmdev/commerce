@@ -1,5 +1,5 @@
 import { parseIntegrationEvent } from '@commerce/contracts';
-import { DomainError, err, map, type Result } from '@commerce/kernel';
+import { DomainError, err, ok, type Result } from '@commerce/kernel';
 import {
   type EcommerceEventHandler,
   type EcommerceEventOutcome,
@@ -11,17 +11,26 @@ export interface ReceivedEvent {
   readonly outcome: EcommerceEventOutcome;
 }
 
+/** Si alguno aplicó algo, el evento se aplicó; si no, repetido; si todos lo ignoraron, atrasado. */
+const combine = (outcomes: readonly EcommerceEventOutcome[]): EcommerceEventOutcome =>
+  outcomes.includes('applied') ? 'applied' : outcomes.includes('duplicate') ? 'duplicate' : 'stale';
+
 /**
  * Recibe un evento del e-commerce ya autenticado (firma verificada): lo valida con su contrato y
- * lo entrega al módulo que lo consume. Los eventos sin consumidor se rechazan (422) para
- * que queden en el outbox del e-commerce y se puedan reenviar cuando exista el consumidor.
+ * lo entrega, **en orden**, a cada módulo que lo consume (p. ej. `OrderPaid`: inventario confirma
+ * la reserva y luego ventas crea el pedido y lo asigna a un almacén). Cada consumidor es
+ * idempotente: si uno falla, se responde el error y el reintento vuelve a pasar por todos. Los
+ * eventos sin consumidor se rechazan (422) para que queden en el outbox del e-commerce y se puedan
+ * reenviar cuando exista el consumidor.
  */
 export class ReceiveEcommerceEvent {
-  private readonly handlers = new Map<string, EcommerceEventHandler>();
+  private readonly handlers = new Map<string, EcommerceEventHandler[]>();
 
   constructor(handlers: readonly EcommerceEventHandler[]) {
     for (const handler of handlers) {
-      for (const eventType of handler.eventTypes) this.handlers.set(eventType, handler);
+      for (const eventType of handler.eventTypes) {
+        this.handlers.set(eventType, [...(this.handlers.get(eventType) ?? []), handler]);
+      }
     }
   }
 
@@ -37,8 +46,8 @@ export class ReceiveEcommerceEvent {
     }
     const event = parsed.event;
     // El contrato fija el productor de cada tipo de evento (`producer: 'ecommerce'`).
-    const handler = this.handlers.get(event.eventType);
-    if (handler === undefined) {
+    const handlers = this.handlers.get(event.eventType) ?? [];
+    if (handlers.length === 0) {
       return err(
         DomainError.businessRule(
           'integration.unsupported_event',
@@ -49,10 +58,12 @@ export class ReceiveEcommerceEvent {
         ),
       );
     }
-    return map(await handler.handle(event), (outcome) => ({
-      eventId: event.eventId,
-      eventType: event.eventType,
-      outcome,
-    }));
+    const outcomes: EcommerceEventOutcome[] = [];
+    for (const handler of handlers) {
+      const handled = await handler.handle(event);
+      if (!handled.ok) return handled;
+      outcomes.push(handled.value);
+    }
+    return ok({ eventId: event.eventId, eventType: event.eventType, outcome: combine(outcomes) });
   }
 }

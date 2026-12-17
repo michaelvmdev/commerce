@@ -92,9 +92,9 @@ const DECISION_BY_MANAGER = `
 
 const INVOICE_SENT = `
   INSERT INTO invoices (id, doc_type, sunat_doc_code, series, number, issue_date, customer_doc_type, customer_doc_number,
-                        customer_name, taxable_base_cents, igv_cents, total_cents, status)
+                        customer_name, taxable_base_cents, igv_cents, total_cents, status, sent_at)
   VALUES ('00000000-0000-7000-8000-000000000300', 'boleta', '03', 'B001', 1, '2026-12-01', 'dni', '12345678',
-          'Ana Pérez', 10000, 1800, 11800, 'sent');`;
+          'Ana Pérez', 10000, 1800, 11800, 'sent', now());`;
 
 const cases: Case[] = [
   {
@@ -446,11 +446,52 @@ const cases: Case[] = [
     },
   },
   {
+    name: 'Pedido de venta anulado sin fecha de anulación → rechazado',
+    expect: /ck_sales_orders_cancelled/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO sales_orders (id, number, channel, status)
+        VALUES (gen_random_uuid(), 'WEB-1', 'ecommerce', 'cancelled');`);
+    },
+  },
+  {
+    name: 'Despacho despachado sin fecha de despacho → rechazado',
+    expect: /ck_shipments_dispatched/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO sales_orders (id, number, channel, status)
+          VALUES ('00000000-0000-7000-8000-000000000501', 'WEB-2', 'ecommerce', 'approved');
+        INSERT INTO shipments (id, number, sales_order_id, warehouse_id, status)
+          VALUES (gen_random_uuid(), 'WEB-2-1', '00000000-0000-7000-8000-000000000501', ${WAREHOUSE}, 'dispatched');`);
+    },
+  },
+  {
     name: 'Nota de crédito sin comprobante de referencia → rechazada',
     expect: /ck_invoices_note_reference/,
     run: async (db) => {
-      await db.exec(`INSERT INTO invoices (id, doc_type, sunat_doc_code, series, number, issue_date, customer_doc_type, customer_doc_number, customer_name, total_cents)
-        VALUES (gen_random_uuid(), 'nota_credito', '07', 'BC01', 1, '2026-12-01', 'dni', '12345678', 'Ana Pérez', 1000);`);
+      await db.exec(`INSERT INTO invoices (id, doc_type, sunat_doc_code, series, number, issue_date, customer_doc_type, customer_doc_number, customer_name, unaffected_cents, total_cents, note_reason_code, note_reason)
+        VALUES (gen_random_uuid(), 'nota_credito', '07', 'BC01', 1, '2026-12-01', 'dni', '12345678', 'Ana Pérez', 1000, 1000, '01', 'Anulación');`);
+    },
+  },
+  {
+    name: 'Notas de crédito por más que el comprobante → rechazadas',
+    expect: /superarían el comprobante/,
+    run: async (db) => {
+      const note = (
+        id: number,
+        cents: number,
+      ) => `INSERT INTO invoices (id, doc_type, sunat_doc_code, series, number, issue_date,
+          customer_doc_type, customer_doc_number, customer_name, taxable_base_cents, total_cents, reference_invoice_id,
+          note_reason_code, note_reason)
+        VALUES (gen_random_uuid(), 'nota_credito', '07', 'BC01', ${id}, '2026-12-02', 'dni', '12345678', 'Ana Pérez',
+          ${cents}, ${cents}, '00000000-0000-7000-8000-000000000300', '07', 'Devolución por ítem');`;
+      await db.exec(INVOICE_SENT + note(1, 10000) + note(2, 1801));
+    },
+  },
+  {
+    name: 'Comprobante cuyo total no es base + IGV → rechazado',
+    expect: /ck_invoices_totals/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO invoices (id, doc_type, sunat_doc_code, series, number, issue_date, customer_doc_type, customer_doc_number, customer_name, taxable_base_cents, igv_cents, total_cents)
+        VALUES (gen_random_uuid(), 'boleta', '03', 'B001', 9, '2026-12-01', 'dni', '12345678', 'Ana Pérez', 10000, 1800, 12000);`);
     },
   },
   {

@@ -1,6 +1,6 @@
 import { type Result, type DomainError } from '@commerce/kernel';
 import { Order } from '../domain/order';
-import { orderCancelledMessage, orderPaidMessage } from './integration-events';
+import { orderCancelledMessage, orderPaidMessage, type PaidCharge } from './integration-events';
 
 const NOW = new Date('2026-12-18T15:00:00Z');
 const ORDER = '0193a1b2-c3d4-7e5f-8a6b-0000000c0001';
@@ -82,27 +82,46 @@ describe('eventos de integración del pedido', () => {
   it('OrderPaid lleva el cobro y las líneas para que el ERP confirme la reserva', () => {
     const paid = order();
     value(paid.markPaid(NOW));
-    const message = orderPaidMessage(
-      paid,
-      {
-        paymentId: '0193a1b2-c3d4-7e5f-8a6b-0000000c0031',
-        method: 'card',
-        chargeId: 'chr_test_abc',
-        amountCents: 12_800,
-        cardBrand: 'Visa',
-        cardLast4: '1111',
-        installments: null,
-        feeCents: 420,
-        paidAt: NOW,
-      },
-      '0193a1b2-c3d4-7e5f-8a6b-0000000c0041',
-    );
+    const charge: PaidCharge = {
+      paymentId: '0193a1b2-c3d4-7e5f-8a6b-0000000c0031',
+      method: 'card',
+      chargeId: 'chr_test_abc',
+      amountCents: 12_800,
+      cardBrand: 'Visa',
+      cardLast4: '1111',
+      installments: null,
+      feeCents: 420,
+      paidAt: NOW,
+    };
+    const message = orderPaidMessage(paid, charge, '0193a1b2-c3d4-7e5f-8a6b-0000000c0041');
     expect(message).toMatchObject({ eventType: 'OrderPaid', aggregateType: 'Order', aggregateId: ORDER });
     expect(message.payload).toMatchObject({
       orderNumber: 10_001,
-      totalCents: 12_800,
-      lines: [{ variantId: VARIANT, sku: 'MUG', quantity: 2 }],
+      customer: { ecommerceCustomerId: null, email: 'ana@example.com', name: 'Ana Torres' },
+      invoice: { kind: 'boleta', documentType: 'dni', documentNumber: '12345678' },
+      shipTo: { ubigeoCode: '150122', district: 'MIRAFLORES' },
+      shipping: { methodCode: 'standard', priceCents: 1_000 },
+      totals: { totalCents: 12_800 },
+      lines: [
+        {
+          variantId: VARIANT,
+          sku: 'MUG',
+          description: 'Taza',
+          quantity: 2,
+          unitPriceCents: 5_900,
+          totalCents: 11_800,
+          taxCategory: 'gravado',
+          isGift: false,
+        },
+      ],
     });
+    const withVariant = Order.restore({
+      ...paid.snapshot(),
+      lines: paid.snapshot().lines.map((line) => ({ ...line, variantTitle: 'Blanca 350 ml' })),
+    });
+    expect(
+      orderPaidMessage(withVariant, charge, '0193a1b2-c3d4-7e5f-8a6b-0000000c0044').payload,
+    ).toMatchObject({ lines: [{ description: 'Taza — Blanca 350 ml' }] });
   });
 
   it('OrderCancelled solo para un pedido cancelado', () => {

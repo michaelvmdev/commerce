@@ -41,6 +41,11 @@ Implicancias para el sistema:
 
 El modelo de datos debe soportar **ambas** opciones (descuento o gratuito) por configuración de la promoción, para no rehacer tablas según lo que diga el contador.
 
+**Cómo emite hoy `billing` (2026-12-16; ⚠️ validar con el contador):**
+- **Regalo** (`isGift` y total 0): línea gratuita con afectación **15** (gravado — retiro por premio), **21** (exonerado) o **31** (inafecto) según la categoría tributaria del producto, valor referencial = `referenceUnitPrice` (o el precio unitario) sin IGV; suma en «operaciones gratuitas» y no en el total.
+- **2x1 / descuentos**: cada línea es una venta con su descuento por línea (valor de venta − base imponible).
+- **Envío** con costo: línea de **servicio** (`ZZ`, sin SKU, «Servicio de envío: <método>»), gravada con el IGV que calculó la tienda. Envío gratis = no hay línea.
+
 ## 2. Comprobantes electrónicos (SUNAT)
 
 | Comprobante | Para quién | Serie típica |
@@ -55,7 +60,7 @@ Reglas de diseño:
 - Se emiten mediante un **PSE/OSE** (proveedor pendiente de elegir) detrás del puerto `ElectronicInvoicing`.
 - **Serie + correlativo** únicos y sin huecos por serie: asignación transaccional en el ERP.
 - Un comprobante emitido **no se modifica ni se borra**: se corrige con nota de crédito.
-- Estados: `draft` → `sent` → `accepted` / `observed` / `rejected` (por SUNAT/OSE) → `voided` (vía nota de crédito / comunicación de baja según el caso).
+- Estados: `draft` (armándose) → `queued` (numerado, por enviar) → `sent` (el PSE lo recibió, esperando a SUNAT) → `accepted` / `observed` / `rejected` → `voided` (vía nota de crédito / comunicación de baja según el caso). Un `rejected` no existe para SUNAT: el pedido puede volver a emitirse con otro correlativo.
 - El cliente debe recibir el comprobante (PDF + acceso al XML) → evento `InvoiceIssued` → email (doc 09).
 - Conservar comprobantes y registros durante el plazo de prescripción tributaria (validar con el contador).
 - Los plazos de envío a SUNAT (individual, resumen diario de boletas, etc.) los gestiona el PSE; el sistema debe guardar el estado y reintentar.

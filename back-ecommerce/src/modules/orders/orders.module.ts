@@ -12,6 +12,11 @@ import {
   ListOrdersHandler,
 } from './application/order-commands';
 import {
+  GetOrderDocumentsHandler,
+  ORDER_DOCUMENT_STORE,
+  OrderDocumentEvents,
+} from './application/order-documents';
+import {
   CHECKOUT_CARTS,
   CHECKOUT_DIRECTORY,
   GUEST_ORDER_ACCESS,
@@ -33,6 +38,7 @@ import {
   PrismaOrderQueries,
   PrismaOrderRepository,
 } from './infrastructure/persistence/prisma-orders';
+import { PrismaOrderDocumentStore } from './infrastructure/persistence/prisma-order-documents';
 import {
   ORDER_NOTIFICATION_SETTINGS,
   type OrderNotificationSettings,
@@ -41,8 +47,8 @@ import {
 
 /**
  * Checkout y pedidos (docs 04 y 05): pedido con snapshots y 3 estados, Idempotency-Key, reserva
- * de canjes de promociones, cancelación y vencimiento de pedidos impagos. El cobro vive en
- * `payments` y la reserva de stock en el ERP llega con la fase 3.
+ * de canjes de promociones, cancelación y vencimiento de pedidos impagos, y los comprobantes
+ * electrónicos que emite el ERP (`InvoiceIssued`). El cobro vive en `payments`.
  */
 @Module({
   imports: [CqrsModule, CartModule, CustomersModule],
@@ -72,8 +78,18 @@ import {
     ListOrdersHandler,
     CancelOrderHandler,
     ExpireOrdersHandler,
+    { provide: ORDER_DOCUMENT_STORE, useClass: PrismaOrderDocumentStore },
+    OrderDocumentEvents,
+    GetOrderDocumentsHandler,
   ],
-  // `payments` guarda el pedido en la misma transacción que el pago y avisa al cliente.
-  exports: [ORDER_REPOSITORY, GUEST_ORDER_ACCESS, PrismaOrderRepository, OrderNotifications],
+  // `payments` guarda el pedido en la misma transacción que el pago y avisa al cliente;
+  // `integration` entrega los `InvoiceIssued` del ERP a `OrderDocumentEvents`.
+  exports: [
+    ORDER_REPOSITORY,
+    GUEST_ORDER_ACCESS,
+    PrismaOrderRepository,
+    OrderNotifications,
+    OrderDocumentEvents,
+  ],
 })
 export class OrdersModule {}

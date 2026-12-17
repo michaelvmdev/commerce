@@ -1,9 +1,12 @@
-import { Controller, Get, Param, Query } from '@nestjs/common';
-import { QueryBus } from '@nestjs/cqrs';
+import { Body, Controller, Get, NotFoundException, Param, Put, Query } from '@nestjs/common';
+import { CommandBus, QueryBus } from '@nestjs/cqrs';
 import { ApiOkResponse, ApiProperty, ApiPropertyOptional, ApiTags } from '@nestjs/swagger';
-import { IsIn, IsOptional, Matches } from 'class-validator';
-import { StaffAuth } from '../../../../shared/infrastructure/auth/staff-auth';
+import { IsEmail, IsIn, IsOptional, IsString, IsUrl, Length, Matches, MaxLength } from 'class-validator';
+import { type DomainError, type Result } from '@commerce/kernel';
+import { RequirePermissions, StaffAuth } from '../../../../shared/infrastructure/auth/staff-auth';
 import { unwrapOrThrow } from '../../../../shared/infrastructure/http/problem-details';
+import { GetCompanyQuery, UpdateCompanyCommand } from '../../application/company';
+import { type CompanyProfile } from '../../domain/company';
 import {
   GetEffectiveSettingQuery,
   GetEffectiveSettingsQuery,
@@ -57,15 +60,85 @@ class EffectiveSettingsResponseDto {
   @ApiProperty({ type: [SettingResponseDto] }) settings!: SettingResponseDto[];
 }
 
+class CompanyDto {
+  @ApiProperty({ example: '20100070970', description: 'RUC del emisor (empieza con 10 o 20)' })
+  @Matches(/^\d{11}$/, { message: 'ruc debe tener 11 dígitos' })
+  ruc!: string;
+
+  @ApiProperty({ maxLength: 200 })
+  @IsString()
+  @Length(3, 200)
+  legalName!: string;
+
+  @ApiPropertyOptional({ maxLength: 200, nullable: true, type: String })
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  tradeName?: string | null;
+
+  @ApiProperty({ maxLength: 250 })
+  @IsString()
+  @Length(5, 250)
+  fiscalAddress!: string;
+
+  @ApiPropertyOptional({ maxLength: 254, nullable: true, type: String })
+  @IsOptional()
+  @IsEmail()
+  @MaxLength(254)
+  email?: string | null;
+
+  @ApiPropertyOptional({ maxLength: 20, nullable: true, type: String })
+  @IsOptional()
+  @IsString()
+  @MaxLength(20)
+  phone?: string | null;
+
+  @ApiPropertyOptional({ nullable: true, type: String })
+  @IsOptional()
+  @IsUrl()
+  @MaxLength(200)
+  website?: string | null;
+}
+
 /**
- * Lectura de parámetros vigentes: cualquier persona del personal autenticada.
- * La escritura (`erp:settings.manage`, con aprobación) llega en una próxima iteración.
+ * Lectura de parámetros vigentes y de los datos de la empresa: cualquier persona del personal
+ * autenticada. Los datos de la empresa los edita `erp:settings.manage`; la escritura de
+ * parámetros (con aprobación) llega en una próxima iteración.
  */
 @ApiTags('settings')
 @StaffAuth()
 @Controller('settings')
 export class SettingsController {
-  constructor(private readonly queryBus: QueryBus) {}
+  constructor(
+    private readonly queryBus: QueryBus,
+    private readonly commandBus: CommandBus,
+  ) {}
+
+  @Get('company')
+  @ApiOkResponse({ type: CompanyDto, description: 'Datos de la empresa emisora de los comprobantes' })
+  async company(): Promise<CompanyProfile> {
+    const company: CompanyProfile | null = await this.queryBus.execute(new GetCompanyQuery());
+    if (company === null) throw new NotFoundException('Aún no se registran los datos de la empresa');
+    return company;
+  }
+
+  @Put('company')
+  @RequirePermissions('erp:settings.manage')
+  @ApiOkResponse({ type: CompanyDto })
+  async updateCompany(@Body() body: CompanyDto): Promise<CompanyProfile> {
+    const result: Result<CompanyProfile, DomainError> = await this.commandBus.execute(
+      new UpdateCompanyCommand({
+        ruc: body.ruc,
+        legalName: body.legalName,
+        tradeName: body.tradeName ?? null,
+        fiscalAddress: body.fiscalAddress,
+        email: body.email ?? null,
+        phone: body.phone ?? null,
+        website: body.website ?? null,
+      }),
+    );
+    return unwrapOrThrow(result);
+  }
 
   @Get('effective')
   @ApiOkResponse({ type: EffectiveSettingsResponseDto })

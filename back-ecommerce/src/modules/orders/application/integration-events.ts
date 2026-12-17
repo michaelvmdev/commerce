@@ -38,9 +38,37 @@ export function orderPaidMessage(order: Order, charge: PaidCharge, eventId: stri
     {
       orderId: s.id,
       orderNumber: s.number,
+      placedAt: s.placedAt.toISOString(),
       paidAt: charge.paidAt.toISOString(),
       currency: s.currency,
-      totalCents: s.totals.totalCents,
+      customer: { ecommerceCustomerId: s.customerId, name: s.customerName, email: s.email, phone: s.phone },
+      invoice: {
+        kind: s.invoice.kind,
+        documentType: s.invoice.documentType,
+        documentNumber: s.invoice.documentNumber,
+        name: s.invoice.name,
+        fiscalAddress: s.invoice.fiscalAddress,
+      },
+      shipTo: {
+        recipientName: s.shippingAddress.recipientName,
+        phone: s.shippingAddress.phone,
+        ubigeoCode: s.shippingAddress.ubigeoCode,
+        department: s.shippingAddress.department,
+        province: s.shippingAddress.province,
+        district: s.shippingAddress.district,
+        addressLine1: s.shippingAddress.addressLine1,
+        addressLine2: s.shippingAddress.addressLine2,
+        reference: s.shippingAddress.reference,
+      },
+      shipping: {
+        methodCode: s.shippingLine.methodCode,
+        methodName: s.shippingLine.methodName,
+        priceCents: s.shippingLine.priceCents,
+        discountCents: s.shippingLine.discountCents,
+        estimatedFrom: s.shippingLine.estimatedFrom,
+        estimatedTo: s.shippingLine.estimatedTo,
+      },
+      totals: { ...s.totals },
       payment: {
         paymentId: charge.paymentId,
         provider: 'culqi',
@@ -56,7 +84,18 @@ export function orderPaidMessage(order: Order, charge: PaidCharge, eventId: stri
         orderLineId: line.id,
         variantId: line.variantId,
         sku: line.sku,
+        description: (line.variantTitle === null
+          ? line.productTitle
+          : `${line.productTitle} — ${line.variantTitle}`
+        ).slice(0, 250),
         quantity: line.quantity,
+        unitPriceCents: line.unitPriceCents,
+        discountCents: line.discountCents,
+        totalCents: line.totalCents,
+        taxCategory: line.taxCategory,
+        taxCents: line.taxCents,
+        isGift: line.isGift,
+        referenceUnitPriceCents: line.referenceUnitPriceCents,
       })),
     },
   );

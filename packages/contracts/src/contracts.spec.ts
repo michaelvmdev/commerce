@@ -1,5 +1,6 @@
 import {
   complaintFiledV1,
+  invoiceIssuedV1,
   orderCancelledV1,
   orderPaidV1,
   createIntegrationEvent,
@@ -158,9 +159,50 @@ describe('parseIntegrationEvent', () => {
     const paid = createIntegrationEvent(orderPaidV1, meta, {
       orderId: EVENT_ID,
       orderNumber: 10_001,
+      placedAt: '2026-12-15T14:50:00.000Z',
       paidAt: '2026-12-15T15:00:00.000Z',
       currency: 'PEN',
-      totalCents: 5_980,
+      customer: {
+        ecommerceCustomerId: null,
+        name: 'Ana Torres',
+        email: 'ana@example.com',
+        phone: '+51987654321',
+      },
+      invoice: {
+        kind: 'boleta',
+        documentType: 'dni',
+        documentNumber: '45678912',
+        name: 'Ana Torres',
+        fiscalAddress: null,
+      },
+      shipTo: {
+        recipientName: 'Ana Torres',
+        phone: '+51987654321',
+        ubigeoCode: '150122',
+        department: 'LIMA',
+        province: 'LIMA',
+        district: 'MIRAFLORES',
+        addressLine1: 'Av. Larco 123',
+        addressLine2: null,
+        reference: null,
+      },
+      shipping: {
+        methodCode: 'STANDARD',
+        methodName: 'Envío estándar',
+        priceCents: 1_000,
+        discountCents: 0,
+        estimatedFrom: '2026-12-17',
+        estimatedTo: '2026-12-18',
+      },
+      totals: {
+        itemsSubtotalCents: 5_980,
+        itemsDiscountCents: 1_000,
+        orderDiscountCents: 0,
+        shippingCents: 1_000,
+        shippingDiscountCents: 0,
+        taxCents: 912,
+        totalCents: 5_980,
+      },
       payment: {
         paymentId: EVENT_ID,
         provider: 'culqi',
@@ -172,7 +214,22 @@ describe('parseIntegrationEvent', () => {
         installments: null,
         feeCents: 250,
       },
-      lines: [{ orderLineId: EVENT_ID, variantId: VARIANT_ID, sku: 'POLO-M', quantity: 2 }],
+      lines: [
+        {
+          orderLineId: EVENT_ID,
+          variantId: VARIANT_ID,
+          sku: 'POLO-M',
+          description: 'Polo básico — M',
+          quantity: 2,
+          unitPriceCents: 2_990,
+          discountCents: 1_000,
+          totalCents: 4_980,
+          taxCategory: 'gravado',
+          taxCents: 760,
+          isGift: false,
+          referenceUnitPriceCents: null,
+        },
+      ],
     });
     expect(paid.producer).toBe('ecommerce');
     expect(parseIntegrationEvent(paid).ok).toBe(true);
@@ -180,6 +237,12 @@ describe('parseIntegrationEvent', () => {
       parseIntegrationEvent({
         ...paid,
         payload: { ...paid.payload, payment: { ...paid.payload.payment, cardLast4: '11' } },
+      }),
+    ).toMatchObject({ ok: false, reason: 'invalid' });
+    expect(
+      parseIntegrationEvent({
+        ...paid,
+        payload: { ...paid.payload, shipTo: { ...paid.payload.shipTo, ubigeoCode: '15' } },
       }),
     ).toMatchObject({ ok: false, reason: 'invalid' });
 
@@ -192,6 +255,45 @@ describe('parseIntegrationEvent', () => {
       wasPaid: false,
     });
     expect(parseIntegrationEvent(cancelled).ok).toBe(true);
+  });
+
+  it('valida InvoiceIssued del ERP (comprobante y nota de crédito)', () => {
+    const issued = createIntegrationEvent(invoiceIssuedV1, meta, {
+      invoiceId: EVENT_ID,
+      orderId: PRODUCT_ID,
+      docType: 'boleta',
+      series: 'B001',
+      number: 12,
+      issueDate: '2026-12-16',
+      issuedAt: '2026-12-16T15:00:00.000Z',
+      currency: 'PEN',
+      totalCents: 5990,
+      taxCents: 914,
+      sunatStatus: 'accepted',
+      pdfUrl: 'https://pse.example/b001-12.pdf',
+      xmlUrl: null,
+      reference: null,
+      reason: null,
+    });
+    expect(parseIntegrationEvent(issued)).toMatchObject({
+      ok: true,
+      event: { eventType: 'InvoiceIssued', producer: 'erp' },
+    });
+    const note = {
+      ...issued,
+      payload: {
+        ...issued.payload,
+        docType: 'nota_credito',
+        series: 'BC01',
+        reference: { invoiceId: VARIANT_ID, docType: 'boleta', series: 'B001', number: 12 },
+        reason: 'Anulación de la operación',
+      },
+    };
+    expect(parseIntegrationEvent(note).ok).toBe(true);
+    expect(parseIntegrationEvent({ ...issued, payload: { ...issued.payload, series: 'b1' } })).toMatchObject({
+      ok: false,
+      reason: 'invalid',
+    });
   });
 
   it('valida SettingsChanged con valores JSON y fechas calendario', () => {

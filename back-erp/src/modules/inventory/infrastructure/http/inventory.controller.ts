@@ -68,6 +68,7 @@ import {
 import {
   ADJUSTMENT_TYPES,
   DOCUMENT_TYPES,
+  MANUAL_DOCUMENT_TYPES,
   type InventoryDocumentType,
   STOCK_STATUSES,
   type StockStatus,
@@ -149,7 +150,9 @@ class DocumentLineDto {
 }
 
 class CreateDocumentDto {
-  @ApiProperty({ enum: DOCUMENT_TYPES }) @IsIn(DOCUMENT_TYPES) type!: InventoryDocumentType;
+  @ApiProperty({ enum: MANUAL_DOCUMENT_TYPES })
+  @IsIn(MANUAL_DOCUMENT_TYPES)
+  type!: (typeof MANUAL_DOCUMENT_TYPES)[number];
   @ApiProperty({ format: 'uuid' }) @IsUUID() warehouseId!: string;
   @ApiPropertyOptional({
     nullable: true,

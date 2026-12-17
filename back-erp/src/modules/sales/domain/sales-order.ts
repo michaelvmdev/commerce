@@ -1,0 +1,396 @@
+import { DomainError, err, ok, type Result } from '@commerce/kernel';
+
+/**
+ * Pedido de venta (doc 15 §1). Hoy solo del canal e-commerce: nace **aprobado** con `OrderPaid`
+ * (no hay `OrderPlaced`: la reserva de stock es síncrona, doc 17 §3.4), con los precios,
+ * descuentos prorrateados e IGV que calculó la tienda, y los datos del comprobante y del envío.
+ *
+ * Estados que usa este flujo:
+ * - `approved`: pagado, con alguna línea aún sin almacén asignado (sin stock en ninguno).
+ * - `in_fulfillment`: todas las líneas tienen almacén; falta despachar.
+ * - `partially_shipped` / `shipped`: despachado en parte o completo (una línea sale entera).
+ * - `cancelled`: anulado antes de despachar nada.
+ */
+export type SalesOrderStatus = 'approved' | 'in_fulfillment' | 'partially_shipped' | 'shipped' | 'cancelled';
+export type SalesChannel = 'ecommerce';
+export type TaxCategory = 'gravado' | 'exonerado' | 'inafecto';
+export type DocumentType = 'dni' | 'ce' | 'ruc' | 'passport';
+
+export interface BuyerData {
+  readonly documentType: DocumentType;
+  readonly documentNumber: string;
+  /** Nombre o razón social del comprobante. */
+  readonly name: string;
+  readonly email: string;
+  readonly phone: string;
+  readonly fiscalAddress: string | null;
+  readonly ecommerceCustomerId: string | null;
+}
+
+export interface ShipTo {
+  readonly recipientName: string;
+  readonly phone: string;
+  readonly ubigeoCode: string;
+  readonly department: string;
+  readonly province: string;
+  readonly district: string;
+  readonly addressLine1: string;
+  readonly addressLine2: string | null;
+  readonly reference: string | null;
+}
+
+export interface ShippingChoice {
+  readonly methodCode: string;
+  readonly methodName: string;
+  readonly priceCents: number;
+  readonly discountCents: number;
+  readonly estimatedFrom: string | null;
+  readonly estimatedTo: string | null;
+}
+
+export interface PaymentData {
+  readonly paymentId: string;
+  readonly provider: string;
+  readonly method: string;
+  readonly chargeId: string;
+  readonly amountCents: number;
+  readonly cardBrand: string | null;
+  readonly cardLast4: string | null;
+  readonly installments: number | null;
+  readonly feeCents: number | null;
+}
+
+export interface SalesOrderTotals {
+  readonly itemsSubtotalCents: number;
+  /** Promociones de producto y de pedido (prorrateadas a las líneas). */
+  readonly discountCents: number;
+  /** Envío cobrado (precio − descuento). */
+  readonly shippingCents: number;
+  readonly taxCents: number;
+  readonly totalCents: number;
+}
+
+export interface SalesOrderLineProps {
+  readonly id: string;
+  readonly lineNumber: number;
+  /** Línea del pedido en el canal (las reservas de stock la usan como clave). */
+  readonly externalLineId: string;
+  readonly variantId: string;
+  readonly sku: string;
+  readonly description: string;
+  readonly quantity: number;
+  readonly quantityShipped: number;
+  /** Con IGV, antes de descuentos. */
+  readonly unitPriceCents: number;
+  readonly discountCents: number;
+  /** Con IGV, tras descuentos. */
+  readonly totalCents: number;
+  readonly taxCategory: TaxCategory;
+  readonly taxCents: number;
+  readonly isGift: boolean;
+  readonly referenceUnitPriceCents: number | null;
+  /** Costo promedio (céntimos sin IGV) congelado al despachar. */
+  readonly unitCostAtSaleCents: number | null;
+  /** Almacén asignado por inventario (de la reserva); null mientras no hay stock en ninguno. */
+  readonly warehouseId: string | null;
+}
+
+export interface SalesOrderProps {
+  readonly id: string;
+  readonly number: string;
+  readonly channel: SalesChannel;
+  /** Id del pedido en el canal. */
+  readonly externalReference: string;
+  readonly status: SalesOrderStatus;
+  readonly currency: string;
+  /** Almacén del pedido si todas sus líneas salen del mismo. */
+  readonly warehouseId: string | null;
+  readonly invoiceKind: 'boleta' | 'factura';
+  readonly buyer: BuyerData;
+  readonly shipTo: ShipTo;
+  readonly shipping: ShippingChoice;
+  readonly payment: PaymentData;
+  readonly totals: SalesOrderTotals;
+  readonly placedAt: Date;
+  readonly approvedAt: Date;
+  readonly cancelledAt: Date | null;
+  readonly cancelReason: string | null;
+  readonly lines: readonly SalesOrderLineProps[];
+  readonly version: number;
+}
+
+/** Lo que trae `OrderPaid@1` (forma del contrato, sin depender de él). */
+export interface PaidOrderInput {
+  readonly orderId: string;
+  readonly orderNumber: number;
+  readonly placedAt: string;
+  readonly paidAt: string;
+  readonly currency: string;
+  readonly customer: {
+    readonly ecommerceCustomerId: string | null;
+    readonly name: string;
+    readonly email: string;
+    readonly phone: string;
+  };
+  readonly invoice: {
+    readonly kind: 'boleta' | 'factura';
+    readonly documentType: DocumentType;
+    readonly documentNumber: string;
+    readonly name: string;
+    readonly fiscalAddress: string | null;
+  };
+  readonly shipTo: ShipTo;
+  readonly shipping: ShippingChoice;
+  readonly totals: {
+    readonly itemsSubtotalCents: number;
+    readonly itemsDiscountCents: number;
+    readonly orderDiscountCents: number;
+    readonly shippingCents: number;
+    readonly shippingDiscountCents: number;
+    readonly taxCents: number;
+    readonly totalCents: number;
+  };
+  readonly payment: PaymentData;
+  readonly lines: readonly {
+    readonly orderLineId: string;
+    readonly variantId: string | null;
+    readonly sku: string;
+    readonly description: string;
+    readonly quantity: number;
+    readonly unitPriceCents: number;
+    readonly discountCents: number;
+    readonly totalCents: number;
+    readonly taxCategory: TaxCategory;
+    readonly taxCents: number;
+    readonly isGift: boolean;
+    readonly referenceUnitPriceCents: number | null;
+  }[];
+}
+
+/** Número del pedido de venta de un pedido web: `WEB-10004`. */
+export const ecommerceOrderNumber = (orderNumber: number): string => `WEB-${orderNumber}`;
+
+export interface DispatchPlan {
+  readonly warehouseId: string;
+  readonly lines: readonly SalesOrderLineProps[];
+}
+
+export class SalesOrder {
+  private constructor(private props: SalesOrderProps) {}
+
+  static restore(props: SalesOrderProps): SalesOrder {
+    return new SalesOrder(props);
+  }
+
+  static fromEcommerce(input: {
+    id: string;
+    lineIds: readonly string[];
+    order: PaidOrderInput;
+  }): Result<SalesOrder, DomainError> {
+    const { order } = input;
+    if (order.lines.length === 0) {
+      return err(DomainError.validation('sales.empty_order', 'El pedido no tiene líneas'));
+    }
+    const lines: SalesOrderLineProps[] = [];
+    for (const [index, line] of order.lines.entries()) {
+      if (line.variantId === null) {
+        return err(
+          DomainError.businessRule('sales.variant_missing', 'Una línea del pedido no tiene SKU del ERP', {
+            sku: line.sku,
+          }),
+        );
+      }
+      const id = input.lineIds[index];
+      if (id === undefined) throw new Error('Faltan ids para las líneas del pedido de venta');
+      lines.push({
+        id,
+        lineNumber: index + 1,
+        externalLineId: line.orderLineId,
+        variantId: line.variantId,
+        sku: line.sku,
+        description: line.description,
+        quantity: line.quantity,
+        quantityShipped: 0,
+        unitPriceCents: line.unitPriceCents,
+        discountCents: line.discountCents,
+        totalCents: line.totalCents,
+        taxCategory: line.taxCategory,
+        taxCents: line.taxCents,
+        isGift: line.isGift,
+        referenceUnitPriceCents: line.referenceUnitPriceCents,
+        unitCostAtSaleCents: null,
+        warehouseId: null,
+      });
+    }
+    const t = order.totals;
+    return ok(
+      new SalesOrder({
+        id: input.id,
+        number: ecommerceOrderNumber(order.orderNumber),
+        channel: 'ecommerce',
+        externalReference: order.orderId,
+        status: 'approved',
+        currency: order.currency,
+        warehouseId: null,
+        invoiceKind: order.invoice.kind,
+        buyer: {
+          documentType: order.invoice.documentType,
+          documentNumber: order.invoice.documentNumber,
+          name: order.invoice.name,
+          email: order.customer.email,
+          phone: order.customer.phone,
+          fiscalAddress: order.invoice.fiscalAddress,
+          ecommerceCustomerId: order.customer.ecommerceCustomerId,
+        },
+        shipTo: order.shipTo,
+        shipping: order.shipping,
+        payment: order.payment,
+        totals: {
+          itemsSubtotalCents: t.itemsSubtotalCents,
+          discountCents: t.itemsDiscountCents + t.orderDiscountCents,
+          shippingCents: t.shippingCents - t.shippingDiscountCents,
+          taxCents: t.taxCents,
+          totalCents: t.totalCents,
+        },
+        placedAt: new Date(order.placedAt),
+        approvedAt: new Date(order.paidAt),
+        cancelledAt: null,
+        cancelReason: null,
+        lines,
+        version: 0,
+      }),
+    );
+  }
+
+  get id(): string {
+    return this.props.id;
+  }
+
+  get status(): SalesOrderStatus {
+    return this.props.status;
+  }
+
+  get version(): number {
+    return this.props.version;
+  }
+
+  snapshot(): SalesOrderProps {
+    return this.props;
+  }
+
+  /** Líneas sin almacén que aún hay que abastecer. */
+  pendingAllocation(): readonly SalesOrderLineProps[] {
+    if (this.props.status === 'cancelled') return [];
+    return this.props.lines.filter(
+      (line) => line.warehouseId === null && line.quantityShipped < line.quantity,
+    );
+  }
+
+  /** Inventario asignó almacén a líneas (por su id externo). true si cambió algo. */
+  applyAllocation(allocated: readonly { orderLineId: string; warehouseId: string }[]): boolean {
+    const byLine = new Map(allocated.map((entry) => [entry.orderLineId, entry.warehouseId]));
+    let changed = false;
+    const lines = this.props.lines.map((line) => {
+      const warehouseId = byLine.get(line.externalLineId);
+      if (warehouseId === undefined || warehouseId === line.warehouseId) return line;
+      changed = true;
+      return { ...line, warehouseId };
+    });
+    if (!changed) return false;
+    this.update({ lines });
+    return true;
+  }
+
+  /**
+   * Qué sale en el próximo despacho: las líneas con almacén no despachadas, de un almacén. Si el
+   * pedido se abasteció desde varios, hay que indicar cuál.
+   */
+  planDispatch(warehouseId: string | null): Result<DispatchPlan, DomainError> {
+    if (this.props.status === 'cancelled') {
+      return err(DomainError.conflict('sales.order_cancelled', 'El pedido está anulado'));
+    }
+    const ready = this.props.lines.filter(
+      (line) => line.warehouseId !== null && line.quantityShipped < line.quantity,
+    );
+    const warehouses = [...new Set(ready.map((line) => line.warehouseId as string))].sort();
+    const chosen = warehouseId ?? (warehouses.length === 1 ? (warehouses[0] as string) : null);
+    if (chosen === null && warehouses.length > 1) {
+      return err(
+        DomainError.validation(
+          'sales.warehouse_required',
+          'El pedido sale de varios almacenes: indica desde cuál despachas',
+          { warehouses },
+        ),
+      );
+    }
+    const lines = ready.filter((line) => line.warehouseId === chosen);
+    if (chosen === null || lines.length === 0) {
+      return err(
+        DomainError.businessRule(
+          'sales.nothing_to_dispatch',
+          'No hay líneas con stock asignado pendientes de despacho',
+          { warehouseId },
+        ),
+      );
+    }
+    return ok({ warehouseId: chosen, lines });
+  }
+
+  /** Las líneas salieron enteras del almacén, con su costo de venta. */
+  markDispatched(costs: ReadonlyMap<string, number>): void {
+    const lines = this.props.lines.map((line) => {
+      const cost = costs.get(line.id);
+      return cost === undefined
+        ? line
+        : { ...line, quantityShipped: line.quantity, unitCostAtSaleCents: cost };
+    });
+    this.update({ lines });
+  }
+
+  /** Anula el pedido si no se despachó nada. false si ya estaba anulado. */
+  cancel(reason: string, now: Date): Result<boolean, DomainError> {
+    if (this.props.status === 'cancelled') return ok(false);
+    if (this.props.lines.some((line) => line.quantityShipped > 0)) {
+      return err(
+        DomainError.conflict(
+          'sales.order_already_shipped',
+          'El pedido ya salió del almacén: gestiónalo como devolución',
+          { number: this.props.number },
+        ),
+      );
+    }
+    const trimmed = reason.trim().slice(0, 250);
+    this.props = {
+      ...this.props,
+      status: 'cancelled',
+      cancelledAt: now,
+      cancelReason: trimmed.length > 0 ? trimmed : 'Anulado',
+      version: this.props.version + 1,
+    };
+    return ok(true);
+  }
+
+  private update(changes: { lines: readonly SalesOrderLineProps[] }): void {
+    const { lines } = changes;
+    const shipped = lines.filter((line) => line.quantityShipped >= line.quantity).length;
+    const anyShipped = lines.some((line) => line.quantityShipped > 0);
+    const allAllocated = lines.every((line) => line.warehouseId !== null);
+    const status: SalesOrderStatus =
+      shipped === lines.length
+        ? 'shipped'
+        : anyShipped
+          ? 'partially_shipped'
+          : allAllocated
+            ? 'in_fulfillment'
+            : 'approved';
+    const warehouses = new Set(lines.map((line) => line.warehouseId));
+    const [only] = warehouses;
+    this.props = {
+      ...this.props,
+      lines,
+      status,
+      warehouseId: warehouses.size === 1 && only !== undefined ? only : null,
+      version: this.props.version + 1,
+    };
+  }
+}

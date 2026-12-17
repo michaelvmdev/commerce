@@ -30,15 +30,15 @@ Revisión de toda la documentación (`CLAUDE.md` de las 5 carpetas y docs 01–1
 |--------|-----|---------------------|
 | `iam` | CLAUDE.md | ⚠️ Solo usuarios del ERP; falta cómo opera el personal sobre el e-commerce (§3.2) |
 | `products` (maestro, precios) | 01, 13 | ✅ |
-| `inventory` | 13 | ✅ — implementado (fase 3): almacenes y ubicaciones, documentos (saldo inicial, ajustes con aprobación, cambios de estado) por un ledger inmutable con promedio ponderado y campos del kardex, `StockUpdated` al e-commerce y la reserva síncrona (§3.4); faltan transferencias, conteos, lotes/series, kits y la asignación a almacén al confirmar (llega con `sales`) |
+| `inventory` | 13 | ✅ — implementado (fase 3): almacenes y ubicaciones, documentos (saldo inicial, ajustes con aprobación, cambios de estado) por un ledger inmutable con promedio ponderado y campos del kardex, `StockUpdated` al e-commerce y la reserva síncrona (§3.4); asignación a almacén al pagar (§7.1 del doc 13) y salida por venta al despachar; faltan transferencias, conteos, lotes/series y kits |
 | `purchasing` | 14 | ✅ |
 | `payables` | 14 | ✅ |
 | `treasury` | 14, 15 | ✅ |
-| `sales` | 05, 15 | ✅ |
+| `sales` | 05, 15 | ✅ — implementado (fase 3, solo e-commerce): pedido de venta desde `OrderPaid` con cliente B2C, abastecimiento automático y reintento manual, despacho con salida por venta y costo de venta, anulación con `OrderCancelled` si nada salió; faltan B2B, cotizaciones, crédito y `ShipmentDispatched` al e-commerce (`shipping`) |
 | `receivables` | 15 | ✅ |
 | `shipping` (físico) | 05 | ✅ — courier pendiente |
 | `returns` (inspección) | 06, 13 | ✅ |
-| `billing` (SUNAT) | 10, 15 | ✅ — PSE pendiente |
+| `billing` (SUNAT) | 10, 15 | ✅ — implementado (fase 3) con un **PSE falso**: boleta/factura al recibir `OrderPaid`, nota de crédito total con `OrderCancelled`, series por canal con correlativo sin huecos, envío con reintentos y `InvoiceIssued` al e-commerce; faltan elegir el PSE real, PDF/XML, notas por devolución (`RefundCompleted`), resumen diario/comunicación de baja (los gestiona el PSE) y validar con el contador los códigos de regalos y del envío |
 | `accounting` | 16 | ✅ |
 | `complaints` (gestión) | 06 | ✅ — mientras no exista el relay e-commerce → ERP, la respuesta se da en el backoffice del e-commerce; responsable e historial de acciones (`complaint_cases`) pendientes |
 | `reports` | 11 | ✅ |

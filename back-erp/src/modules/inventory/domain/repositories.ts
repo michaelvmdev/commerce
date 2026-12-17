@@ -92,6 +92,24 @@ export type ConfirmOutcome =
     }
   | { readonly kind: 'nothing_to_do' };
 
+/** Línea de un pedido pagado que hay que asignar a un almacén. */
+export interface AllocationLineInput {
+  /** Línea del pedido del e-commerce (`external_order_line_id`). */
+  readonly orderLineId: string;
+  readonly salesOrderLineId: string;
+  readonly variantId: string;
+  readonly quantity: number;
+}
+
+export interface AllocationOutcome {
+  /** Líneas con almacén (las que ya lo tenían y las asignadas ahora). */
+  readonly allocated: readonly { readonly orderLineId: string; readonly warehouseId: string }[];
+  /** Líneas que siguen sin almacén con stock suficiente. */
+  readonly pending: readonly string[];
+  /** ¿Se asignó algo en esta llamada? */
+  readonly changed: boolean;
+}
+
 /**
  * Reservas de red con decremento condicional atómico sobre `stock_summaries` (doc 13 §5): en una
  * transacción bloquea las reservas del pedido y los resúmenes de sus SKUs en orden, aplica el plan
@@ -106,8 +124,19 @@ export interface ReservationStore {
   }): Promise<Result<ReserveOutcome, DomainError>>;
   /** `OrderPaid`: confirma; si alguna venció y ya no hay stock, la deja vencida y la informa. */
   confirm(orderId: string, now: Date): Promise<ConfirmOutcome>;
-  /** `OrderCancelled`: libera lo que ocupa stock de red. false si no había nada que liberar. */
+  /** `OrderCancelled`: libera lo que ocupa stock (de red o asignado). false si no había nada. */
   release(orderId: string, reason: string, now: Date): Promise<boolean>;
+  /**
+   * Asigna a un almacén las líneas de un pedido pagado (`planAllocation`): la reserva confirmada
+   * deja la red y ocupa el stock del almacén; si venció o no existía, se toma directo del almacén.
+   * Idempotente: las líneas ya asignadas se informan sin cambios.
+   */
+  allocate(input: {
+    orderId: string;
+    lines: readonly AllocationLineInput[];
+    destinationUbigeo: string | null;
+    now: Date;
+  }): Promise<AllocationOutcome>;
   /** Barrido de reservas `soft` vencidas (Vercel Cron). Devuelve cuántas venció. */
   expireDue(now: Date, limit: number): Promise<number>;
 }
