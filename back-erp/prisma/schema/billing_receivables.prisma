@@ -483,42 +483,66 @@ model BadDebtProvision {
   @@map("bad_debt_provisions")
 }
 
-/// Gestión interna de un reclamo registrado en el e-commerce (ComplaintFiled).
+/// Gestión interna de un reclamo registrado en el e-commerce (ComplaintFiled). La hoja y la
+/// respuesta son de la tienda (ComplaintUpdated trae su estado); aquí, responsable y acciones.
 model ComplaintCase {
-  id                  String    @id @default(uuid(7)) @db.Uuid
-  externalComplaintId String    @unique @map("external_complaint_id") @db.Uuid
-  code                String    @unique @db.VarChar(20)
+  id                     String    @id @default(uuid(7)) @db.Uuid
+  externalComplaintId    String    @unique @map("external_complaint_id") @db.Uuid
+  code                   String    @unique @db.VarChar(20)
   /// claim | grievance
-  kind                String    @db.VarChar(10)
-  consumerName        String    @map("consumer_name") @db.VarChar(200)
-  consumerEmail       String    @map("consumer_email") @db.VarChar(254)
-  amountClaimedCents  BigInt?   @map("amount_claimed_cents")
-  detail              String
-  filedAt             DateTime  @map("filed_at") @db.Timestamptz(6)
-  dueAt               DateTime  @map("due_at") @db.Date
-  /// open | in_progress | answered | closed
-  status              String    @default("open") @db.VarChar(12)
-  assignedToUserId    String?   @map("assigned_to_user_id") @db.Uuid
-  response            String?
-  respondedAt         DateTime? @map("responded_at") @db.Timestamptz(6)
-  createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt           DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  kind                   String    @db.VarChar(10)
+  consumerName           String    @map("consumer_name") @db.VarChar(200)
+  consumerEmail          String    @map("consumer_email") @db.VarChar(254)
+  consumerDocumentType   String    @map("consumer_document_type") @db.VarChar(10)
+  consumerDocumentNumber String    @map("consumer_document_number") @db.VarChar(20)
+  consumerPhone          String?   @map("consumer_phone") @db.VarChar(20)
+  isMinor                Boolean   @default(false) @map("is_minor")
+  /// product | service
+  goodType               String    @map("good_type") @db.VarChar(10)
+  goodDescription        String    @map("good_description") @db.VarChar(500)
+  amountClaimedCents     BigInt?   @map("amount_claimed_cents")
+  orderNumber            String?   @map("order_number") @db.VarChar(30)
+  externalOrderId        String?   @map("external_order_id") @db.Uuid
+  detail                 String
+  consumerRequest        String    @map("consumer_request")
+  /// email | address
+  responseChannel        String    @map("response_channel") @db.VarChar(10)
+  filedAt                DateTime  @map("filed_at") @db.Timestamptz(6)
+  dueAt                  DateTime  @map("due_at") @db.Date
+  /// open | in_progress | answered | closed (espejo del estado en la tienda)
+  status                 String    @default("open") @db.VarChar(12)
+  /// Versión de la hoja en la tienda que se proyectó (descarta eventos atrasados).
+  sourceVersion          Int       @default(0) @map("source_version")
+  assignedToUserId       String?   @map("assigned_to_user_id") @db.Uuid
+  assignedAt             DateTime? @map("assigned_at") @db.Timestamptz(6)
+  response               String?
+  respondedAt            DateTime? @map("responded_at") @db.Timestamptz(6)
+  closedAt               DateTime? @map("closed_at") @db.Timestamptz(6)
+  version                Int       @default(0)
+  createdAt              DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt              DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  actions ComplaintAction[]
+  assignedTo User?             @relation("ComplaintCaseAssignee", fields: [assignedToUserId], references: [id])
+  actions    ComplaintAction[]
 
   @@index([status, dueAt])
+  @@index([assignedToUserId])
   @@map("complaint_cases")
 }
 
+/// Historial de la gestión (solo inserción): notas, contactos, remedios, asignaciones y los
+/// cambios de estado que llegan de la tienda (sin autor).
 model ComplaintAction {
   id                String   @id @default(uuid(7)) @db.Uuid
   caseId            String   @map("case_id") @db.Uuid
+  /// note | contact | remedy | assignment | status
   action            String   @db.VarChar(40)
   note              String
-  performedByUserId String   @map("performed_by_user_id") @db.Uuid
+  performedByUserId String?  @map("performed_by_user_id") @db.Uuid
   performedAt       DateTime @default(now()) @map("performed_at") @db.Timestamptz(6)
 
-  case ComplaintCase @relation(fields: [caseId], references: [id], onDelete: Cascade)
+  case        ComplaintCase @relation(fields: [caseId], references: [id], onDelete: Cascade)
+  performedBy User?         @relation("ComplaintActionAuthor", fields: [performedByUserId], references: [id])
 
   @@index([caseId])
   @@map("complaint_actions")

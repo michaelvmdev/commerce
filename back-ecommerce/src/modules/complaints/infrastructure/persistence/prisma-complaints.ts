@@ -113,18 +113,7 @@ export class PrismaComplaintRepository implements ComplaintRepository {
           version: p.version,
         },
       });
-      const message = event(complaint);
-      await tx.outboxEvent.create({
-        data: {
-          id: message.eventId,
-          aggregateType: message.aggregateType,
-          aggregateId: message.aggregateId,
-          eventType: message.eventType,
-          eventVersion: message.eventVersion,
-          payload: message.payload as Prisma.InputJsonValue,
-          occurredAt: message.occurredAt,
-        },
-      });
+      await writeOutbox(tx, event(complaint));
       return complaint;
     });
   }
@@ -140,24 +129,45 @@ export class PrismaComplaintRepository implements ComplaintRepository {
   }
 
   /** Solo cambia lo que gestiona la tienda: lo declarado es inmutable (trigger en la BD). */
-  async save(complaint: Complaint, expectedVersion: number): Promise<void> {
+  async save(
+    complaint: Complaint,
+    expectedVersion: number,
+    event?: (saved: Complaint) => OutboxMessage,
+  ): Promise<void> {
     const p = complaint.snapshot;
-    const { count } = await this.prisma.complaint.updateMany({
-      where: { id: p.id, version: expectedVersion },
-      data: {
-        status: p.status,
-        acknowledgmentSentAt: p.acknowledgmentSentAt,
-        response: p.response,
-        respondedAt: p.respondedAt,
-        respondedByStaffId: p.respondedByStaffId,
-        responseSentAt: p.responseSentAt,
-        closedAt: p.closedAt,
-        version: { increment: 1 },
-      },
+    await this.prisma.$transaction(async (tx) => {
+      const { count } = await tx.complaint.updateMany({
+        where: { id: p.id, version: expectedVersion },
+        data: {
+          status: p.status,
+          acknowledgmentSentAt: p.acknowledgmentSentAt,
+          response: p.response,
+          respondedAt: p.respondedAt,
+          respondedByStaffId: p.respondedByStaffId,
+          responseSentAt: p.responseSentAt,
+          closedAt: p.closedAt,
+          version: { increment: 1 },
+        },
+      });
+      if (count === 0) throw new ConcurrencyConflictError('Complaint', p.id);
+      complaint.persistedAs(expectedVersion + 1);
+      if (event !== undefined) await writeOutbox(tx, event(complaint));
     });
-    if (count === 0) throw new ConcurrencyConflictError('Complaint', p.id);
-    complaint.persistedAs(expectedVersion + 1);
   }
+}
+
+async function writeOutbox(tx: Prisma.TransactionClient, message: OutboxMessage): Promise<void> {
+  await tx.outboxEvent.create({
+    data: {
+      id: message.eventId,
+      aggregateType: message.aggregateType,
+      aggregateId: message.aggregateId,
+      eventType: message.eventType,
+      eventVersion: message.eventVersion,
+      payload: message.payload as Prisma.InputJsonValue,
+      occurredAt: message.occurredAt,
+    },
+  });
 }
 
 @Injectable()

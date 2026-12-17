@@ -21,8 +21,15 @@ export interface ComplaintRepository {
   ): Promise<Complaint>;
   findById(id: string): Promise<Complaint | null>;
   findByCode(code: string): Promise<Complaint | null>;
-  /** Concurrencia optimista: lanza `ConcurrencyConflictError` si la versión cambió. */
-  save(complaint: Complaint, expectedVersion: number): Promise<void>;
+  /**
+   * Concurrencia optimista: lanza `ConcurrencyConflictError` si la versión cambió. Con `event`,
+   * escribe ese mensaje al outbox en la misma transacción (con la hoja ya en su nueva versión).
+   */
+  save(
+    complaint: Complaint,
+    expectedVersion: number,
+    event?: (saved: Complaint) => OutboxMessage,
+  ): Promise<void>;
 }
 
 export interface ComplaintListFilter {

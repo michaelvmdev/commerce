@@ -3912,6 +3912,17 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
         respondedByStaffId: '0193a1b2-c3d4-7e5f-8a6b-0000000000aa',
       });
       expect(row.responseSentAt).not.toBeNull();
+      // Revisión, respuesta y cierre avisan al ERP (gestión interna del reclamo).
+      const updates = await prisma().outboxEvent.findMany({
+        where: { eventType: 'ComplaintUpdated', aggregateId: claimId },
+        orderBy: { occurredAt: 'asc' },
+      });
+      expect(updates.map((e) => (e.payload as { status: string; version: number }).status)).toEqual([
+        'in_review',
+        'answered',
+        'closed',
+      ]);
+      expect(updates.at(-1)?.payload).toMatchObject({ status: 'closed', version: 5 });
       const lookup = await http()
         .post('/api/v1/store/complaints/lookup')
         .send({ code: `${year}-000001`, email: 'rosa@example.com' })

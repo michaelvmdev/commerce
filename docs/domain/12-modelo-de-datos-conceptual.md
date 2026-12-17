@@ -142,7 +142,8 @@ erDiagram
 | `ReturnInspected` | ERP → e-commerce | ✅ Implementado: recepción, fechas de llegada e inspección y, por ítem, condición, aceptado y nota. **Sin monto**: la tienda calcula lo aprobado con sus precios (por eso no hay `RefundApproved`) |
 | `RefundCompleted` | e-commerce → ERP | ✅ Implementado: cada reembolso que Culqi confirma (id, pedido, monto). Si viene de una devolución trae `returnId`, lo reembolsado por línea e IGV (y el envío) y el ERP emite la nota de crédito parcial (motivo 07); sin devolución (`returnId` null, sin ítems) el ERP emite la nota por el monto (motivo 04), salvo que el reembolso cancele el pedido (`cancelsOrder`: la emite `OrderCancelled`); siempre baja la cuenta por cobrar a Culqi (`receivables`) |
 | `ChargeDisputed` / `DisputeResolved` | e-commerce → ERP | Contracargo y su resultado (afecta la liquidación) |
-| `ComplaintFiled` | e-commerce → ERP | Reclamo completo con correlativo |
+| `ComplaintFiled` | e-commerce → ERP | ✅ Implementado: reclamo completo con correlativo, consumidor, bien, detalle, pedido del consumidor, medio de respuesta y fecha límite. El ERP abre la gestión interna (`complaint_cases`) |
+| `ComplaintUpdated` | e-commerce → ERP | ✅ Implementado: foto del estado de la hoja en la tienda (`in_review`, `answered`, `closed`) con respuesta, fechas y `version`; el ERP la proyecta y descarta las atrasadas |
 | `ApprovalRequested` / `ApprovalWithdrawn` | e-commerce → ERP | Solicitud de aprobación de un documento de la tienda (hoy, promociones): id de la solicitud, documento y versión, solicitante, resumen para quien aprueba, monto y % de descuento (doc 17 §3.7) |
 | `ApprovalDecided` | ERP → e-commerce | Resultado (`approved`/`rejected`/`cancelled`), si fue automática, quién decidió y su comentario |
 | `ApprovalPoliciesChanged` | ERP → e-commerce | Foto completa de las políticas de un tipo de documento del e-commerce (condiciones, prioridad, vigencia) con `version` |

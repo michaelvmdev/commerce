@@ -72,13 +72,18 @@ class InMemoryComplaints implements ComplaintRepository {
     return Promise.resolve(found === undefined ? null : Complaint.restore(found.snapshot));
   }
 
-  save(complaint: Complaint, expectedVersion: number): Promise<void> {
+  save(
+    complaint: Complaint,
+    expectedVersion: number,
+    event?: (saved: Complaint) => OutboxMessage,
+  ): Promise<void> {
     const stored = this.rows.get(complaint.id);
     if (this.failNextSave || stored?.version !== expectedVersion) {
       this.failNextSave = false;
       return Promise.reject(new ConcurrencyConflictError('Complaint', complaint.id));
     }
     complaint.persistedAs(expectedVersion + 1);
+    if (event !== undefined) this.outbox.push(event(complaint));
     this.rows.set(complaint.id, Complaint.restore(complaint.snapshot));
     return Promise.resolve();
   }
@@ -185,9 +190,9 @@ function setup() {
     lookup: new LookupComplaintHandler(complaints),
     list: new ListComplaintsHandler(queries, clock),
     get: new GetComplaintHandler(complaints, clock),
-    review: new StartComplaintReviewHandler(complaints),
-    respond: new RespondToComplaintHandler(complaints, queries, email, clock),
-    close: new CloseComplaintHandler(complaints, clock),
+    review: new StartComplaintReviewHandler(complaints, clock, ids),
+    respond: new RespondToComplaintHandler(complaints, queries, email, clock, ids),
+    close: new CloseComplaintHandler(complaints, clock, ids),
     resend: new ResendComplaintEmailHandler(complaints, queries, email, clock, ids),
   };
 }
@@ -390,6 +395,21 @@ describe('Backoffice', () => {
     expect(await t.close.execute(new CloseComplaintCommand(id, 5))).toMatchObject({
       ok: false,
       error: { code: 'complaints.not_answered' },
+    });
+    // Cada cambio de estado avisa al ERP con la foto y la versión ya guardada (no el envío del correo).
+    const statusOf = (payload: unknown) => payload as { status?: string; version?: number };
+    expect(
+      t.complaints.outbox.map((m) => [m.eventType, statusOf(m.payload).status, statusOf(m.payload).version]),
+    ).toEqual([
+      ['ComplaintFiled', undefined, undefined],
+      ['ComplaintUpdated', 'in_review', 2],
+      ['ComplaintUpdated', 'answered', 3],
+      ['ComplaintUpdated', 'closed', 5],
+    ]);
+    expect(t.complaints.outbox[2]!.payload).toMatchObject({
+      response: 'Le enviaremos un polo nuevo.',
+      respondedAt: '2026-12-20T16:30:00.000Z',
+      closedAt: null,
     });
 
     const view = await t.lookup.execute(new LookupComplaintQuery('2026-000001', 'ana@example.com'));

@@ -7,7 +7,7 @@ import {
   type IQueryHandler,
   QueryHandler,
 } from '@nestjs/cqrs';
-import { complaintFiledV1, createIntegrationEvent } from '@commerce/contracts';
+import { complaintFiledV1, complaintUpdatedV1, createIntegrationEvent } from '@commerce/contracts';
 import { type Clock, DomainError, err, type IdGenerator, ok, type Result } from '@commerce/kernel';
 import { addBusinessDays, type IsoDate, limaDate } from '@commerce/peru';
 
@@ -80,6 +80,35 @@ export function complaintFiledMessage(complaint: ComplaintProps, eventId: string
     aggregateId: complaint.id,
     payload: event.payload,
     occurredAt: complaint.filedAt,
+  };
+}
+
+/**
+ * `ComplaintUpdated@1`: la hoja cambió de estado (revisión, respuesta o cierre). El ERP lo usa
+ * en su gestión interna; la versión es la de la hoja ya guardada.
+ */
+export function complaintUpdatedMessage(complaint: ComplaintProps, eventId: string, at: Date): OutboxMessage {
+  const event = createIntegrationEvent(
+    complaintUpdatedV1,
+    { eventId, occurredAt: at },
+    {
+      complaintId: complaint.id,
+      code: complaint.code,
+      status: complaint.status,
+      response: complaint.response,
+      respondedAt: complaint.respondedAt?.toISOString() ?? null,
+      closedAt: complaint.closedAt?.toISOString() ?? null,
+      version: complaint.version,
+    },
+  );
+  return {
+    eventId,
+    eventType: event.eventType,
+    eventVersion: event.eventVersion,
+    aggregateType: 'complaint',
+    aggregateId: complaint.id,
+    payload: event.payload,
+    occurredAt: at,
   };
 }
 
@@ -386,7 +415,11 @@ export class StartComplaintReviewHandler implements ICommandHandler<
   StartComplaintReviewCommand,
   Result<ComplaintChange, DomainError>
 > {
-  constructor(@Inject(COMPLAINT_REPOSITORY) private readonly complaints: ComplaintRepository) {}
+  constructor(
+    @Inject(COMPLAINT_REPOSITORY) private readonly complaints: ComplaintRepository,
+    @Inject(CLOCK) private readonly clock: Clock,
+    @Inject(ID_GENERATOR) private readonly ids: IdGenerator,
+  ) {}
 
   async execute({
     id,
@@ -396,7 +429,11 @@ export class StartComplaintReviewHandler implements ICommandHandler<
     if (!loaded.ok) return loaded;
     const started = loaded.value.startReview();
     if (!started.ok) return started;
-    await this.complaints.save(loaded.value, expectedVersion);
+    const eventId = this.ids.next();
+    const now = this.clock.now();
+    await this.complaints.save(loaded.value, expectedVersion, (saved) =>
+      complaintUpdatedMessage(saved.snapshot, eventId, now),
+    );
     return ok({ version: loaded.value.version });
   }
 }
@@ -428,6 +465,7 @@ export class RespondToComplaintHandler
     @Inject(COMPLAINT_QUERIES) queries: ComplaintQueries,
     @Inject(NOTIFIER) notifier: Notifier,
     @Inject(CLOCK) clock: Clock,
+    @Inject(ID_GENERATOR) private readonly ids: IdGenerator,
   ) {
     super(complaints, queries, notifier, clock);
   }
@@ -441,9 +479,13 @@ export class RespondToComplaintHandler
     const loaded = await load(this.complaints, id, expectedVersion);
     if (!loaded.ok) return loaded;
     const complaint = loaded.value;
-    const answered = complaint.respond(response, staffId, this.clock.now());
+    const now = this.clock.now();
+    const answered = complaint.respond(response, staffId, now);
     if (!answered.ok) return answered;
-    await this.complaints.save(complaint, expectedVersion);
+    const eventId = this.ids.next();
+    await this.complaints.save(complaint, expectedVersion, (saved) =>
+      complaintUpdatedMessage(saved.snapshot, eventId, now),
+    );
     const sentAt = complaint.respondsByEmail ? await this.deliver(complaint, 'response') : null;
     return ok({ version: complaint.version, responseSent: sentAt !== null });
   }
@@ -464,6 +506,7 @@ export class CloseComplaintHandler implements ICommandHandler<
   constructor(
     @Inject(COMPLAINT_REPOSITORY) private readonly complaints: ComplaintRepository,
     @Inject(CLOCK) private readonly clock: Clock,
+    @Inject(ID_GENERATOR) private readonly ids: IdGenerator,
   ) {}
 
   async execute({
@@ -472,9 +515,13 @@ export class CloseComplaintHandler implements ICommandHandler<
   }: CloseComplaintCommand): Promise<Result<ComplaintChange, DomainError>> {
     const loaded = await load(this.complaints, id, expectedVersion);
     if (!loaded.ok) return loaded;
-    const closed = loaded.value.close(this.clock.now());
+    const now = this.clock.now();
+    const closed = loaded.value.close(now);
     if (!closed.ok) return closed;
-    await this.complaints.save(loaded.value, expectedVersion);
+    const eventId = this.ids.next();
+    await this.complaints.save(loaded.value, expectedVersion, (saved) =>
+      complaintUpdatedMessage(saved.snapshot, eventId, now),
+    );
     return ok({ version: loaded.value.version });
   }
 }

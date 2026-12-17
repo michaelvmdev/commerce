@@ -120,7 +120,7 @@ Obligatorio para la tienda online, con **enlace visible y permanente** en el sit
 - Respuesta en un plazo de **15 días hábiles improrrogables** (sin sábados, domingos ni feriados) — calcular `dueDate` con el calendario de feriados.
 - Conservar los registros el plazo que exija la norma (verificar plazo vigente).
 - En el ERP: bandeja con semáforo de vencimiento, responsable asignado, historial de acciones, respuesta enviada por el medio que eligió el consumidor.
-  - **Implementación actual (2026-12-15):** la bandeja con semáforo, la respuesta (única e inmutable) y el cierre están en el backoffice del e-commerce (`ecommerce:complaints.manage`); el responsable y el historial de acciones llegarán al ERP con el relay de eventos (`ComplaintFiled`).
+  - **Implementación actual (2026-12-17):** la **hoja y la respuesta son de la tienda** (única e inmutable; el correo sale de ahí): la revisión, la respuesta y el cierre se registran en el backoffice del e-commerce (`ecommerce:complaints.manage`). El ERP abre la gestión interna con `ComplaintFiled` (`complaint_cases`) y recibe cada cambio de estado con `ComplaintUpdated` (foto con respuesta y versión; las atrasadas se descartan). En el ERP (`erp:complaints.manage`): bandeja con semáforo (vencidas, por vencer ≤ 3 días, respondidas a tiempo o tarde), **responsable** (usuario activo que gestiona reclamos) e **historial de acciones** solo de inserción (notas internas, contactos con el consumidor, remedios ofrecidos, asignaciones y los cambios de estado de la tienda).
 - Un reclamo **no reemplaza** a la devolución: el agente puede iniciar un RMA, reembolso o cupón de compensación desde el reclamo.
 
 ## 7. Contracargos (chargebacks)

@@ -132,6 +132,27 @@ export const complaintFiledV1 = defineEvent(
   }),
 );
 
+/**
+ * La hoja cambió de estado en la tienda (en revisión, respondida o cerrada). La tienda es dueña
+ * de la hoja y de la respuesta (correos, inmutabilidad); el ERP la proyecta en su gestión
+ * interna (`complaint_cases`: responsable, acciones, semáforo). Foto completa: el consumidor
+ * descarta las versiones atrasadas (`version` es la de la hoja en la tienda).
+ */
+export const complaintUpdatedV1 = defineEvent(
+  'ComplaintUpdated',
+  1,
+  'ecommerce',
+  z.object({
+    complaintId: z.uuid(),
+    code: z.string().regex(/^\d{4}-\d{6}$/),
+    status: z.enum(['filed', 'in_review', 'answered', 'closed']),
+    response: z.string().min(1).max(10_000).nullable(),
+    respondedAt: z.iso.datetime({ offset: true }).nullable(),
+    closedAt: z.iso.datetime({ offset: true }).nullable(),
+    version: z.int().positive(),
+  }),
+);
+
 // ─── e-commerce → ERP: pedidos (fase 3) ─────────────────────────────────────
 
 const orderNumberSchema = z.int().positive();
@@ -554,6 +575,7 @@ export const integrationEventSchemas = {
   'StockUpdated@1': stockUpdatedV1,
   'SettingsChanged@1': settingsChangedV1,
   'ComplaintFiled@1': complaintFiledV1,
+  'ComplaintUpdated@1': complaintUpdatedV1,
   'OrderPaid@1': orderPaidV1,
   'OrderCancelled@1': orderCancelledV1,
   'InvoiceIssued@1': invoiceIssuedV1,
@@ -576,6 +598,7 @@ export type PriceChangedV1 = z.infer<typeof priceChangedV1>;
 export type StockUpdatedV1 = z.infer<typeof stockUpdatedV1>;
 export type SettingsChangedV1 = z.infer<typeof settingsChangedV1>;
 export type ComplaintFiledV1 = z.infer<typeof complaintFiledV1>;
+export type ComplaintUpdatedV1 = z.infer<typeof complaintUpdatedV1>;
 export type OrderPaidV1 = z.infer<typeof orderPaidV1>;
 export type OrderCancelledV1 = z.infer<typeof orderCancelledV1>;
 export type InvoiceIssuedV1 = z.infer<typeof invoiceIssuedV1>;

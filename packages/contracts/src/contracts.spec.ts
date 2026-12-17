@@ -1,5 +1,6 @@
 import {
   complaintFiledV1,
+  complaintUpdatedV1,
   invoiceIssuedV1,
   orderCancelledV1,
   orderPaidV1,
@@ -158,6 +159,26 @@ describe('parseIntegrationEvent', () => {
       ok: false,
       reason: 'invalid',
     });
+  });
+
+  it('valida ComplaintUpdated: estado, respuesta y versión de la hoja', () => {
+    const answered = createIntegrationEvent(complaintUpdatedV1, meta, {
+      complaintId: '01890a5d-ac96-774b-bcce-b302099a8057',
+      code: '2026-000123',
+      status: 'answered',
+      response: 'Le enviamos un producto nuevo',
+      respondedAt: '2026-12-16T15:00:00.000Z',
+      closedAt: null,
+      version: 2,
+    });
+    expect(parseIntegrationEvent(answered)).toMatchObject({ ok: true });
+    for (const payload of [
+      { ...answered.payload, version: 0 },
+      { ...answered.payload, status: 'pending' },
+      { ...answered.payload, response: '' },
+    ]) {
+      expect(parseIntegrationEvent({ ...answered, payload })).toMatchObject({ ok: false, reason: 'invalid' });
+    }
   });
 
   it('valida OrderPaid y OrderCancelled del e-commerce', () => {

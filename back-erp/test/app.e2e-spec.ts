@@ -9,6 +9,8 @@ import request from 'supertest';
 import {
   approvalRequestedV1,
   approvalWithdrawnV1,
+  complaintFiledV1,
+  complaintUpdatedV1,
   createIntegrationEvent,
   orderCancelledV1,
   integrationWebhookHeaders,
@@ -2987,6 +2989,202 @@ describe('ERP API (e2e con PostgreSQL real)', () => {
       const disputed = await http().get(`/api/v1/receivables/${receivableId}`).set(sales()).expect(200);
       expect(disputed.body).toMatchObject({ creditedCents: 1_500, paidCents: 990, balanceCents: 0 });
       expect(disputed.body.credits.map((c: { kind: string }) => c.kind)).toEqual(['refund', 'chargeback']);
+    });
+  });
+
+  describe('complaints (gestión interna del Libro de Reclamaciones)', () => {
+    const prisma = () => app.get(PrismaService);
+    const admin = () => ({ Authorization: `Bearer ${adminToken}` });
+    const COMPLAINT_ID = '0193a1b2-c3d4-7e5f-8a6b-0000000c0001';
+    let agentToken = '';
+    let agentId = '';
+    let caseId = '';
+    const agent = () => ({ Authorization: `Bearer ${agentToken}` });
+
+    async function deliver(event: { eventId: string }, status = 200) {
+      const raw = JSON.stringify(event);
+      const headers = await integrationWebhookHeaders({
+        id: event.eventId,
+        timestamp: Math.floor(Date.now() / 1000),
+        body: raw,
+        secret: EVENTS_SECRET,
+      });
+      return http()
+        .post('/api/v1/integration/ecommerce-events')
+        .set(headers)
+        .set('Content-Type', 'application/json')
+        .send(raw)
+        .expect(status);
+    }
+
+    const dueOn = new Date(Date.now() - 2 * 86_400_000).toISOString().slice(0, 10);
+    const filed = createIntegrationEvent(
+      complaintFiledV1,
+      { eventId: '0193a1b2-c3d4-7e5f-8a6b-0000000c0101', occurredAt: new Date() },
+      {
+        complaintId: COMPLAINT_ID,
+        code: '2026-000042',
+        kind: 'claim',
+        consumer: {
+          name: 'Rosa Díaz',
+          documentType: 'dni',
+          documentNumber: '45678912',
+          address: 'Av. Lima 123, Lima',
+          phone: '987654321',
+          email: 'rosa@example.com',
+          isMinor: false,
+          guardianName: null,
+        },
+        good: {
+          type: 'product',
+          description: 'Polo azul talla M',
+          amountClaimedCents: 4_990,
+          orderNumber: '10077',
+          orderId: null,
+        },
+        detail: 'El polo llegó roto',
+        consumerRequest: 'Cambio por uno nuevo',
+        responseChannel: 'email',
+        filedAt: new Date().toISOString(),
+        // Venció hace dos días: aparece en la bandeja de vencidas.
+        dueOn,
+      },
+    );
+    const updated = (status: 'in_review' | 'answered' | 'closed', version: number) =>
+      createIntegrationEvent(
+        complaintUpdatedV1,
+        { eventId: `0193a1b2-c3d4-7e5f-8a6b-0000000c020${version}`, occurredAt: new Date() },
+        {
+          complaintId: COMPLAINT_ID,
+          code: '2026-000042',
+          status,
+          response: status === 'in_review' ? null : 'Le enviamos un polo nuevo',
+          respondedAt: status === 'in_review' ? null : new Date().toISOString(),
+          closedAt: status === 'closed' ? new Date().toISOString() : null,
+          version,
+        },
+      );
+
+    it('da de alta a quien atiende reclamos (rol customer_service)', async () => {
+      const created = await http()
+        .post('/api/v1/users')
+        .set(admin())
+        .send({ email: 'reclamos@empresa.pe', fullName: 'Carla Reclamos', roles: ['customer_service'] })
+        .expect(201);
+      const login = await http()
+        .post('/api/v1/auth/login')
+        .send({ email: 'reclamos@empresa.pe', password: created.body.temporaryPassword })
+        .expect(200);
+      const changed = await http()
+        .post('/api/v1/auth/password')
+        .set({ Authorization: `Bearer ${login.body.accessToken}` })
+        .send({ currentPassword: created.body.temporaryPassword, newPassword: 'la llama mira el lago azul' })
+        .expect(200);
+      agentToken = changed.body.accessToken;
+      agentId = (await prisma().user.findUniqueOrThrow({ where: { email: 'reclamos@empresa.pe' } })).id;
+    });
+
+    it('ComplaintUpdated antes de la hoja pide reintentar; ComplaintFiled la abre una sola vez', async () => {
+      await deliver(updated('in_review', 2), 409);
+      expect((await deliver(filed)).body.outcome).toBe('applied');
+      expect((await deliver(filed)).body.outcome).toBe('duplicate');
+      expect((await deliver(updated('in_review', 2))).body.outcome).toBe('applied');
+
+      const list = await http().get('/api/v1/complaints?deadline=overdue').set(agent()).expect(200);
+      expect(list.body).toMatchObject({
+        total: 1,
+        items: [
+          {
+            code: '2026-000042',
+            status: 'in_progress',
+            orderNumber: '10077',
+            assignee: null,
+            actions: 1,
+            deadline: { state: 'overdue', daysLeft: -2 },
+          },
+        ],
+      });
+      caseId = list.body.items[0].id;
+      const dueSoon = await http().get('/api/v1/complaints?deadline=due_soon').set(agent()).expect(200);
+      expect(dueSoon.body.total).toBe(0);
+      const byDocument = await http().get('/api/v1/complaints?q=45678912').set(agent()).expect(200);
+      expect(byDocument.body.total).toBe(1);
+      await http()
+        .get('/api/v1/complaints')
+        .set({ Authorization: `Bearer ${salesToken}` })
+        .expect(403);
+    });
+
+    it('asigna con la versión vista y registra acciones con autor', async () => {
+      await http()
+        .post(`/api/v1/complaints/${caseId}/assignment`)
+        .set(agent())
+        .send({ version: 0, userId: agentId })
+        .expect(409);
+      // Quien no gestiona reclamos no puede ser responsable.
+      const salesUser = await prisma().user.findUniqueOrThrow({ where: { email: 'luis@empresa.pe' } });
+      await http()
+        .post(`/api/v1/complaints/${caseId}/assignment`)
+        .set(agent())
+        .send({ version: 1, userId: salesUser.id })
+        .expect(422);
+      const assigned = await http()
+        .post(`/api/v1/complaints/${caseId}/assignment`)
+        .set(agent())
+        .send({ version: 1, userId: agentId })
+        .expect(200);
+      expect(assigned.body).toMatchObject({
+        version: 2,
+        assignee: { userId: agentId, name: 'Carla Reclamos' },
+      });
+
+      const contacted = await http()
+        .post(`/api/v1/complaints/${caseId}/actions`)
+        .set(agent())
+        .send({ kind: 'contact', note: 'Llamé a la clienta: acepta el cambio' })
+        .expect(201);
+      expect(contacted.body.version).toBe(3);
+      await http()
+        .post(`/api/v1/complaints/${caseId}/actions`)
+        .set(agent())
+        .send({ kind: 'status', note: 'Inventado' })
+        .expect(422);
+
+      const mine = await http().get('/api/v1/complaints?assignee=me').set(agent()).expect(200);
+      expect(mine.body.items.map((i: { id: string }) => i.id)).toEqual([caseId]);
+      const unassigned = await http().get('/api/v1/complaints?assignee=unassigned').set(agent()).expect(200);
+      expect(unassigned.body.total).toBe(0);
+    });
+
+    it('proyecta la respuesta y el cierre de la tienda; cerrada no se reasigna; el historial no se edita', async () => {
+      expect((await deliver(updated('answered', 3))).body.outcome).toBe('applied');
+      expect((await deliver(updated('closed', 5))).body.outcome).toBe('applied');
+      expect((await deliver(updated('answered', 3))).body.outcome).toBe('stale');
+
+      const detail = await http().get(`/api/v1/complaints/${caseId}`).set(agent()).expect(200);
+      expect(detail.body).toMatchObject({
+        status: 'closed',
+        sourceVersion: 5,
+        response: 'Le enviamos un polo nuevo',
+        sheet: { code: '2026-000042', consumer: { documentNumber: '45678912' }, dueOn },
+        deadline: { state: 'answered_late', daysLeft: null },
+      });
+      expect(detail.body.actions.map((a: { kind: string }) => a.kind)).toEqual([
+        'status',
+        'assignment',
+        'contact',
+        'status',
+        'status',
+      ]);
+      await http()
+        .post(`/api/v1/complaints/${caseId}/assignment`)
+        .set(agent())
+        .send({ version: detail.body.version, userId: null })
+        .expect(409);
+      await http().get('/api/v1/complaints/0193a1b2-c3d4-7e5f-8a6b-0000000c9999').set(agent()).expect(404);
+
+      await expect(prisma().complaintAction.deleteMany({ where: { caseId } })).rejects.toThrow();
+      expect(await prisma().complaintAction.count({ where: { caseId } })).toBe(5);
     });
   });
 

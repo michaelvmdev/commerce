@@ -124,6 +124,8 @@ model User {
   refreshTokens     UserRefreshToken[]
   approvalRequests  ApprovalRequest[]
   approvalDecisions ApprovalDecision[]
+  complaintCases    ComplaintCase[]    @relation("ComplaintCaseAssignee")
+  complaintActions  ComplaintAction[]  @relation("ComplaintActionAuthor")
 
   @@map("users")
 }

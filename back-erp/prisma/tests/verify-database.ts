@@ -704,6 +704,45 @@ const cases: Case[] = [
     },
   },
   {
+    name: 'Reclamo respondido sin respuesta en el ERP → rechazado',
+    expect: /ck_complaint_cases_response/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO complaint_cases (id, external_complaint_id, code, kind, consumer_name, consumer_email,
+          consumer_document_type, consumer_document_number, good_type, good_description, detail, consumer_request,
+          response_channel, filed_at, due_at)
+        VALUES ('00000000-0000-7000-8000-000000000500', gen_random_uuid(), '2026-000001', 'claim', 'Rosa', 'rosa@example.com',
+          'dni', '45678912', 'product', 'Polo', 'Roto', 'Cambio', 'email', now(), '2027-01-08');
+        UPDATE complaint_cases SET status = 'answered' WHERE id = '00000000-0000-7000-8000-000000000500';`);
+    },
+  },
+  {
+    name: 'Editar el historial de un reclamo → rechazado',
+    expect: /no se edita ni se borra/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO complaint_cases (id, external_complaint_id, code, kind, consumer_name, consumer_email,
+          consumer_document_type, consumer_document_number, good_type, good_description, detail, consumer_request,
+          response_channel, filed_at, due_at)
+        VALUES ('00000000-0000-7000-8000-000000000500', gen_random_uuid(), '2026-000001', 'claim', 'Rosa', 'rosa@example.com',
+          'dni', '45678912', 'product', 'Polo', 'Roto', 'Cambio', 'email', now(), '2027-01-08');
+        INSERT INTO complaint_actions (id, case_id, action, note)
+          VALUES ('00000000-0000-7000-8000-000000000501', '00000000-0000-7000-8000-000000000500', 'status', 'Registrada');
+        UPDATE complaint_actions SET note = 'Otra' WHERE id = '00000000-0000-7000-8000-000000000501';`);
+    },
+  },
+  {
+    name: 'Nota de un reclamo sin autor → rechazada',
+    expect: /ck_complaint_actions/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO complaint_cases (id, external_complaint_id, code, kind, consumer_name, consumer_email,
+          consumer_document_type, consumer_document_number, good_type, good_description, detail, consumer_request,
+          response_channel, filed_at, due_at)
+        VALUES ('00000000-0000-7000-8000-000000000500', gen_random_uuid(), '2026-000001', 'claim', 'Rosa', 'rosa@example.com',
+          'dni', '45678912', 'product', 'Polo', 'Roto', 'Cambio', 'email', now(), '2027-01-08');
+        INSERT INTO complaint_actions (id, case_id, action, note)
+          VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000500', 'note', 'Llamé');`);
+    },
+  },
+  {
     name: 'Pagar más que el monto de la cuota → rechazado',
     expect: /ck_payable_installments_amounts/,
     run: async (db) => {
