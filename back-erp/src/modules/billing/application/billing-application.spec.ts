@@ -367,6 +367,15 @@ describe('billing: RefundCompleted', () => {
     expect(await events.handle(refundEvent())).toMatchObject({ error: { code: 'billing.igv_rate_missing' } });
   });
 
+  it('un reembolso sin devolución no emite nota aquí (lo ajusta receivables)', async () => {
+    const { events, invoices } = setup();
+    await events.handle(paidEvent());
+    const manual = refundEvent([]);
+    const event = { ...manual, payload: { ...manual.payload, returnId: null } } as IntegrationEvent;
+    expect(await events.handle(event)).toEqual(ok('stale'));
+    expect([...invoices.invoices.values()].some((i) => i.docType === 'nota_credito')).toBe(false);
+  });
+
   it('una línea que no es del pedido o montos imposibles son errores de validación', async () => {
     const { events } = setup();
     await events.handle(paidEvent());

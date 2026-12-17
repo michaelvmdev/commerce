@@ -178,6 +178,12 @@ Cargos del día (Culqi) ─► liquidación (neto de comisiones y reembolsos) �
 - El depósito en el extracto cierra la liquidación.
 - Diferencias (cargo sin liquidar después del plazo esperado, comisión distinta a la pactada) → alerta.
 
+#### 8.3.1 Cómo funciona hoy (fase 3, módulo `receivables` del ERP)
+- **Cuenta por cobrar por cargo**: `OrderPaid` crea una fila en `receivables` (deudor `psp`, `culqi`, id del cargo único) con lo cobrado, la comisión que informó Culqi al cobrar (`estimated_fee_cents`, el `total_fee` sin IGV) y el pedido de venta. Saldo = total − reembolsos y contracargos (`credited_cents`) − lo liquidado (`paid_cents`); estados `open` → `partially_paid` / `paid`, o `cancelled` si se devolvió todo antes de liquidar.
+- **Reembolsos**: todo reembolso que Culqi confirma llega con `RefundCompleted` (con `returnId` si viene de una devolución; sin él, si es manual o por cancelación) y queda en `receivable_credits`, sin superar lo que queda del cargo. Un reembolso de un cargo ya liquidado deja el saldo **negativo** hasta que Culqi lo descuenta en otra liquidación.
+- **Liquidación**: hoy se registra el reporte a mano (`POST /api/v1/receivables/settlements`, filas `charge` con comisión e IGV, `refund` y `chargeback`); el neto declarado debe cuadrar. Cada fila se cruza en una transacción con su cuenta: el cargo paga lo cobrado (una sola vez y por el mismo monto), el reembolso descuenta lo que la tienda ya devolvió y el contracargo se acredita y descuenta a la vez (aún no hay `ChargeDisputed`). Lo que no cruza queda con el motivo (excepción) y se vuelve a cruzar (`…/rematch`) cuando llega lo que faltaba. Sin excepciones, `…/deposit` registra el depósito (fecha y referencia del extracto) y cierra la liquidación.
+- Pendiente: importar el archivo de liquidación de Culqi, el extracto bancario (`bank_statements`) para cerrar la conciliación de 3 vías, la comisión como gasto con el comprobante de Culqi como proveedor (asiento contable) y los contracargos por evento.
+
 ### 8.4 Gestión de cobranza (dunning) — B2B
 Secuencia configurable por cliente o segmento:
 
@@ -234,6 +240,22 @@ Cada día, un reporte de conciliación que debe dar **cero excepciones**:
 | Cargos ↔ liquidación de Culqi ↔ banco | Dinero no recibido |
 | Despachos ↔ comprobantes (B2B crédito) | Entregas sin facturar |
 
+### 10.1 Cómo funciona hoy (fase 3)
+`receivables` calcula el cierre de una **fecha de Lima** (`POST /api/v1/receivables/closings`; Vercel Cron a las 06:00 calcula el día anterior) y lo guarda en `daily_sales_closings` con un resumen (pedidos pagados, ventas, cobros, reembolsos, comprobantes, notas y neto liquidado) y la lista de excepciones:
+
+| Control | Excepción |
+|---------|-----------|
+| Pedido pagado ese día ↔ cuenta por cobrar a Culqi | `order_without_charge` |
+| Pedido pagado ↔ boleta/factura vigente | `order_without_invoice` |
+| Comprobante del día ↔ aceptado (pendiente, observado o rechazado sin reemplazo) | `invoice_not_accepted` |
+| Reembolso del día ↔ nota de crédito (la parcial por devolución o la anulación del pedido) | `refund_without_credit_note` |
+| Cargo sin liquidar pasado el plazo (`business_policies.psp_settlement_days`, 7) | `charge_not_settled` |
+| Fila de liquidación sin cruzar | `settlement_item_unmatched` |
+| Liquidación sin depósito pasado el plazo (`psp_deposit_days`, 3) | `settlement_not_deposited` |
+| Comisión liquidada ≠ la informada al cobrar | `fee_mismatch` |
+
+Se recalcula cuantas veces haga falta hasta **cerrarlo** (`…/closings/:date/close`, solo días que terminaron); cerrar con excepciones exige explicar por qué (queda en el resumen). Cerrado, no cambia. ⚠️ Un reembolso manual sin cancelar el pedido aparece como `refund_without_credit_note` mientras `billing` no emita notas de crédito para reembolsos sin devolución.
+
 ---
 
 ## 11. Monedas
@@ -269,8 +291,8 @@ Regla por vendedor/categoría (% sobre venta o sobre margen), calculada sobre lo
 
 | Evento | Emisor → receptor | Uso en el ERP |
 |--------|-------------------|---------------|
-| `OrderPaid` (incluye id del cargo, medio, monto, cuotas, comisión estimada) | e-commerce → ERP | Crea pedido de venta, emite comprobante, crea cuenta por cobrar a Culqi. ✅ Hoy: crea el pedido de venta `WEB-<número>` aprobado con su cliente B2C (creado o actualizado por documento) y lo abastece desde un almacén; `billing` emite la **boleta o factura** (serie del canal, correlativo sin huecos, envío al PSE en segundo plano y por Cron). Cuenta por cobrar a Culqi (`receivables`) pendiente |
-| `RefundCompleted` (incluye id del reembolso) | e-commerce → ERP | Nota de crédito + ajuste de la cuenta por cobrar a Culqi |
+| `OrderPaid` (incluye id del cargo, medio, monto, cuotas, comisión estimada) | e-commerce → ERP | Crea pedido de venta, emite comprobante, crea cuenta por cobrar a Culqi. ✅ Hoy: crea el pedido de venta `WEB-<número>` aprobado con su cliente B2C (creado o actualizado por documento) y lo abastece desde un almacén; `billing` emite la **boleta o factura** (serie del canal, correlativo sin huecos, envío al PSE en segundo plano y por Cron) y `receivables` crea la **cuenta por cobrar a Culqi** del cargo (§8.3.1) |
+| `RefundCompleted` (incluye id del reembolso) | e-commerce → ERP | Nota de crédito + ajuste de la cuenta por cobrar a Culqi. ✅ Hoy: todo reembolso confirmado baja la cuenta por cobrar; si viene de una devolución, `billing` emite la nota de crédito parcial (07). Falta la nota de los reembolsos manuales sin cancelación |
 | `ChargeDisputed` / `DisputeResolved` | e-commerce → ERP | Contracargo descontado en la liquidación |
 | `OrderCancelled` (con `wasPaid`) | e-commerce → ERP | ✅ Anula el pedido de venta y, si ya tenía comprobante, emite la **nota de crédito total** (motivo 01, serie `BC01`/`FC01`); aceptada, el comprobante original queda `voided` |
 | `InvoiceIssued` | ERP → e-commerce | Envío del comprobante al cliente. ✅ Hoy se publica cuando el PSE lo acepta u observa (boletas, facturas y notas) y el e-commerce lo guarda en el pedido (`order_documents`, `GET …/orders/:id/documents`); el correo al cliente queda pendiente |

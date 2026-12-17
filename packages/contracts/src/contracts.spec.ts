@@ -398,6 +398,14 @@ describe('parseIntegrationEvent', () => {
     expect(parseIntegrationEvent({ ...refunded, payload: { ...refunded.payload, amountCents: 0 } }).ok).toBe(
       false,
     );
+    // Un reembolso sin devolución (manual o por cancelación) solo ajusta la cuenta por cobrar.
+    const manual = createIntegrationEvent(refundCompletedV1, meta, {
+      ...refunded.payload,
+      returnId: null,
+      items: [],
+      shipping: null,
+    });
+    expect(parseIntegrationEvent(manual).ok).toBe(true);
   });
 
   it('valida SettingsChanged con valores JSON y fechas calendario', () => {

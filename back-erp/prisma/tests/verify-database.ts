@@ -115,6 +115,15 @@ const returnItem = (fields: string, values: string) => `
     VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000603', '00000000-0000-7000-8000-000000000602', 'l-1',
             '00000000-0000-7000-8000-000000000011', 'POLO-ROJ-M', 'Polo', 1${values});`;
 
+const RECEIVABLE = `
+  INSERT INTO receivables (id, debtor_kind, psp_provider, external_charge_id, total_cents, credited_cents,
+                           paid_cents, balance_cents, status, charged_at)
+    VALUES ('00000000-0000-7000-8000-000000000701', 'psp', 'culqi', 'chr_1', 10000, 0, 0, 10000, 'open', now());`;
+
+const credit = (externalId: string, kind = 'refund', amount = 1000) => `
+  INSERT INTO receivable_credits (id, receivable_id, kind, external_id, amount_cents, occurred_at)
+    VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000701', '${kind}', '${externalId}', ${amount}, now());`;
+
 const cases: Case[] = [
   {
     name: 'Semillas cargadas e idempotentes',
@@ -613,6 +622,77 @@ const cases: Case[] = [
     run: async (db) => {
       await db.exec(`INSERT INTO invoices (id, doc_type, sunat_doc_code, series, number, issue_date, customer_doc_type, customer_doc_number, customer_name, unaffected_cents, total_cents, external_reference)
         VALUES (gen_random_uuid(), 'boleta', '03', 'B001', 9, '2026-12-01', 'dni', '12345678', 'Ana Pérez', 1000, 1000, 'refund-1');`);
+    },
+  },
+  {
+    name: 'Cobro de Culqi reembolsado después de liquidar: saldo negativo permitido',
+    expect: 'ok',
+    run: async (db) => {
+      await db.exec(
+        RECEIVABLE +
+          credit('refund-1', 'refund', 3000) +
+          `UPDATE receivables SET credited_cents = 3000, paid_cents = 10000, balance_cents = -3000,
+             status = 'partially_paid' WHERE id = '00000000-0000-7000-8000-000000000701';`,
+      );
+    },
+  },
+  {
+    name: 'Saldo de la cuenta por cobrar que no cuadra → rechazado',
+    expect: /ck_receivables_amounts/,
+    run: async (db) => {
+      await db.exec(
+        RECEIVABLE +
+          `UPDATE receivables SET credited_cents = 1000 WHERE id = '00000000-0000-7000-8000-000000000701';`,
+      );
+    },
+  },
+  {
+    name: 'Cuenta por cobrar a la pasarela sin cargo → rechazada',
+    expect: /ck_receivables_psp/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO receivables (id, debtor_kind, psp_provider, total_cents, balance_cents)
+        VALUES (gen_random_uuid(), 'psp', 'culqi', 1000, 1000);`);
+    },
+  },
+  {
+    name: 'Reembolso de la pasarela en cero o de otro tipo → rechazado',
+    expect: /ck_receivable_credits/,
+    run: async (db) => {
+      await db.exec(RECEIVABLE + credit('refund-1', 'discount', 100));
+    },
+  },
+  {
+    name: 'El mismo reembolso dos veces en la cuenta por cobrar → rechazado',
+    expect: /receivable_credits_external_key/,
+    run: async (db) => {
+      await db.exec(RECEIVABLE + credit('refund-1') + credit('refund-1'));
+    },
+  },
+  {
+    name: 'Fila de liquidación cruzada sin cuenta por cobrar → rechazada',
+    expect: /ck_psp_settlement_items_match/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO psp_settlements (id, provider, external_id, settlement_date, gross_cents, net_cents)
+          VALUES ('00000000-0000-7000-8000-000000000702', 'culqi', 'LQ-2', '2026-12-01', 1000, 1000);
+        INSERT INTO psp_settlement_items (id, settlement_id, kind, external_charge_id, amount_cents, matched)
+          VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000702', 'charge', 'chr_1', 1000, true);`);
+    },
+  },
+  {
+    name: 'Liquidación depositada sin fecha de depósito → rechazada',
+    expect: /ck_psp_settlements_deposited/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO psp_settlements (id, provider, external_id, settlement_date, gross_cents, net_cents, status)
+        VALUES (gen_random_uuid(), 'culqi', 'LQ-3', '2026-12-01', 1000, 1000, 'deposited');`);
+    },
+  },
+  {
+    name: 'Cierre diario cerrado sin quién lo cerró → rechazado',
+    expect: /ck_daily_sales_closings/,
+    run: async (db) => {
+      await db.exec(
+        `INSERT INTO daily_sales_closings (date, status, closed_at) VALUES ('2026-12-01', 'closed', now());`,
+      );
     },
   },
   {

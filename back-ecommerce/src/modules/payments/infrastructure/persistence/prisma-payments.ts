@@ -3,9 +3,10 @@ import { ConcurrencyConflictError, type IdGenerator, UUID_PATTERN } from '@comme
 
 import { Prisma } from '../../../../generated/prisma/client';
 import { ID_GENERATOR } from '../../../../shared/application/tokens';
+import { type OutboxMessage } from '../../../../shared/application/outbox';
 import { writeOutbox } from '../../../../shared/infrastructure/persistence/outbox';
 import { PrismaService } from '../../../../shared/infrastructure/prisma/prisma.service';
-import { orderPaidMessage } from '../../../orders/application/integration-events';
+import { orderPaidMessage, refundCompletedMessage } from '../../../orders/application/integration-events';
 import { PrismaOrderRepository } from '../../../orders/infrastructure/persistence/prisma-orders';
 import { type Order } from '../../../orders/domain/order';
 import { type PaymentRepository, type WebhookInbox, type WebhookRecord } from '../../application/ports';
@@ -176,7 +177,13 @@ export class PrismaPaymentRepository implements PaymentRepository {
           if (updated.count !== 1) throw new ConcurrencyConflictError('Payment', s.id);
         }
         for (const attempt of s.attempts) await upsertAttempt(tx, s.id, attempt);
+        const before = new Map(
+          (await tx.refund.findMany({ where: { paymentId: s.id }, select: { id: true, status: true } })).map(
+            (row) => [row.id, row.status],
+          ),
+        );
         for (const refund of s.refunds) await upsertRefund(tx, s, refund);
+        await writeOutbox(tx, await this.refundMessages(tx, s, before));
         if (order !== undefined) {
           const paidNow = order.order.pendingEvents().some((event) => event.type === 'order.paid');
           await this.orders.saveIn(tx, order.order, order.expectedVersion);
@@ -209,6 +216,44 @@ export class PrismaPaymentRepository implements PaymentRepository {
     }
     payment.persistedAs(expectedVersion === null ? 0 : expectedVersion + 1);
     if (order !== undefined) order.order.persistedAs(order.expectedVersion + 1);
+  }
+
+  /**
+   * `RefundCompleted` por cada reembolso que Culqi acaba de confirmar sin venir de una devolución
+   * (esos los publica `returns`), solo del pago principal: el ERP ajusta la cuenta por cobrar.
+   */
+  private async refundMessages(
+    tx: Prisma.TransactionClient,
+    s: PaymentProps,
+    before: ReadonlyMap<string, string>,
+  ): Promise<OutboxMessage[]> {
+    if (s.stray) return [];
+    const confirmed = s.refunds.filter(
+      (refund) =>
+        refund.status === 'succeeded' &&
+        refund.returnRequestId === null &&
+        before.get(refund.id) !== 'succeeded',
+    );
+    if (confirmed.length === 0) return [];
+    // Un cobro tardío devuelto sobre un pedido que nunca se pagó no tiene `OrderPaid` en el ERP.
+    const paidOrder = await tx.order.findUniqueOrThrow({
+      where: { id: s.orderId },
+      select: { number: true, paidAt: true },
+    });
+    if (paidOrder.paidAt === null) return [];
+    const orderNumber = Number(paidOrder.number);
+    return confirmed.map((refund) =>
+      refundCompletedMessage(
+        {
+          refundId: refund.id,
+          orderId: s.orderId,
+          orderNumber,
+          amountCents: refund.amountCents,
+          refundedAt: refund.processedAt ?? refund.createdAt,
+        },
+        this.ids.next(),
+      ),
+    );
   }
 }
 

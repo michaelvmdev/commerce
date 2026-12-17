@@ -2527,6 +2527,306 @@ describe('ERP API (e2e con PostgreSQL real)', () => {
         .expect(200);
       expect(inspectedList.body.total).toBe(2);
     });
+
+    it('cobros de Culqi: cuenta por cobrar por cargo, reembolso, liquidación cruzada, depósito y cierre diario', async () => {
+      const sales = () => ({ Authorization: `Bearer ${salesToken}` });
+      const limaDay = (daysAgo: number) =>
+        new Date(Date.now() - 5 * 3_600_000 - daysAgo * 86_400_000).toISOString().slice(0, 10);
+      const twoDaysAgo = limaDay(2);
+      const yesterday = limaDay(1);
+      const paidOn = new Date(`${twoDaysAgo}T17:00:00.000Z`);
+      const pay = (orderNumber: number, suffix: string, feeCents: number | null) =>
+        orderPaid({
+          eventId: `0193a1b2-c3d4-7e5f-8a6b-0000000f0e${suffix}`,
+          orderId: `0193a1b2-c3d4-7e5f-8a6b-0000000f0f${suffix}`,
+          orderNumber,
+          paidAt: paidOn,
+          shippingCents: 0,
+          feeCents,
+          lines: [
+            {
+              orderLineId: `0193a1b2-c3d4-7e5f-8a6b-0000000f0c${suffix}`,
+              variantId,
+              sku: 'TAZA-INV-1',
+              quantity: 1,
+            },
+          ],
+        });
+
+      // La devolución del pedido 1003 ya bajó su cuenta por cobrar.
+      const web1003 = await http().get('/api/v1/receivables?q=WEB-1003').set(sales()).expect(200);
+      expect(web1003.body.items).toEqual([
+        expect.objectContaining({ chargeId: 'chr_test_1003', creditedCents: 2_490, status: 'open' }),
+      ]);
+
+      // OrderPaid crea la cuenta por cobrar a Culqi con la comisión informada.
+      expect((await deliver(pay(1010, '10', 380))).body.outcome).toBe('applied');
+      const listed = await http().get('/api/v1/receivables?q=chr_test_1010').set(sales()).expect(200);
+      expect(listed.body.items).toEqual([
+        expect.objectContaining({
+          salesOrderNumber: 'WEB-1010',
+          customerName: 'Ana Torres',
+          totalCents: 2_490,
+          estimatedFeeCents: 380,
+          balanceCents: 2_490,
+          status: 'open',
+        }),
+      ]);
+      const receivableId = listed.body.items[0].id;
+
+      // Un reembolso manual (sin devolución) baja lo que Culqi debe; billing no emite nota aquí.
+      const manualRefund = (eventId: string) =>
+        createIntegrationEvent(
+          refundCompletedV1,
+          { eventId, occurredAt: paidOn },
+          {
+            refundId: '0193a1b2-c3d4-7e5f-8a6b-0000000f0d10',
+            returnId: null,
+            orderId: '0193a1b2-c3d4-7e5f-8a6b-0000000f0f10',
+            orderNumber: 1010,
+            amountCents: 500,
+            refundedAt: new Date(paidOn.getTime() + 3_600_000).toISOString(),
+            items: [],
+            shipping: null,
+          },
+        );
+      expect((await deliver(manualRefund('0193a1b2-c3d4-7e5f-8a6b-0000000f0e30'))).body.outcome).toBe(
+        'applied',
+      );
+      expect((await deliver(manualRefund('0193a1b2-c3d4-7e5f-8a6b-0000000f0e31'))).body.outcome).toBe(
+        'duplicate',
+      );
+
+      // Liquidación de ayer: paga el cargo, descuenta el reembolso y trae un cargo que aún no llega.
+      const settlement = {
+        externalId: 'LQ-E2E-1',
+        settlementDate: yesterday,
+        declaredNetCents: 2_490 - 380 - 68 - 500 + 2_490,
+        items: [
+          { kind: 'charge', chargeId: 'chr_test_1010', amountCents: 2_490, feeCents: 380, feeTaxCents: 68 },
+          { kind: 'refund', chargeId: 'chr_test_1010', amountCents: 500 },
+          { kind: 'charge', chargeId: 'chr_test_1011', amountCents: 2_490 },
+        ],
+      };
+      await http().post('/api/v1/receivables/settlements').set(sales()).send(settlement).expect(403);
+      await http()
+        .post('/api/v1/receivables/settlements')
+        .set(admin())
+        .send({ ...settlement, declaredNetCents: 1 })
+        .expect(422);
+      const registered = await http()
+        .post('/api/v1/receivables/settlements')
+        .set(admin())
+        .send(settlement)
+        .expect(201);
+      expect(registered.body).toMatchObject({
+        status: 'exception',
+        grossCents: 4_980,
+        feesCents: 380,
+        feesTaxCents: 68,
+        refundsCents: 500,
+        netCents: 4_032,
+        version: 0,
+      });
+      expect(
+        registered.body.items.map((i: { matched: boolean; exception: string | null }) => [
+          i.matched,
+          i.exception,
+        ]),
+      ).toEqual([
+        [true, null],
+        [true, null],
+        [false, 'No hay un cobro registrado con ese cargo'],
+      ]);
+      const settlementId = registered.body.id;
+      await http().post('/api/v1/receivables/settlements').set(admin()).send(settlement).expect(409);
+      const blocked = await http()
+        .post(`/api/v1/receivables/settlements/${settlementId}/deposit`)
+        .set(admin())
+        .send({ version: 0, depositedAt: new Date().toISOString() })
+        .expect(422);
+      expect(blocked.body.code).toBe('receivables.settlement_has_exceptions');
+
+      const detail = await http().get(`/api/v1/receivables/${receivableId}`).set(sales()).expect(200);
+      expect(detail.body).toMatchObject({
+        creditedCents: 500,
+        paidCents: 1_990,
+        balanceCents: 0,
+        status: 'paid',
+        credits: [{ kind: 'refund', amountCents: 500, returnExternalId: null }],
+      });
+      expect(detail.body.settlements.map((row: { kind: string }) => row.kind).sort()).toEqual([
+        'charge',
+        'refund',
+      ]);
+      const outstanding = await http()
+        .get('/api/v1/receivables?outstanding=true&pageSize=100')
+        .set(sales())
+        .expect(200);
+      const outstandingCharges = outstanding.body.items.map((row: { chargeId: string }) => row.chargeId);
+      expect(outstandingCharges).toContain('chr_test_1003');
+      expect(outstandingCharges).not.toContain('chr_test_1010');
+
+      // Cierre de hace dos días: el reembolso manual no tiene nota de crédito (excepción explicada).
+      const run = await http()
+        .post('/api/v1/receivables/closings')
+        .set(admin())
+        .send({ date: twoDaysAgo })
+        .expect(200);
+      expect(run.body).toMatchObject({
+        date: twoDaysAgo,
+        status: 'exceptions',
+        summary: { paidOrders: 1, salesCents: 2_490, chargesCents: 2_490, refundsCents: 500 },
+        exceptions: [{ check: 'refund_without_credit_note', reference: 'WEB-1010', amountCents: 500 }],
+      });
+      const unexplained = await http()
+        .post(`/api/v1/receivables/closings/${twoDaysAgo}/close`)
+        .set(admin())
+        .send({})
+        .expect(422);
+      expect(unexplained.body.code).toBe('receivables.closing_notes_required');
+      const closed = await http()
+        .post(`/api/v1/receivables/closings/${twoDaysAgo}/close`)
+        .set(admin())
+        .send({ notes: 'Reembolso de cortesía; la nota la emite el contador' })
+        .expect(200);
+      expect(closed.body).toMatchObject({ status: 'closed', closedBy: { name: expect.any(String) } });
+      await http().post('/api/v1/receivables/closings').set(admin()).send({ date: twoDaysAgo }).expect(409);
+      expect(
+        (await http().get(`/api/v1/receivables/closings/${twoDaysAgo}`).set(sales()).expect(200)).body.summary
+          .closingNotes,
+      ).toBe('Reembolso de cortesía; la nota la emite el contador');
+      await http().get('/api/v1/receivables/closings/2001-01-01').set(sales()).expect(404);
+
+      // El Cron calcula ayer: la fila sin cruzar es una excepción.
+      await http().get('/api/v1/internal/receivables/daily-closing').expect(401);
+      const cron = () =>
+        http()
+          .get('/api/v1/internal/receivables/daily-closing')
+          .set('Authorization', `Bearer ${CRON_SECRET}`);
+      const before = await cron().expect(200);
+      expect(before.body.date).toBe(yesterday);
+      expect(before.body.exceptions).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            check: 'settlement_item_unmatched',
+            reference: 'LQ-E2E-1 / chr_test_1011',
+          }),
+        ]),
+      );
+
+      // Llega el cobro que faltaba: se vuelve a cruzar, se deposita y el día queda sin esas excepciones.
+      expect((await deliver(pay(1011, '11', null))).body.outcome).toBe('applied');
+      await http()
+        .post(`/api/v1/receivables/settlements/${settlementId}/rematch`)
+        .set(admin())
+        .send({ version: 5 })
+        .expect(409);
+      const rematched = await http()
+        .post(`/api/v1/receivables/settlements/${settlementId}/rematch`)
+        .set(admin())
+        .send({ version: 0 })
+        .expect(200);
+      expect(rematched.body).toMatchObject({ status: 'matched', version: 1 });
+      const deposited = await http()
+        .post(`/api/v1/receivables/settlements/${settlementId}/deposit`)
+        .set(admin())
+        .send({ version: 1, depositedAt: new Date().toISOString(), reference: 'OP-778899' })
+        .expect(200);
+      expect(deposited.body).toMatchObject({
+        status: 'deposited',
+        depositReference: 'OP-778899',
+        version: 2,
+      });
+      const after = await cron().expect(200);
+      expect(after.body.exceptions.map((e: { check: string }) => e.check)).not.toContain(
+        'settlement_item_unmatched',
+      );
+      expect(after.body.exceptions.map((e: { check: string }) => e.check)).not.toContain(
+        'settlement_not_deposited',
+      );
+
+      const settlements = await http()
+        .get(`/api/v1/receivables/settlements?status=deposited&from=${yesterday}&to=${yesterday}`)
+        .set(sales())
+        .expect(200);
+      expect(settlements.body.items).toEqual([
+        expect.objectContaining({ externalId: 'LQ-E2E-1', items: 3, unmatchedItems: 0, netCents: 4_032 }),
+      ]);
+      const settlementDetail = await http()
+        .get(`/api/v1/receivables/settlements/${settlementId}`)
+        .set(sales())
+        .expect(200);
+      expect(settlementDetail.body.createdBy).toMatchObject({ name: expect.any(String) });
+      const closings = await http()
+        .get(`/api/v1/receivables/closings?from=${twoDaysAgo}&to=${yesterday}`)
+        .set(sales())
+        .expect(200);
+      expect(closings.body.items.map((c: { date: string }) => c.date)).toEqual([yesterday, twoDaysAgo]);
+      await http()
+        .get('/api/v1/receivables/settlements/0193a1b2-c3d4-7e5f-8a6b-0000000fffff')
+        .set(sales())
+        .expect(404);
+      await http().get('/api/v1/receivables/no-existe').set(sales()).expect(404);
+      await http().get('/api/v1/receivables?status=paid').set(sales()).expect(200);
+
+      // Listas sin filtros, fechas o ids que no existen.
+      const allSettlements = await http().get('/api/v1/receivables/settlements').set(sales()).expect(200);
+      expect(allSettlements.body.total).toBe(1);
+      expect((await http().get('/api/v1/receivables/closings').set(sales()).expect(200)).body.total).toBe(2);
+      await http().get('/api/v1/receivables/closings/2026-13-45').set(sales()).expect(404);
+      await http().get('/api/v1/receivables/settlements/no-es-un-id').set(sales()).expect(404);
+      await http().get('/api/v1/receivables/0193a1b2-c3d4-7e5f-8a6b-0000000fffff').set(sales()).expect(404);
+      const missing = await http()
+        .post('/api/v1/receivables/settlements/0193a1b2-c3d4-7e5f-8a6b-0000000fffff/rematch')
+        .set(admin())
+        .send({ version: 0 })
+        .expect(404);
+      expect(missing.body.code).toBe('receivables.settlement_not_found');
+      const rerun = await http().post('/api/v1/receivables/closings').set(admin()).send({}).expect(200);
+      expect(rerun.body.date).toBe(yesterday);
+
+      // Un reembolso de un pedido que el ERP aún no conoce se reintenta.
+      const orphan = createIntegrationEvent(
+        refundCompletedV1,
+        { eventId: '0193a1b2-c3d4-7e5f-8a6b-0000000f0e40', occurredAt: new Date() },
+        {
+          refundId: '0193a1b2-c3d4-7e5f-8a6b-0000000f0d40',
+          returnId: null,
+          orderId: '0193a1b2-c3d4-7e5f-8a6b-0000000f0f40',
+          orderNumber: 1040,
+          amountCents: 100,
+          refundedAt: new Date().toISOString(),
+          items: [],
+          shipping: null,
+        },
+      );
+      expect((await deliver(orphan, 409)).body.code).toBe('receivables.charge_not_found');
+
+      // Un contracargo en otra liquidación: se acredita y se descuenta a la vez.
+      expect((await deliver(pay(1012, '12', null))).body.outcome).toBe('applied');
+      const withChargeback = await http()
+        .post('/api/v1/receivables/settlements')
+        .set(admin())
+        .send({
+          externalId: 'LQ-E2E-2',
+          settlementDate: yesterday,
+          declaredNetCents: 2_490 - 1_000,
+          items: [
+            { kind: 'charge', chargeId: 'chr_test_1012', amountCents: 2_490 },
+            { kind: 'chargeback', chargeId: 'chr_test_1010', amountCents: 1_000 },
+          ],
+        })
+        .expect(201);
+      expect(withChargeback.body).toMatchObject({
+        status: 'matched',
+        chargebacksCents: 1_000,
+        netCents: 1_490,
+      });
+      const disputed = await http().get(`/api/v1/receivables/${receivableId}`).set(sales()).expect(200);
+      expect(disputed.body).toMatchObject({ creditedCents: 1_500, paidCents: 990, balanceCents: 0 });
+      expect(disputed.body.credits.map((c: { kind: string }) => c.kind)).toEqual(['refund', 'chargeback']);
+    });
   });
 
   describe('files (adaptador Prisma + disco local)', () => {

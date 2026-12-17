@@ -221,7 +221,12 @@ model PspSettlement {
   status              SettlementStatus @default(imported)
   bankStatementLineId String?          @map("bank_statement_line_id") @db.Uuid
   fileId              String?          @map("file_id") @db.Uuid
+  depositedAt         DateTime?        @map("deposited_at") @db.Timestamptz(6)
+  depositReference    String?          @map("deposit_reference") @db.VarChar(80)
+  createdByUserId     String?          @map("created_by_user_id") @db.Uuid
   createdAt           DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime         @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  version             Int              @default(0)
 
   bankStatementLine BankStatementLine?  @relation(fields: [bankStatementLineId], references: [id])
   items             PspSettlementItem[]
@@ -239,11 +244,16 @@ model PspSettlementItem {
   receivableId     String? @map("receivable_id") @db.Uuid
   amountCents      BigInt  @map("amount_cents")
   feeCents         BigInt  @default(0) @map("fee_cents")
+  /// IGV de la comisión.
+  feeTaxCents      BigInt  @default(0) @map("fee_tax_cents")
   matched          Boolean @default(false)
+  /// Por qué no se pudo cruzar con una cuenta por cobrar.
+  exception        String? @db.VarChar(160)
 
   settlement PspSettlement @relation(fields: [settlementId], references: [id], onDelete: Cascade)
   receivable Receivable?   @relation(fields: [receivableId], references: [id])
 
+  @@unique([settlementId, kind, externalChargeId], map: "psp_settlement_items_charge_key")
   @@index([externalChargeId])
   @@map("psp_settlement_items")
 }

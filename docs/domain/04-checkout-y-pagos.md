@@ -108,6 +108,8 @@ Dos niveles con dueños distintos:
 
 Discrepancias → alerta y bandeja de revisión en el ERP.
 
+> **Hoy (fase 3):** la financiera está implementada en el ERP (`receivables`, doc 15 §8.3.1 y §10.1): cuenta por cobrar por cargo, reembolsos con `RefundCompleted` (todos, con o sin devolución), liquidaciones cruzadas fila por fila, depósito y cierre diario con excepciones. La operativa del e-commerce (job diario Culqi ↔ BD) sigue pendiente, igual que `ChargeDisputed`.
+
 ## 7. Fraude
 
 - Usar el antifraude de la pasarela + reglas propias: muchos intentos fallidos por tarjeta/IP/email (*velocity*), dirección de envío inusual, montos altos de clientes nuevos.

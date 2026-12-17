@@ -29,6 +29,8 @@ export interface OrderPaidInput {
   };
   readonly ecommerceCustomerId?: string | null;
   readonly shippingCents?: number;
+  /** Comisión que informó Culqi al cobrar (por defecto, ninguna). */
+  readonly feeCents?: number | null;
 }
 
 /** `OrderPaid@1` completo y válido, como lo publica back-ecommerce. */
@@ -117,7 +119,7 @@ export function orderPaid(input: OrderPaidInput) {
         cardBrand: 'Visa',
         cardLast4: '1111',
         installments: null,
-        feeCents: null,
+        feeCents: input.feeCents ?? null,
       },
       lines,
     },

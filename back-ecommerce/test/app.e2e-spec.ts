@@ -3328,6 +3328,15 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
             cancelledBy: 'staff',
             wasPaid: true,
           });
+          // Cada devolución confirmada sin solicitud de devolución avisa al ERP (cuenta por cobrar a Culqi).
+          const refundEvents = await prisma().outboxEvent.findMany({
+            where: { eventType: 'RefundCompleted', aggregateId: order.id },
+            orderBy: { occurredAt: 'asc' },
+          });
+          expect(refundEvents.map((event) => event.payload)).toEqual([
+            expect.objectContaining({ returnId: null, amountCents: 500, items: [], shipping: null }),
+            expect.objectContaining({ returnId: null, amountCents: total - 500 }),
+          ]);
           expect(
             (await prisma().promotion.findUniqueOrThrow({ where: { id: freeShipping.id } })).usedCount,
           ).toBe(usedBefore);

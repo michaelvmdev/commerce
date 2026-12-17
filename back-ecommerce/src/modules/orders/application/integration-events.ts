@@ -1,4 +1,9 @@
-import { createIntegrationEvent, orderCancelledV1, orderPaidV1 } from '@commerce/contracts';
+import {
+  createIntegrationEvent,
+  orderCancelledV1,
+  orderPaidV1,
+  refundCompletedV1,
+} from '@commerce/contracts';
 import { type OutboxMessage } from '../../../shared/application/outbox';
 import { type Order } from '../domain/order';
 
@@ -119,4 +124,35 @@ export function orderCancelledMessage(order: Order, eventId: string): OutboxMess
     },
   );
   return message(event, s.id, s.cancelledAt);
+}
+
+/** Reembolso confirmado por Culqi que no viene de una devolución (manual o por cancelación). */
+export interface CompletedRefund {
+  readonly refundId: string;
+  readonly orderId: string;
+  readonly orderNumber: number;
+  readonly amountCents: number;
+  readonly refundedAt: Date;
+}
+
+/**
+ * `RefundCompleted@1` sin devolución: el ERP baja lo que Culqi debe por el cargo. Los reembolsos
+ * de una devolución los publica `returns` (con ítems, para la nota de crédito).
+ */
+export function refundCompletedMessage(refund: CompletedRefund, eventId: string): OutboxMessage {
+  const event = createIntegrationEvent(
+    refundCompletedV1,
+    { eventId, occurredAt: refund.refundedAt },
+    {
+      refundId: refund.refundId,
+      returnId: null,
+      orderId: refund.orderId,
+      orderNumber: refund.orderNumber,
+      amountCents: refund.amountCents,
+      refundedAt: refund.refundedAt.toISOString(),
+      items: [],
+      shipping: null,
+    },
+  );
+  return message(event, refund.orderId, refund.refundedAt);
 }

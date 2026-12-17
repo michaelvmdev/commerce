@@ -133,6 +133,8 @@ export class BillingOrderEvents implements EcommerceEventHandler {
   private async creditRefund(
     refund: RefundCompletedV1['payload'],
   ): Promise<Result<EcommerceEventOutcome, DomainError>> {
+    // Sin devolución (reembolso manual o por cancelación) solo se ajusta la cuenta por cobrar.
+    if (refund.returnId === null) return ok('stale');
     if ((await this.invoices.findByExternalReference(refund.refundId)) !== null) return ok('duplicate');
     const order = await this.orders.forEcommerceOrder(refund.orderId);
     const original = order === null ? null : await this.invoices.findForSalesOrder(order.salesOrderId);

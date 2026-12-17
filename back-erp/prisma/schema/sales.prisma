@@ -230,6 +230,7 @@ model SalesOrder {
   shipments      Shipment[]
   invoices       Invoice[]
   returnReceipts ReturnReceipt[]
+  receivables    Receivable[]
 
   @@unique([channel, externalReference])
   @@index([status, placedAt])

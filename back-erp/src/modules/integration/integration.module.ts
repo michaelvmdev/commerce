@@ -30,6 +30,8 @@ import { InventoryModule } from '../inventory/inventory.module';
 import { InventoryOrderEvents } from '../inventory/application/reservation-commands';
 import { SalesModule } from '../sales/sales.module';
 import { SalesOrderEvents } from '../sales/application/sales-commands';
+import { ReceivableEvents } from '../receivables/application/receivables-commands';
+import { ReceivablesModule } from '../receivables/receivables.module';
 import { ReturnRequestedEvents } from '../returns/application/return-commands';
 import { ReturnsModule } from '../returns/returns.module';
 import { ReceiveEcommerceEvent } from './application/receive-ecommerce-event';
@@ -44,7 +46,7 @@ const vercelBackgroundTasks: BackgroundTasks = { run: (task) => void waitUntil(t
  * la firma y reparte cada evento al módulo que lo consume (al sumar un consumidor, agregarlo aquí).
  */
 @Module({
-  imports: [ApprovalsModule, InventoryModule, SalesModule, BillingModule, ReturnsModule],
+  imports: [ApprovalsModule, InventoryModule, SalesModule, BillingModule, ReturnsModule, ReceivablesModule],
   controllers: [OutboxRelayController, EcommerceEventsController],
   providers: [
     {
@@ -55,18 +57,21 @@ const vercelBackgroundTasks: BackgroundTasks = { run: (task) => void waitUntil(t
         InventoryOrderEvents,
         BillingOrderEvents,
         ReturnRequestedEvents,
+        ReceivableEvents,
       ],
       // Orden de reparto: ventas antes que inventario (la cancelación de algo despachado se
       // rechaza sin liberar stock; el pago crea el pedido y asigna almacén, y luego inventario
       // confirma lo que quedó como reserva de red) y facturación al final (necesita el pedido de
-      // venta; si falla, lo anterior ya quedó hecho y el reintento lo ve como repetido).
+      // venta; si falla, lo anterior ya quedó hecho y el reintento lo ve como repetido). Cobros
+      // (cuenta por cobrar a Culqi) va último: usa el pedido de venta para enlazar el cargo.
       useFactory: (
         approvals: EcommerceApprovalEvents,
         sales: SalesOrderEvents,
         inventory: InventoryOrderEvents,
         billing: BillingOrderEvents,
         returns: ReturnRequestedEvents,
-      ) => new ReceiveEcommerceEvent([approvals, sales, inventory, billing, returns]),
+        receivables: ReceivableEvents,
+      ) => new ReceiveEcommerceEvent([approvals, sales, inventory, billing, returns, receivables]),
     },
     { provide: OUTBOX_STORE, useClass: PrismaOutboxStore },
     { provide: BACKGROUND_TASKS, useValue: vercelBackgroundTasks },

@@ -79,7 +79,9 @@ INSERT INTO business_policies (id, key, value, valid_from, notes) VALUES
   (gen_random_uuid(), 'complaint_response_business_days','15',                                  '2026-01-01', 'Libro de Reclamaciones'),
   (gen_random_uuid(), 'nps_min_days_between_surveys',    '90',                                  '2026-01-01', 'No re-encuestar antes'),
   (gen_random_uuid(), 'pending_payment_expiry_minutes',  '30',                                  '2026-01-01', 'Pedido sin pagar se cancela'),
-  (gen_random_uuid(), 'dunning_default_policy',          '"DEFAULT"',                           '2026-01-01', 'Secuencia de cobranza B2B')
+  (gen_random_uuid(), 'dunning_default_policy',          '"DEFAULT"',                           '2026-01-01', 'Secuencia de cobranza B2B'),
+  (gen_random_uuid(), 'psp_settlement_days',             '7',                                   '2026-01-01', 'Culqi: días para liquidar un cargo antes de alertar'),
+  (gen_random_uuid(), 'psp_deposit_days',                '3',                                   '2026-01-01', 'Culqi: días entre la liquidación y el depósito')
 ON CONFLICT (key, valid_from) DO NOTHING;
 
 -- ─── Plan de cuentas: elementos y cuentas de 2 dígitos del PCGE (cabeceras) ─

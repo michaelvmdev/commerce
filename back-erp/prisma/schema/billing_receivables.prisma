@@ -209,28 +209,38 @@ enum ReceivableStatus {
 
 /// Cuenta por cobrar. En e-commerce el deudor es Culqi (psp) hasta que liquida.
 model Receivable {
-  id               String           @id @default(uuid(7)) @db.Uuid
-  debtorKind       DebtorKind       @map("debtor_kind")
-  customerId       String?          @map("customer_id") @db.Uuid
-  pspProvider      String?          @map("psp_provider") @db.VarChar(30)
+  id                String           @id @default(uuid(7)) @db.Uuid
+  debtorKind        DebtorKind       @map("debtor_kind")
+  customerId        String?          @map("customer_id") @db.Uuid
+  pspProvider       String?          @map("psp_provider") @db.VarChar(30)
   /// Id del cargo en la pasarela.
-  externalChargeId String?          @map("external_charge_id") @db.VarChar(80)
-  invoiceId        String?          @unique @map("invoice_id") @db.Uuid
-  currency         String           @default("PEN") @db.Char(3)
-  totalCents       BigInt           @map("total_cents")
-  withheldCents    BigInt           @default(0) @map("withheld_cents")
-  paidCents        BigInt           @default(0) @map("paid_cents")
-  balanceCents     BigInt           @map("balance_cents")
-  status           ReceivableStatus @default(open)
-  dueDate          DateTime?        @map("due_date") @db.Date
-  disputedAt       DateTime?        @map("disputed_at") @db.Timestamptz(6)
-  writtenOffAt     DateTime?        @map("written_off_at") @db.Timestamptz(6)
-  createdAt        DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt        DateTime         @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
-  version          Int              @default(0)
+  externalChargeId  String?          @map("external_charge_id") @db.VarChar(80)
+  /// Pedido de venta del cargo (e-commerce).
+  salesOrderId      String?          @map("sales_order_id") @db.Uuid
+  invoiceId         String?          @unique @map("invoice_id") @db.Uuid
+  currency          String           @default("PEN") @db.Char(3)
+  totalCents        BigInt           @map("total_cents")
+  withheldCents     BigInt           @default(0) @map("withheld_cents")
+  paidCents         BigInt           @default(0) @map("paid_cents")
+  /// Reembolsos y contracargos que la pasarela devolvió al cliente.
+  creditedCents     BigInt           @default(0) @map("credited_cents")
+  /// Total − retenido − acreditado − pagado. Solo el de la pasarela puede ser negativo.
+  balanceCents      BigInt           @map("balance_cents")
+  /// Comisión que informó la pasarela al cobrar (la real llega en la liquidación).
+  estimatedFeeCents BigInt?          @map("estimated_fee_cents")
+  chargedAt         DateTime?        @map("charged_at") @db.Timestamptz(6)
+  status            ReceivableStatus @default(open)
+  dueDate           DateTime?        @map("due_date") @db.Date
+  disputedAt        DateTime?        @map("disputed_at") @db.Timestamptz(6)
+  writtenOffAt      DateTime?        @map("written_off_at") @db.Timestamptz(6)
+  createdAt         DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime         @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  version           Int              @default(0)
 
   customer          Customer?                   @relation(fields: [customerId], references: [id])
+  salesOrder        SalesOrder?                 @relation(fields: [salesOrderId], references: [id])
   invoice           Invoice?                    @relation(fields: [invoiceId], references: [id])
+  credits           ReceivableCredit[]
   installments      ReceivableInstallment[]
   settlementItems   PspSettlementItem[]
   withholdings      WithholdingReceived[]
@@ -240,9 +250,31 @@ model Receivable {
   provisions        BadDebtProvision[]
 
   @@unique([pspProvider, externalChargeId])
+  @@index([salesOrderId], map: "receivables_sales_order_idx")
   @@index([status, dueDate])
   @@index([customerId, status])
   @@map("receivables")
+}
+
+/// Reembolso o contracargo que baja lo que la pasarela debe por un cargo.
+model ReceivableCredit {
+  id               String   @id @default(uuid(7)) @db.Uuid
+  receivableId     String   @map("receivable_id") @db.Uuid
+  /// refund | chargeback
+  kind             String   @db.VarChar(12)
+  /// Id del reembolso en el e-commerce o del ítem de la liquidación (contracargo).
+  externalId       String   @map("external_id") @db.VarChar(80)
+  returnExternalId String?  @map("return_external_id") @db.VarChar(80)
+  amountCents      BigInt   @map("amount_cents")
+  occurredAt       DateTime @map("occurred_at") @db.Timestamptz(6)
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  receivable Receivable @relation(fields: [receivableId], references: [id])
+
+  @@unique([kind, externalId], map: "receivable_credits_external_key")
+  @@index([receivableId], map: "receivable_credits_receivable_idx")
+  @@index([occurredAt], map: "receivable_credits_occurred_idx")
+  @@map("receivable_credits")
 }
 
 model ReceivableInstallment {

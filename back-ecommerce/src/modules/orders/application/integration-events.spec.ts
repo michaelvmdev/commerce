@@ -1,6 +1,12 @@
 import { type Result, type DomainError } from '@commerce/kernel';
 import { Order } from '../domain/order';
-import { orderCancelledMessage, orderPaidMessage, type PaidCharge } from './integration-events';
+import { parseIntegrationEvent } from '@commerce/contracts';
+import {
+  orderCancelledMessage,
+  orderPaidMessage,
+  type PaidCharge,
+  refundCompletedMessage,
+} from './integration-events';
 
 const NOW = new Date('2026-12-18T15:00:00Z');
 const ORDER = '0193a1b2-c3d4-7e5f-8a6b-0000000c0001';
@@ -135,6 +141,34 @@ describe('eventos de integración del pedido', () => {
       cancelledBy: 'system',
       wasPaid: false,
     });
+  });
+
+  it('RefundCompleted sin devolución: solo el monto, para la cuenta por cobrar del ERP', () => {
+    const message = refundCompletedMessage(
+      {
+        refundId: '0193a1b2-c3d4-7e5f-8a6b-0000000c0051',
+        orderId: ORDER,
+        orderNumber: 10_001,
+        amountCents: 1_500,
+        refundedAt: NOW,
+      },
+      '0193a1b2-c3d4-7e5f-8a6b-0000000c0052',
+    );
+    expect(message).toMatchObject({
+      eventType: 'RefundCompleted',
+      aggregateType: 'Order',
+      aggregateId: ORDER,
+    });
+    const parsed = parseIntegrationEvent({
+      eventId: message.eventId,
+      eventType: message.eventType,
+      eventVersion: message.eventVersion,
+      occurredAt: message.occurredAt.toISOString(),
+      producer: 'ecommerce',
+      payload: message.payload,
+    });
+    expect(parsed.ok).toBe(true);
+    expect(message.payload).toMatchObject({ returnId: null, amountCents: 1_500, items: [], shipping: null });
   });
 
   it('OrderCancelled de un pedido antiguo sin motivo ni autor usa valores por defecto', () => {
