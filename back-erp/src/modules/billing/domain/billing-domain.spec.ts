@@ -1,4 +1,5 @@
 import {
+  allocateByWeight,
   type BillableOrder,
   type BillableOrderLine,
   buildLines,
@@ -449,6 +450,141 @@ describe('billing: nota de crédito parcial por devolución', () => {
       NOW,
     );
     expect(partial(rejected)).toMatchObject({ ok: false, error: { code: 'billing.not_creditable' } });
+  });
+});
+
+describe('billing: nota de crédito por un monto (sin devolución)', () => {
+  const amount = (invoice: Invoice, amountCents: number, priorNotes: Invoice[] = []) =>
+    invoice.amountCreditNote({
+      id: 'nc-m',
+      numbering: { series: 'BC01', number: 4 },
+      reason: 'Reembolso del pedido WEB-1001',
+      externalReference: 'refund-m',
+      amountCents,
+      priorNotes,
+      igvRateBasisPoints: RATE,
+      issueDate: '2026-12-20',
+      now: NOW,
+    });
+  const returned = (invoice: Invoice) => {
+    const note = invoice.partialCreditNote({
+      id: 'nc-p',
+      numbering: { series: 'BC01', number: 3 },
+      reason: 'Devolución',
+      externalReference: 'refund-p',
+      items: [{ salesOrderLineId: 'sol-1', quantity: 1, totalCents: 2245, taxCents: 342 }],
+      shipping: null,
+      igvRateBasisPoints: RATE,
+      issueDate: '2026-12-20',
+      now: NOW,
+    });
+    if (!note.ok) throw note.error;
+    return note.value;
+  };
+
+  it('reparte el monto por resto mayor entre las líneas cobradas, con el IGV proporcional (motivo 04)', () => {
+    const note = amount(issue(), 1_000);
+    if (!note.ok) throw note.error;
+    const s = note.value.snapshot();
+    expect(s).toMatchObject({
+      noteReasonCode: '04',
+      noteReason: 'Reembolso del pedido WEB-1001',
+      externalReference: 'refund-m',
+      reference: { invoiceId: 'inv-1', series: 'B001', number: 7 },
+    });
+    // 1 000 × 4 490 / 5 490 = 817,85 → 818; el envío, 182. IGV: 818 × 685 / 4 490 = 124,8 → 125.
+    expect(s.lines.map((l) => [l.salesOrderLineId, l.uomCode, l.quantity, l.totalCents, l.igvCents])).toEqual(
+      [
+        ['sol-1', 'NIU', 1, 818, 125],
+        [null, 'ZZ', 1, 182, 28],
+      ],
+    );
+    expect(s.totals).toMatchObject({ totalCents: 1_000, igvCents: 153, taxableBaseCents: 847 });
+  });
+
+  it('descuenta las notas anteriores (no las rechazadas) y acredita exacto lo que queda', () => {
+    const invoice = issue();
+    const prior = returned(invoice);
+    expect(invoice.creditable([prior]).map((c) => [c.totalCents, c.taxCents])).toEqual([
+      [2_245, 343],
+      [1_000, 153],
+    ]);
+    const rest = amount(invoice, 3_245, [prior]);
+    if (!rest.ok) throw rest.error;
+    expect(rest.value.snapshot().totals).toMatchObject({ totalCents: 3_245, igvCents: 496 });
+    expect(amount(invoice, 3_246, [prior])).toMatchObject({
+      ok: false,
+      error: { code: 'billing.credit_exceeds_invoice', details: { remainingCents: 3_245 } },
+    });
+    // Una nota rechazada o de otro comprobante no cuenta.
+    const rejected = returned(invoice);
+    rejected.recordOutcome(
+      { kind: 'rejected', provider: 'fake', externalId: null, code: '2', message: 'x' },
+      NOW,
+    );
+    const other = returned(issue());
+    (other as unknown as { props: { reference: { invoiceId: string } } }).props.reference.invoiceId = 'otro';
+    expect(invoice.creditable([rejected, other]).map((c) => c.totalCents)).toEqual([4_490, 1_000]);
+  });
+
+  it('mantiene la afectación de cada línea y no reparte sobre los regalos', () => {
+    const invoice = issue({
+      shipping: { methodName: 'Recojo', priceCents: 0, discountCents: 0 },
+      taxCents: 685,
+      lines: [
+        line(),
+        line({
+          salesOrderLineId: 'exo',
+          quantity: 1,
+          totalCents: 1_000,
+          discountCents: 0,
+          unitPriceCents: 1_000,
+          taxCents: 0,
+          taxCategory: 'exonerado',
+        }),
+        line({
+          salesOrderLineId: 'gift',
+          quantity: 1,
+          unitPriceCents: 0,
+          discountCents: 0,
+          totalCents: 0,
+          taxCents: 0,
+          isGift: true,
+          referenceUnitPriceCents: 1_990,
+        }),
+      ],
+    });
+    const note = amount(invoice, 549);
+    if (!note.ok) throw note.error;
+    expect(
+      note.value.snapshot().lines.map((l) => [l.salesOrderLineId, l.igvAffectationCode, l.totalCents]),
+    ).toEqual([
+      ['sol-1', '10', 449],
+      ['exo', '20', 100],
+    ]);
+    expect(note.value.snapshot().totals).toMatchObject({ exemptCents: 100, igvCents: 69 });
+  });
+
+  it('rechaza montos no positivos y comprobantes rechazados', () => {
+    expect(amount(issue(), 0)).toMatchObject({ ok: false, error: { code: 'billing.invalid_credit_amount' } });
+    expect(amount(issue(), 1.5)).toMatchObject({
+      ok: false,
+      error: { code: 'billing.invalid_credit_amount' },
+    });
+    const rejected = issue();
+    rejected.recordOutcome(
+      { kind: 'rejected', provider: 'fake', externalId: null, code: '2', message: 'x' },
+      NOW,
+    );
+    expect(amount(rejected, 100)).toMatchObject({ ok: false, error: { code: 'billing.not_creditable' } });
+  });
+
+  it('allocateByWeight no pierde ni inventa céntimos, también con montos grandes', () => {
+    expect(allocateByWeight(10, [1, 1, 1])).toEqual([4, 3, 3]);
+    expect(allocateByWeight(0, [5, 5])).toEqual([0, 0]);
+    expect(allocateByWeight(5, [0, 0])).toEqual([0, 0]);
+    const big = allocateByWeight(9_000_000_000_001, [9_000_000_000_000, 4_000_000_000_000]);
+    expect(big.reduce((a, b) => a + b, 0)).toBe(9_000_000_000_001);
   });
 });
 

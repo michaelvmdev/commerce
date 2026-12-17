@@ -183,7 +183,10 @@ export class PrismaPaymentRepository implements PaymentRepository {
           ),
         );
         for (const refund of s.refunds) await upsertRefund(tx, s, refund);
-        await writeOutbox(tx, await this.refundMessages(tx, s, before));
+        // Un reembolso que cancela el pedido: la nota de crédito la emite el ERP con `OrderCancelled`.
+        const cancelsOrder =
+          order?.order.pendingEvents().some((event) => event.type === 'order.cancelled') ?? false;
+        await writeOutbox(tx, await this.refundMessages(tx, s, before, cancelsOrder));
         if (order !== undefined) {
           const paidNow = order.order.pendingEvents().some((event) => event.type === 'order.paid');
           await this.orders.saveIn(tx, order.order, order.expectedVersion);
@@ -220,12 +223,14 @@ export class PrismaPaymentRepository implements PaymentRepository {
 
   /**
    * `RefundCompleted` por cada reembolso que Culqi acaba de confirmar sin venir de una devolución
-   * (esos los publica `returns`), solo del pago principal: el ERP ajusta la cuenta por cobrar.
+   * (esos los publica `returns`), solo del pago principal: el ERP ajusta la cuenta por cobrar y
+   * emite la nota de crédito por el monto (salvo que cancele el pedido: entonces, la anulación).
    */
   private async refundMessages(
     tx: Prisma.TransactionClient,
     s: PaymentProps,
     before: ReadonlyMap<string, string>,
+    cancelsOrder: boolean,
   ): Promise<OutboxMessage[]> {
     if (s.stray) return [];
     const confirmed = s.refunds.filter(
@@ -250,6 +255,7 @@ export class PrismaPaymentRepository implements PaymentRepository {
           orderNumber,
           amountCents: refund.amountCents,
           refundedAt: refund.processedAt ?? refund.createdAt,
+          cancelsOrder,
         },
         this.ids.next(),
       ),

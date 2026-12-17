@@ -48,6 +48,8 @@ export interface InvoiceRepository {
   findAnnulmentOf(invoiceId: string): Promise<Invoice | null>;
   /** Nota de crédito no rechazada emitida por ese reembolso del e-commerce. */
   findByExternalReference(externalReference: string): Promise<Invoice | null>;
+  /** Notas de crédito no rechazadas que modifican el comprobante (para saber cuánto queda). */
+  creditNotesOf(invoiceId: string): Promise<Invoice[]>;
   /**
    * Toma el siguiente correlativo de la serie y guarda lo que arme `build`, **en la misma
    * transacción** (sin huecos: si algo falla, el número no se consume). `ok(null)` si otro

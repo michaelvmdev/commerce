@@ -133,11 +133,14 @@ export interface CompletedRefund {
   readonly orderNumber: number;
   readonly amountCents: number;
   readonly refundedAt: Date;
+  /** El mismo cambio cancela el pedido (devolución total antes de preparar). */
+  readonly cancelsOrder: boolean;
 }
 
 /**
- * `RefundCompleted@1` sin devolución: el ERP baja lo que Culqi debe por el cargo. Los reembolsos
- * de una devolución los publica `returns` (con ítems, para la nota de crédito).
+ * `RefundCompleted@1` sin devolución: el ERP baja lo que Culqi debe por el cargo y emite la nota
+ * de crédito por el monto, o la anulación con `OrderCancelled` si el reembolso cancela el pedido.
+ * Los reembolsos de una devolución los publica `returns` (con ítems, para la nota por ítem).
  */
 export function refundCompletedMessage(refund: CompletedRefund, eventId: string): OutboxMessage {
   const event = createIntegrationEvent(
@@ -152,6 +155,7 @@ export function refundCompletedMessage(refund: CompletedRefund, eventId: string)
       refundedAt: refund.refundedAt.toISOString(),
       items: [],
       shipping: null,
+      cancelsOrder: refund.cancelsOrder,
     },
   );
   return message(event, refund.orderId, refund.refundedAt);

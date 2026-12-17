@@ -392,6 +392,7 @@ describe('parseIntegrationEvent', () => {
       refundedAt: '2026-12-23T15:00:00.000Z',
       items: [{ orderLineId: VARIANT_ID, quantity: 1, totalCents: 4990, taxCents: 761 }],
       shipping: { totalCents: 1000, taxCents: 153 },
+      cancelsOrder: false,
     });
     expect(parseIntegrationEvent(refunded).ok).toBe(true);
     // Un reembolso en cero no genera nota de crédito.
@@ -406,6 +407,12 @@ describe('parseIntegrationEvent', () => {
       shipping: null,
     });
     expect(parseIntegrationEvent(manual).ok).toBe(true);
+    // Sin `cancelsOrder` (eventos anteriores al campo) cuenta como que no cancela.
+    const { cancelsOrder: _omitted, ...withoutFlag } = manual.payload;
+    const parsed = parseIntegrationEvent({ ...manual, payload: withoutFlag });
+    expect(
+      parsed.ok && parsed.event.eventType === 'RefundCompleted' && parsed.event.payload.cancelsOrder,
+    ).toBe(false);
   });
 
   it('valida SettingsChanged con valores JSON y fechas calendario', () => {

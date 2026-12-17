@@ -3334,8 +3334,15 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
             orderBy: { occurredAt: 'asc' },
           });
           expect(refundEvents.map((event) => event.payload)).toEqual([
-            expect.objectContaining({ returnId: null, amountCents: 500, items: [], shipping: null }),
-            expect.objectContaining({ returnId: null, amountCents: total - 500 }),
+            // El parcial lleva su nota en el ERP; el que cancela, la anulación con `OrderCancelled`.
+            expect.objectContaining({
+              returnId: null,
+              amountCents: 500,
+              items: [],
+              shipping: null,
+              cancelsOrder: false,
+            }),
+            expect.objectContaining({ returnId: null, amountCents: total - 500, cancelsOrder: true }),
           ]);
           expect(
             (await prisma().promotion.findUniqueOrThrow({ where: { id: freeShipping.id } })).usedCount,

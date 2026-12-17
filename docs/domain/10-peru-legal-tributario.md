@@ -52,7 +52,7 @@ El modelo de datos debe soportar **ambas** opciones (descuento o gratuito) por c
 |-------------|------------|--------------|
 | **Boleta de venta** | Consumidor final (DNI, CE, pasaporte) | `B001` |
 | **Factura** | Empresa o persona con **RUC** (deduce crédito fiscal) | `F001` |
-| **Nota de crédito** | Anula o reduce un comprobante (devolución, descuento posterior, error) | Misma letra que el original (`BC01`/`FC01` u otra según el PSE) |
+| **Nota de crédito** | Anula o reduce un comprobante (devolución, descuento posterior, error); motivos usados en doc 15 §5.4 | Misma letra que el original (`BC01`/`FC01` u otra según el PSE) |
 | **Nota de débito** | Aumenta un comprobante (poco usada en e-commerce) | |
 | **Guía de remisión** | Traslado de bienes | Normalmente la gestiona el courier/transportista |
 

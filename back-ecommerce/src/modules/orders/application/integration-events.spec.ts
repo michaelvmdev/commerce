@@ -143,7 +143,7 @@ describe('eventos de integración del pedido', () => {
     });
   });
 
-  it('RefundCompleted sin devolución: solo el monto, para la cuenta por cobrar del ERP', () => {
+  it('RefundCompleted sin devolución: solo el monto, para la cuenta por cobrar y la nota del ERP', () => {
     const message = refundCompletedMessage(
       {
         refundId: '0193a1b2-c3d4-7e5f-8a6b-0000000c0051',
@@ -151,6 +151,7 @@ describe('eventos de integración del pedido', () => {
         orderNumber: 10_001,
         amountCents: 1_500,
         refundedAt: NOW,
+        cancelsOrder: false,
       },
       '0193a1b2-c3d4-7e5f-8a6b-0000000c0052',
     );
@@ -168,7 +169,13 @@ describe('eventos de integración del pedido', () => {
       payload: message.payload,
     });
     expect(parsed.ok).toBe(true);
-    expect(message.payload).toMatchObject({ returnId: null, amountCents: 1_500, items: [], shipping: null });
+    expect(message.payload).toMatchObject({
+      returnId: null,
+      amountCents: 1_500,
+      items: [],
+      shipping: null,
+      cancelsOrder: false,
+    });
   });
 
   it('OrderCancelled de un pedido antiguo sin motivo ni autor usa valores por defecto', () => {

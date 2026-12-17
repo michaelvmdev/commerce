@@ -17,6 +17,7 @@ import {
 } from '../../../shared/application/ecommerce-events';
 import { CLOCK, ID_GENERATOR } from '../../../shared/application/tokens';
 import {
+  type BillableOrder,
   creditNoteSeriesPrefix,
   Invoice,
   type InvoiceStatus,
@@ -64,7 +65,8 @@ export class BillingOrderEvents implements EcommerceEventHandler {
   async handle(event: IntegrationEvent): Promise<Result<EcommerceEventOutcome, DomainError>> {
     if (event.eventType === 'OrderPaid') return this.invoiceOrder(event.payload.orderId);
     if (event.eventType === 'OrderCancelled') {
-      return event.payload.wasPaid ? this.annul(event.payload.orderId, event.payload.reason) : ok('stale');
+      const { wasPaid, orderId, orderNumber, reason } = event.payload;
+      return wasPaid ? this.annul(orderId, orderNumber, reason) : ok('stale');
     }
     if (event.eventType === 'RefundCompleted') return this.creditRefund(event.payload);
     return err(DomainError.businessRule('integration.unsupported_event', `No se consume ${event.eventType}`));
@@ -101,18 +103,37 @@ export class BillingOrderEvents implements EcommerceEventHandler {
     return this.outcome(issued);
   }
 
-  private async annul(orderId: string, reason: string): Promise<Result<EcommerceEventOutcome, DomainError>> {
+  /**
+   * Anulación del pedido pagado: nota de crédito **total** (motivo 01) si el comprobante no tiene
+   * otras notas. Si ya tiene (un reembolso manual parcial antes de cancelar), la anulación no
+   * puede ser por el total: se acredita lo que queda con una nota por monto, una sola vez.
+   */
+  private async annul(
+    orderId: string,
+    orderNumber: number,
+    reason: string,
+  ): Promise<Result<EcommerceEventOutcome, DomainError>> {
     const order = await this.orders.forEcommerceOrder(orderId);
     const original = order === null ? null : await this.invoices.findForSalesOrder(order.salesOrderId);
     if (order === null || original === null) return ok('stale');
     if ((await this.invoices.findAnnulmentOf(original.id)) !== null) return ok('duplicate');
+    const remainderReference = `cancel:${orderId}`;
+    if ((await this.invoices.findByExternalReference(remainderReference)) !== null) return ok('duplicate');
     const now = this.clock.now();
+    const prefix = creditNoteSeriesPrefix(original.snapshot().series);
+    const priorNotes = await this.invoices.creditNotesOf(original.id);
+    if (priorNotes.length > 0) {
+      const remaining = original.creditable(priorNotes).reduce((sum, line) => sum + line.totalCents, 0);
+      if (remaining === 0) return ok('stale');
+      return this.creditAmount(order, original, {
+        amountCents: remaining,
+        reason: `Anulación del pedido WEB-${orderNumber}: ${reason}`.slice(0, 250),
+        externalReference: remainderReference,
+        priorNotes,
+      });
+    }
     const issued = await this.invoices.issue(
-      {
-        docType: 'nota_credito',
-        channel: order.channel,
-        prefix: creditNoteSeriesPrefix(original.snapshot().series),
-      },
+      { docType: 'nota_credito', channel: order.channel, prefix },
       (numbering) =>
         original.creditNote({
           id: this.ids.next(),
@@ -127,14 +148,83 @@ export class BillingOrderEvents implements EcommerceEventHandler {
   }
 
   /**
+   * Nota de crédito por un monto sin devolución de productos (reembolso manual o saldo de una
+   * anulación), repartida entre lo que queda por acreditar de cada línea. Idempotente por la
+   * referencia externa (el id del reembolso o `cancel:<pedido>`).
+   */
+  private async creditAmount(
+    order: BillableOrder,
+    original: Invoice,
+    input: {
+      readonly amountCents: number;
+      readonly reason: string;
+      readonly externalReference: string;
+      readonly priorNotes: readonly Invoice[];
+    },
+  ): Promise<Result<EcommerceEventOutcome, DomainError>> {
+    const now = this.clock.now();
+    const issueDate = limaDate(now);
+    const rate = await this.rates.igvRateBasisPoints(issueDate);
+    if (rate === null) {
+      return err(
+        DomainError.conflict('billing.igv_rate_missing', `No hay una tasa de IGV vigente el ${issueDate}`),
+      );
+    }
+    const issued = await this.invoices.issue(
+      {
+        docType: 'nota_credito',
+        channel: order.channel,
+        prefix: creditNoteSeriesPrefix(original.snapshot().series),
+      },
+      (numbering) =>
+        original.amountCreditNote({
+          id: this.ids.next(),
+          numbering,
+          reason: input.reason,
+          externalReference: input.externalReference,
+          amountCents: input.amountCents,
+          priorNotes: input.priorNotes,
+          igvRateBasisPoints: rate,
+          issueDate,
+          now,
+        }),
+    );
+    return this.outcome(issued);
+  }
+
+  /** Reembolso manual sin devolución ni cancelación: nota de crédito por el monto reembolsado. */
+  private async creditManualRefund(
+    refund: RefundCompletedV1['payload'],
+  ): Promise<Result<EcommerceEventOutcome, DomainError>> {
+    // El que cancela el pedido lo cubre la anulación (`OrderCancelled`).
+    if (refund.cancelsOrder) return ok('stale');
+    if ((await this.invoices.findByExternalReference(refund.refundId)) !== null) return ok('duplicate');
+    const order = await this.orders.forEcommerceOrder(refund.orderId);
+    const original = order === null ? null : await this.invoices.findForSalesOrder(order.salesOrderId);
+    if (order === null || original === null) {
+      return err(
+        DomainError.conflict('billing.invoice_not_found', 'El pedido aún no tiene comprobante', {
+          orderId: refund.orderId,
+        }),
+      );
+    }
+    if ((await this.invoices.findAnnulmentOf(original.id)) !== null) return ok('stale');
+    return this.creditAmount(order, original, {
+      amountCents: refund.amountCents,
+      reason: `Reembolso del pedido WEB-${refund.orderNumber}`,
+      externalReference: refund.refundId,
+      priorNotes: await this.invoices.creditNotesOf(original.id),
+    });
+  }
+
+  /**
    * Nota de crédito parcial (motivo 07) por el reembolso de una devolución: lo devuelto por línea
    * con los montos que reembolsó la tienda, y el envío si se devolvió. Idempotente por reembolso.
    */
   private async creditRefund(
     refund: RefundCompletedV1['payload'],
   ): Promise<Result<EcommerceEventOutcome, DomainError>> {
-    // Sin devolución (reembolso manual o por cancelación) solo se ajusta la cuenta por cobrar.
-    if (refund.returnId === null) return ok('stale');
+    if (refund.returnId === null) return this.creditManualRefund(refund);
     if ((await this.invoices.findByExternalReference(refund.refundId)) !== null) return ok('duplicate');
     const order = await this.orders.forEcommerceOrder(refund.orderId);
     const original = order === null ? null : await this.invoices.findForSalesOrder(order.salesOrderId);

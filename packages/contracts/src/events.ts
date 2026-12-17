@@ -423,7 +423,9 @@ export const returnInspectedV1 = defineEvent(
  * Culqi confirmó un reembolso al cliente. `receivables` del ERP baja lo que Culqi nos debe por el
  * cargo. Si viene de una devolución (`returnId`), `billing` emite la nota de crédito por ítem con
  * las unidades aceptadas, su total e IGV (los que se cobraron) y el envío si se devolvió. Sin
- * devolución (reembolso manual o cancelación), `returnId` es null, sin ítems ni envío.
+ * devolución (reembolso manual o cancelación), `returnId` es null, sin ítems ni envío, y `billing`
+ * emite una nota por el monto, salvo que el reembolso cancele el pedido (`cancelsOrder`): esa nota
+ * la emite `OrderCancelled` (la anulación por el total).
  */
 export const refundCompletedV1 = defineEvent(
   'RefundCompleted',
@@ -445,6 +447,8 @@ export const refundCompletedV1 = defineEvent(
       }),
     ),
     shipping: z.object({ totalCents: centsSchema, taxCents: centsSchema }).nullable(),
+    /** El reembolso cancela el pedido (devolución total antes de preparar). Ausente = false. */
+    cancelsOrder: z.boolean().default(false),
   }),
 );
 

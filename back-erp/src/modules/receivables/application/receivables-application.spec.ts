@@ -86,6 +86,7 @@ const refunded = (amountCents = 1_000, returnId: string | null = null) =>
       refundedAt: NOW.toISOString(),
       items: [],
       shipping: null,
+      cancelsOrder: false,
     },
   ) as IntegrationEvent;
 

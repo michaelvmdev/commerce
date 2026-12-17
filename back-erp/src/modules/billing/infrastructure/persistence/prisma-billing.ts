@@ -224,6 +224,15 @@ export class PrismaInvoiceRepository implements InvoiceRepository {
     return row === null ? null : toAggregate(row);
   }
 
+  async creditNotesOf(invoiceId: string): Promise<Invoice[]> {
+    const rows = await this.prisma.invoice.findMany({
+      where: { referenceInvoiceId: invoiceId, docType: 'nota_credito', status: { not: 'rejected' } },
+      include: invoiceInclude,
+      orderBy: [{ issuedAt: 'asc' }, { number: 'asc' }],
+    });
+    return rows.map(toAggregate);
+  }
+
   async issue(
     request: SeriesRequest,
     build: (numbering: Numbering) => Result<Invoice, DomainError>,

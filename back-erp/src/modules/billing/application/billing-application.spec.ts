@@ -71,6 +71,11 @@ class FakeInvoices implements InvoiceRepository {
       [...this.invoices.values()].find((i) => i.snapshot().externalReference === externalReference) ?? null
     );
   }
+  async creditNotesOf(invoiceId: string): Promise<Invoice[]> {
+    return [...this.invoices.values()].filter(
+      (i) => i.reference?.invoiceId === invoiceId && i.status !== 'rejected',
+    );
+  }
   async issue(
     request: SeriesRequest,
     build: (numbering: Numbering) => Result<Invoice, DomainError>,
@@ -329,8 +334,30 @@ const refundEvent = (
       refundedAt: NOW.toISOString(),
       items,
       shipping,
+      cancelsOrder: false,
     },
   );
+
+/** Reembolso manual (sin devolución) por un monto. */
+const manualRefund = (amountCents: number, cancelsOrder = false, refundId = REFUND_ID): IntegrationEvent =>
+  createIntegrationEvent(
+    refundCompletedV1,
+    { eventId: '0193a1b2-c3d4-7e5f-8a6b-00000000e004', occurredAt: NOW },
+    {
+      refundId,
+      returnId: null,
+      orderId: ORDER_ID,
+      orderNumber: 1001,
+      amountCents,
+      refundedAt: NOW.toISOString(),
+      items: [],
+      shipping: null,
+      cancelsOrder,
+    },
+  );
+
+const creditNotes = (invoices: FakeInvoices) =>
+  [...invoices.invoices.values()].filter((i) => i.docType === 'nota_credito').map((i) => i.snapshot());
 
 describe('billing: RefundCompleted', () => {
   it('emite la nota de crédito parcial (07) del reembolso; repetido = duplicate', async () => {
@@ -367,13 +394,82 @@ describe('billing: RefundCompleted', () => {
     expect(await events.handle(refundEvent())).toMatchObject({ error: { code: 'billing.igv_rate_missing' } });
   });
 
-  it('un reembolso sin devolución no emite nota aquí (lo ajusta receivables)', async () => {
+  it('reembolso manual: nota por el monto (04) repartida con su IGV; repetido = duplicate', async () => {
+    const { events, invoices, trigger } = setup();
+    await events.handle(paidEvent());
+    expect(await events.handle(manualRefund(1_000))).toEqual(ok('applied'));
+    expect(creditNotes(invoices)).toEqual([
+      expect.objectContaining({
+        series: 'BC01',
+        noteReasonCode: '04',
+        noteReason: 'Reembolso del pedido WEB-1001',
+        externalReference: REFUND_ID,
+        reference: expect.objectContaining({ series: 'B001', number: 1 }),
+        // 380 × 1 000 / 2 490 = 152,6 → 153.
+        totals: expect.objectContaining({ totalCents: 1_000, igvCents: 153, taxableBaseCents: 847 }),
+        lines: [expect.objectContaining({ salesOrderLineId: 'sol-1', quantity: 1, totalCents: 1_000 })],
+      }),
+    ]);
+    expect(trigger.calls).toBe(2);
+    expect(await events.handle(manualRefund(1_000))).toEqual(ok('duplicate'));
+  });
+
+  it('el reembolso que cancela el pedido lo cubre la anulación (OrderCancelled)', async () => {
     const { events, invoices } = setup();
     await events.handle(paidEvent());
-    const manual = refundEvent([]);
-    const event = { ...manual, payload: { ...manual.payload, returnId: null } } as IntegrationEvent;
-    expect(await events.handle(event)).toEqual(ok('stale'));
-    expect([...invoices.invoices.values()].some((i) => i.docType === 'nota_credito')).toBe(false);
+    expect(await events.handle(manualRefund(2_490, true))).toEqual(ok('stale'));
+    expect(await events.handle(cancelEvent())).toEqual(ok('applied'));
+    expect(creditNotes(invoices).map((n) => n.noteReasonCode)).toEqual(['01']);
+  });
+
+  it('cancelar después de un reembolso parcial acredita solo el saldo, una vez', async () => {
+    const { events, invoices } = setup();
+    await events.handle(paidEvent());
+    await events.handle(manualRefund(1_000));
+    expect(await events.handle(cancelEvent())).toEqual(ok('applied'));
+    const [, remainder] = creditNotes(invoices);
+    expect(remainder).toMatchObject({
+      noteReasonCode: '04',
+      noteReason: 'Anulación del pedido WEB-1001: Cancelado por el cliente',
+      externalReference: `cancel:${ORDER_ID}`,
+      totals: { totalCents: 1_490, igvCents: 227 },
+    });
+    expect(await events.handle(cancelEvent())).toEqual(ok('duplicate'));
+  });
+
+  it('nada que acreditar: anulado, ya devuelto todo o más de lo que queda', async () => {
+    const ctx = setup();
+    await ctx.events.handle(paidEvent());
+    expect(await ctx.events.handle(manualRefund(3_000))).toMatchObject({
+      ok: false,
+      error: { code: 'billing.credit_exceeds_invoice', details: { remainingCents: 2_490 } },
+    });
+    expect(await ctx.events.handle(manualRefund(2_490))).toEqual(ok('applied'));
+    // Todo reembolsado sin cancelar: la cancelación posterior no tiene saldo.
+    expect(await ctx.events.handle(cancelEvent())).toEqual(ok('stale'));
+
+    const annulled = setup();
+    await annulled.events.handle(paidEvent());
+    await annulled.events.handle(cancelEvent());
+    expect(await annulled.events.handle(manualRefund(500))).toEqual(ok('stale'));
+    expect(creditNotes(annulled.invoices)).toHaveLength(1);
+  });
+
+  it('reembolso manual sin comprobante o sin tasa: reintentar', async () => {
+    const { events, orders, rates } = setup();
+    expect(await events.handle(manualRefund(500))).toMatchObject({
+      error: { code: 'billing.invoice_not_found', kind: 'conflict' },
+    });
+    orders.order = null;
+    expect(await events.handle(manualRefund(500))).toMatchObject({
+      error: { code: 'billing.invoice_not_found' },
+    });
+    orders.order = billable();
+    await events.handle(paidEvent());
+    rates.rate = null;
+    expect(await events.handle(manualRefund(500))).toMatchObject({
+      error: { code: 'billing.igv_rate_missing' },
+    });
   });
 
   it('una línea que no es del pedido o montos imposibles son errores de validación', async () => {

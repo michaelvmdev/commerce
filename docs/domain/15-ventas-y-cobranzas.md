@@ -92,6 +92,17 @@ Si se cobra total o parcialmente después de la emisión, la factura electrónic
 
 Se usan los códigos de motivo del catálogo SUNAT. Una nota de crédito **reduce la cuenta por cobrar** si no está pagada o genera un **reembolso / saldo a favor** si ya lo estaba. Nunca puede superar el comprobante original.
 
+✅ Implementado en `billing` (catálogo 09):
+
+| Origen | Nota |
+|--------|------|
+| Pedido cancelado sin otras notas (`OrderCancelled`) | **01** Anulación, por el total |
+| Reembolso de una devolución (`RefundCompleted` con `returnId`) | **07** Devolución por ítem, con lo reembolsado por línea y el envío si se devolvió |
+| Reembolso manual sin devolución ni cancelación (compensación, ajuste de precio) | **04** Descuento global, por el monto: repartido por resto mayor entre lo que queda por acreditar de cada línea cobrada, con el IGV proporcional de cada una (los regalos no entran) |
+| Cancelación de un pedido que ya tenía notas | **04** por el saldo que queda (la 01 solo puede ser por el total) |
+
+El reembolso que cancela el pedido viaja con `cancelsOrder: true` y no emite nota propia: la emite `OrderCancelled`. Cada nota es idempotente por `external_reference` (id del reembolso, o `cancel:<pedido>` para el saldo). ⚠️ Validar con el contador 04 (descuento global) frente a 09 (disminución en el valor) y 06 frente a 07 cuando se devuelve todo.
+
 ### 5.5 Factura negociable (como vendedor)
 Nuestras facturas al crédito B2B pueden **negociarse** (venderlas a un banco o factoring para cobrar antes). El cliente tiene **8 días hábiles** para dar disconformidad; si no, se presume conformidad y la factura gana mérito ejecutivo. SUNAT tiene una plataforma para registrar la conformidad. Registrar: fecha de entrega al cliente, conformidad (expresa/presunta), si fue cedida y a quién (el cliente pagará al factoring).
 
@@ -248,13 +259,13 @@ Cada día, un reporte de conciliación que debe dar **cero excepciones**:
 | Pedido pagado ese día ↔ cuenta por cobrar a Culqi | `order_without_charge` |
 | Pedido pagado ↔ boleta/factura vigente | `order_without_invoice` |
 | Comprobante del día ↔ aceptado (pendiente, observado o rechazado sin reemplazo) | `invoice_not_accepted` |
-| Reembolso del día ↔ nota de crédito (la parcial por devolución o la anulación del pedido) | `refund_without_credit_note` |
+| Reembolso del día ↔ nota de crédito (la de la devolución, la del reembolso manual o la anulación del pedido) | `refund_without_credit_note` |
 | Cargo sin liquidar pasado el plazo (`business_policies.psp_settlement_days`, 7) | `charge_not_settled` |
 | Fila de liquidación sin cruzar | `settlement_item_unmatched` |
 | Liquidación sin depósito pasado el plazo (`psp_deposit_days`, 3) | `settlement_not_deposited` |
 | Comisión liquidada ≠ la informada al cobrar | `fee_mismatch` |
 
-Se recalcula cuantas veces haga falta hasta **cerrarlo** (`…/closings/:date/close`, solo días que terminaron); cerrar con excepciones exige explicar por qué (queda en el resumen). Cerrado, no cambia. ⚠️ Un reembolso manual sin cancelar el pedido aparece como `refund_without_credit_note` mientras `billing` no emita notas de crédito para reembolsos sin devolución.
+Se recalcula cuantas veces haga falta hasta **cerrarlo** (`…/closings/:date/close`, solo días que terminaron); cerrar con excepciones exige explicar por qué (queda en el resumen). Cerrado, no cambia. Un reembolso cuenta con nota si tiene la suya (07 o 04, por el id del reembolso) o, si no viene de una devolución, si el pedido tiene su anulación (la 01 o la nota del saldo).
 
 ---
 
@@ -292,7 +303,7 @@ Regla por vendedor/categoría (% sobre venta o sobre margen), calculada sobre lo
 | Evento | Emisor → receptor | Uso en el ERP |
 |--------|-------------------|---------------|
 | `OrderPaid` (incluye id del cargo, medio, monto, cuotas, comisión estimada) | e-commerce → ERP | Crea pedido de venta, emite comprobante, crea cuenta por cobrar a Culqi. ✅ Hoy: crea el pedido de venta `WEB-<número>` aprobado con su cliente B2C (creado o actualizado por documento) y lo abastece desde un almacén; `billing` emite la **boleta o factura** (serie del canal, correlativo sin huecos, envío al PSE en segundo plano y por Cron) y `receivables` crea la **cuenta por cobrar a Culqi** del cargo (§8.3.1) |
-| `RefundCompleted` (incluye id del reembolso) | e-commerce → ERP | Nota de crédito + ajuste de la cuenta por cobrar a Culqi. ✅ Hoy: todo reembolso confirmado baja la cuenta por cobrar; si viene de una devolución, `billing` emite la nota de crédito parcial (07). Falta la nota de los reembolsos manuales sin cancelación |
+| `RefundCompleted` (incluye id del reembolso) | e-commerce → ERP | Nota de crédito + ajuste de la cuenta por cobrar a Culqi. ✅ Hoy: todo reembolso confirmado baja la cuenta por cobrar; si viene de una devolución, `billing` emite la nota de crédito parcial (07); si es manual, la nota por el monto (04); si cancela el pedido (`cancelsOrder`), la nota la emite `OrderCancelled` |
 | `ChargeDisputed` / `DisputeResolved` | e-commerce → ERP | Contracargo descontado en la liquidación |
 | `OrderCancelled` (con `wasPaid`) | e-commerce → ERP | ✅ Anula el pedido de venta y, si ya tenía comprobante, emite la **nota de crédito total** (motivo 01, serie `BC01`/`FC01`); aceptada, el comprobante original queda `voided` |
 | `InvoiceIssued` | ERP → e-commerce | Envío del comprobante al cliente. ✅ Hoy se publica cuando el PSE lo acepta u observa (boletas, facturas y notas) y el e-commerce lo guarda en el pedido (`order_documents`, `GET …/orders/:id/documents`); el correo al cliente queda pendiente |

@@ -2572,6 +2572,7 @@ describe('ERP API (e2e con PostgreSQL real)', () => {
             refundedAt: new Date().toISOString(),
             items: [{ orderLineId, quantity: 1, totalCents: 2_490, taxCents: 380 }],
             shipping: null,
+            cancelsOrder: false,
           },
         );
       expect((await deliver(refund('0193a1b2-c3d4-7e5f-8a6b-0000000f0123'))).body.outcome).toBe('applied');
@@ -2713,7 +2714,7 @@ describe('ERP API (e2e con PostgreSQL real)', () => {
       ]);
       const receivableId = listed.body.items[0].id;
 
-      // Un reembolso manual (sin devolución) baja lo que Culqi debe; billing no emite nota aquí.
+      // Un reembolso manual (sin devolución) baja lo que Culqi debe y billing emite la nota por el monto.
       const manualRefund = (eventId: string) =>
         createIntegrationEvent(
           refundCompletedV1,
@@ -2727,6 +2728,7 @@ describe('ERP API (e2e con PostgreSQL real)', () => {
             refundedAt: new Date(paidOn.getTime() + 3_600_000).toISOString(),
             items: [],
             shipping: null,
+            cancelsOrder: false,
           },
         );
       expect((await deliver(manualRefund('0193a1b2-c3d4-7e5f-8a6b-0000000f0e30'))).body.outcome).toBe(
@@ -2735,6 +2737,23 @@ describe('ERP API (e2e con PostgreSQL real)', () => {
       expect((await deliver(manualRefund('0193a1b2-c3d4-7e5f-8a6b-0000000f0e31'))).body.outcome).toBe(
         'duplicate',
       );
+      const web1010 = await prisma().salesOrder.findFirstOrThrow({ where: { number: 'WEB-1010' } });
+      const manualNotes = await http()
+        .get(`/api/v1/billing/invoices?salesOrderId=${web1010.id}&docType=nota_credito`)
+        .set(admin())
+        .expect(200);
+      expect(manualNotes.body.items).toEqual([
+        expect.objectContaining({ docType: 'nota_credito', totalCents: 500 }),
+      ]);
+      const manualNote = await http()
+        .get(`/api/v1/billing/invoices/${manualNotes.body.items[0].id}`)
+        .set(admin())
+        .expect(200);
+      expect(manualNote.body).toMatchObject({
+        noteReasonCode: '04',
+        noteReason: 'Reembolso del pedido WEB-1010',
+        totals: expect.objectContaining({ totalCents: 500, igvCents: 76 }),
+      });
 
       // Liquidación de ayer: paga el cargo, descuenta el reembolso y trae un cargo que aún no llega.
       const settlement = {
@@ -2806,7 +2825,7 @@ describe('ERP API (e2e con PostgreSQL real)', () => {
       expect(outstandingCharges).toContain('chr_test_1003');
       expect(outstandingCharges).not.toContain('chr_test_1010');
 
-      // Cierre de hace dos días: el reembolso manual no tiene nota de crédito (excepción explicada).
+      // Cierre de hace dos días: el reembolso manual tiene su nota de crédito, sin excepciones.
       const run = await http()
         .post('/api/v1/receivables/closings')
         .set(admin())
@@ -2814,27 +2833,21 @@ describe('ERP API (e2e con PostgreSQL real)', () => {
         .expect(200);
       expect(run.body).toMatchObject({
         date: twoDaysAgo,
-        status: 'exceptions',
+        status: 'ok',
         summary: { paidOrders: 1, salesCents: 2_490, chargesCents: 2_490, refundsCents: 500 },
-        exceptions: [{ check: 'refund_without_credit_note', reference: 'WEB-1010', amountCents: 500 }],
+        exceptions: [],
       });
-      const unexplained = await http()
-        .post(`/api/v1/receivables/closings/${twoDaysAgo}/close`)
-        .set(admin())
-        .send({})
-        .expect(422);
-      expect(unexplained.body.code).toBe('receivables.closing_notes_required');
       const closed = await http()
         .post(`/api/v1/receivables/closings/${twoDaysAgo}/close`)
         .set(admin())
-        .send({ notes: 'Reembolso de cortesía; la nota la emite el contador' })
+        .send({})
         .expect(200);
       expect(closed.body).toMatchObject({ status: 'closed', closedBy: { name: expect.any(String) } });
       await http().post('/api/v1/receivables/closings').set(admin()).send({ date: twoDaysAgo }).expect(409);
       expect(
         (await http().get(`/api/v1/receivables/closings/${twoDaysAgo}`).set(sales()).expect(200)).body.summary
           .closingNotes,
-      ).toBe('Reembolso de cortesía; la nota la emite el contador');
+      ).toBeNull();
       await http().get('/api/v1/receivables/closings/2001-01-01').set(sales()).expect(404);
 
       // El Cron calcula ayer: la fila sin cruzar es una excepción.
@@ -2853,6 +2866,13 @@ describe('ERP API (e2e con PostgreSQL real)', () => {
           }),
         ]),
       );
+      // Con excepciones no se cierra sin explicar por qué.
+      const unexplained = await http()
+        .post(`/api/v1/receivables/closings/${yesterday}/close`)
+        .set(admin())
+        .send({})
+        .expect(422);
+      expect(unexplained.body.code).toBe('receivables.closing_notes_required');
 
       // Llega el cobro que faltaba: se vuelve a cruzar, se deposita y el día queda sin esas excepciones.
       expect((await deliver(pay(1011, '11', null))).body.outcome).toBe('applied');
@@ -2925,7 +2945,8 @@ describe('ERP API (e2e con PostgreSQL real)', () => {
       const rerun = await http().post('/api/v1/receivables/closings').set(admin()).send({}).expect(200);
       expect(rerun.body.date).toBe(yesterday);
 
-      // Un reembolso de un pedido que el ERP aún no conoce se reintenta.
+      // Un reembolso de un pedido que el ERP aún no conoce se reintenta (cancela el pedido: billing
+      // espera la anulación y es receivables quien pide reintentar).
       const orphan = createIntegrationEvent(
         refundCompletedV1,
         { eventId: '0193a1b2-c3d4-7e5f-8a6b-0000000f0e40', occurredAt: new Date() },
@@ -2938,6 +2959,7 @@ describe('ERP API (e2e con PostgreSQL real)', () => {
           refundedAt: new Date().toISOString(),
           items: [],
           shipping: null,
+          cancelsOrder: true,
         },
       );
       expect((await deliver(orphan, 409)).body.code).toBe('receivables.charge_not_found');

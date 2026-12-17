@@ -68,7 +68,8 @@ export class PrismaClosingFacts implements ClosingFactsSource {
                        AND o.reference_invoice_id IS NOT DISTINCT FROM i.reference_invoice_id
                        AND o.external_reference IS NOT DISTINCT FROM i.external_reference)))
         ORDER BY i.series, i.number`,
-      // Nota del reembolso (devolución) o, si no viene de una devolución, la anulación del pedido.
+      // Nota del reembolso (por ítem si viene de una devolución, por monto si es manual) o, si el
+      // reembolso canceló el pedido, su anulación: la 01 o, si ya había notas, la del saldo.
       this.prisma.$queryRaw<
         { order_number: string | null; charge_id: string; amount_cents: bigint; has_note: boolean }[]
       >`
@@ -77,7 +78,11 @@ export class PrismaClosingFacts implements ClosingFactsSource {
            OR (c.return_external_id IS NULL AND EXISTS (
                 SELECT 1 FROM invoices n JOIN invoices ref ON ref.id = n.reference_invoice_id
                 WHERE n.doc_type = 'nota_credito' AND n.note_reason_code = '01' AND n.status <> 'rejected'
-                  AND ref.sales_order_id = r.sales_order_id))) AS has_note
+                  AND ref.sales_order_id = r.sales_order_id))
+           OR (c.return_external_id IS NULL AND EXISTS (
+                SELECT 1 FROM invoices n
+                WHERE n.external_reference = 'cancel:' || so.external_reference AND n.status <> 'rejected'))
+          ) AS has_note
         FROM receivable_credits c
         JOIN receivables r ON r.id = c.receivable_id
         LEFT JOIN sales_orders so ON so.id = r.sales_order_id

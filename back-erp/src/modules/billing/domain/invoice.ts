@@ -27,10 +27,25 @@ export const SUNAT_DOC_CODES: Readonly<Record<BillingDocType, string>> = {
 /** Catálogo 09 de SUNAT (motivos de nota de crédito) que usa el sistema. */
 export const CREDIT_NOTE_REASONS = {
   '01': 'Anulación de la operación',
+  '04': 'Descuento global',
   '06': 'Devolución total',
   '07': 'Devolución por ítem',
 } as const;
 export type CreditNoteReasonCode = keyof typeof CREDIT_NOTE_REASONS;
+
+/**
+ * Motivo de las notas por un **monto** sin devolución de productos: el reembolso manual (una
+ * compensación, un ajuste de precio) y el saldo de una anulación cuando ya hubo notas parciales
+ * (la anulación 01 solo puede ser por el total). ⚠️ Validar con el contador (04 o 09).
+ */
+export const AMOUNT_CREDIT_REASON: CreditNoteReasonCode = '04';
+
+/** Lo que aún se puede acreditar de una línea cobrada del comprobante. */
+export interface CreditableLine {
+  readonly line: InvoiceLine;
+  readonly totalCents: number;
+  readonly taxCents: number;
+}
 
 /** Reintentos automáticos de envío al PSE; después solo a mano. */
 export const MAX_SUBMISSION_ATTEMPTS = 10;
@@ -510,6 +525,113 @@ export class Invoice {
     return ok(note);
   }
 
+  /**
+   * Lo que queda por acreditar de cada línea cobrada (los regalos no tienen valor), descontando las
+   * notas de crédito ya emitidas sobre este comprobante (las vigentes: sin las rechazadas).
+   */
+  creditable(notes: readonly Invoice[]): CreditableLine[] {
+    const keyOf = (line: InvoiceLine) => (line.uomCode === 'ZZ' ? 'shipping' : line.salesOrderLineId);
+    const credited = new Map<string | null, { total: number; tax: number }>();
+    for (const note of notes) {
+      const props = note.snapshot();
+      if (props.reference?.invoiceId !== this.props.id || props.status === 'rejected') continue;
+      for (const line of props.lines) {
+        const sum = credited.get(keyOf(line)) ?? { total: 0, tax: 0 };
+        credited.set(keyOf(line), { total: sum.total + line.totalCents, tax: sum.tax + line.igvCents });
+      }
+    }
+    return this.props.lines
+      .filter((line) => !line.isFree)
+      .map((line) => {
+        const used = credited.get(keyOf(line)) ?? { total: 0, tax: 0 };
+        return {
+          line,
+          totalCents: Math.max(0, line.totalCents - used.total),
+          taxCents: Math.max(0, line.igvCents - used.tax),
+        };
+      });
+  }
+
+  /**
+   * Nota de crédito por un **monto** sin devolución de productos (motivo `AMOUNT_CREDIT_REASON`):
+   * se reparte por resto mayor entre lo que queda por acreditar de cada línea, y el IGV de cada
+   * parte sale de la proporción de esa línea (si se acredita todo lo que queda, exacto). Así el
+   * gravado, el exonerado y el inafecto bajan en su proporción. Nunca más de lo que queda.
+   */
+  amountCreditNote(input: {
+    readonly id: string;
+    readonly numbering: Numbering;
+    readonly reason: string;
+    readonly externalReference: string;
+    readonly amountCents: number;
+    /** Notas ya emitidas sobre este comprobante. */
+    readonly priorNotes: readonly Invoice[];
+    readonly igvRateBasisPoints: number;
+    readonly issueDate: IsoDate;
+    readonly now: Date;
+  }): Result<Invoice, DomainError> {
+    if (!Number.isInteger(input.amountCents) || input.amountCents <= 0) {
+      return err(
+        DomainError.validation('billing.invalid_credit_amount', 'El monto a acreditar debe ser positivo'),
+      );
+    }
+    const base = this.creditNote({
+      id: input.id,
+      numbering: input.numbering,
+      reasonCode: AMOUNT_CREDIT_REASON,
+      reason: input.reason,
+      issueDate: input.issueDate,
+      now: input.now,
+    });
+    if (!base.ok) return base;
+    const creditable = this.creditable(input.priorNotes).filter((c) => c.totalCents > 0);
+    const remainingCents = creditable.reduce((sum, c) => sum + c.totalCents, 0);
+    if (input.amountCents > remainingCents) {
+      return err(
+        DomainError.businessRule(
+          'billing.credit_exceeds_invoice',
+          `El monto supera lo que queda por acreditar de ${this.fullNumber}`,
+          { amountCents: input.amountCents, remainingCents },
+        ),
+      );
+    }
+    const shares = allocateByWeight(
+      input.amountCents,
+      creditable.map((c) => c.totalCents),
+    );
+    const lines: InvoiceLine[] = [];
+    creditable.forEach((c, i) => {
+      const share = shares[i]!;
+      if (share === 0) return;
+      const taxCents =
+        share === c.totalCents
+          ? c.taxCents
+          : Math.min(c.taxCents, roundHalfUpDiv(share * c.taxCents, c.totalCents));
+      lines.push(
+        chargedLine(
+          lines.length + 1,
+          sourceOf(c.line),
+          {
+            quantity: 1,
+            unitPriceCents: share,
+            totalCents: share,
+            taxCents,
+            taxCategory: taxCategoryOf(c.line.igvAffectationCode),
+          },
+          input.igvRateBasisPoints,
+        ),
+      );
+    });
+    const note = base.value;
+    note.props = {
+      ...note.props,
+      lines,
+      totals: totalsOf(lines),
+      externalReference: input.externalReference,
+    };
+    return ok(note);
+  }
+
   /** Una nota de crédito espera a que SUNAT acepte el comprobante que modifica. */
   canBeSubmitted(referenceStatus: InvoiceStatus | null): boolean {
     if (!this.isPending) return false;
@@ -838,6 +960,30 @@ function totalsOf(lines: readonly InvoiceLine[]): InvoiceTotals {
     totalDiscountCents: sum((l) => l.discountCents),
     totalCents: sum((l) => l.totalCents),
   };
+}
+
+/**
+ * Reparte `amount` en proporción a `weights` por resto mayor (empate: el primero), sin perder ni
+ * inventar céntimos. Los pesos son positivos y suman al menos `amount`.
+ */
+export function allocateByWeight(amount: number, weights: readonly number[]): number[] {
+  // En enteros grandes: monto × peso puede pasar de 2^53 con comprobantes de millones de soles.
+  const total = weights.reduce((sum, weight) => sum + BigInt(weight), 0n);
+  if (total === 0n) return weights.map(() => 0);
+  const parts = weights.map((weight, index) => {
+    const product = BigInt(amount) * BigInt(weight);
+    return { index, share: product / total, rest: product % total };
+  });
+  let left = BigInt(amount) - parts.reduce((sum, part) => sum + part.share, 0n);
+  const byRest = [...parts].sort((a, b) =>
+    a.rest === b.rest ? a.index - b.index : a.rest > b.rest ? -1 : 1,
+  );
+  for (const part of byRest) {
+    if (left === 0n) break;
+    part.share += 1n;
+    left -= 1n;
+  }
+  return parts.map((part) => Number(part.share));
 }
 
 /** Serie de la nota de crédito: misma letra que el comprobante que modifica (doc 10 §2). */

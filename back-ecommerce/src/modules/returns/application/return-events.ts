@@ -77,6 +77,7 @@ export function refundCompletedMessage(
         accepted.length > 0 && s.shippingRefundCents > 0
           ? { totalCents: s.shippingRefundCents, taxCents: s.shippingTaxCents }
           : null,
+      cancelsOrder: false,
     },
   );
   return message(event, s.id, s.resolvedAt);
