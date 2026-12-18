@@ -15,6 +15,13 @@ import {
   SyncPaymentHandler,
 } from './application/payment-commands';
 import {
+  ListDisputesHandler,
+  OpenDisputeHandler,
+  ResolveDisputeHandler,
+  SubmitDisputeEvidenceHandler,
+} from './application/dispute-commands';
+import {
+  DISPUTE_QUERIES,
   PAYMENT_GATEWAY,
   PAYMENT_REPOSITORY,
   type PaymentGateway,
@@ -31,11 +38,12 @@ import {
   StoreOrderPaymentsController,
   StorePaymentsController,
 } from './infrastructure/http/payments.controllers';
+import { PrismaDisputeQueries } from './infrastructure/persistence/prisma-dispute-queries';
 import { PrismaPaymentRepository, PrismaWebhookInbox } from './infrastructure/persistence/prisma-payments';
 
 /**
  * Pagos (doc 04): cobro con Culqi (token de tarjeta o Yape, 3DS), webhook verificado consultando
- * el cargo, devoluciones y conciliación. Nunca recibe ni guarda datos de tarjeta.
+ * el cargo, devoluciones, contracargos y conciliación. Nunca recibe ni guarda datos de tarjeta.
  */
 @Module({
   imports: [CqrsModule, CustomersModule, OrdersModule],
@@ -64,6 +72,7 @@ import { PrismaPaymentRepository, PrismaWebhookInbox } from './infrastructure/pe
     },
     { provide: PAYMENT_REPOSITORY, useClass: PrismaPaymentRepository },
     { provide: WEBHOOK_INBOX, useClass: PrismaWebhookInbox },
+    { provide: DISPUTE_QUERIES, useClass: PrismaDisputeQueries },
     PaymentSettlement,
     GetPaymentSettingsHandler,
     PayOrderHandler,
@@ -71,6 +80,10 @@ import { PrismaPaymentRepository, PrismaWebhookInbox } from './infrastructure/pe
     ListOrderPaymentsHandler,
     RefundOrderHandler,
     SyncPaymentHandler,
+    OpenDisputeHandler,
+    SubmitDisputeEvidenceHandler,
+    ResolveDisputeHandler,
+    ListDisputesHandler,
   ],
   // `returns` consulta los reembolsos de cada devolución.
   exports: [PAYMENT_REPOSITORY],

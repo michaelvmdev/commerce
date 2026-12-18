@@ -11,7 +11,9 @@ import {
   approvalWithdrawnV1,
   complaintFiledV1,
   complaintUpdatedV1,
+  chargeDisputedV1,
   createIntegrationEvent,
+  disputeResolvedV1,
   customerAnonymizedV1,
   orderCancelledV1,
   integrationWebhookHeaders,
@@ -2899,6 +2901,73 @@ describe('ERP API (e2e con PostgreSQL real)', () => {
         totals: expect.objectContaining({ totalCents: 500, igvCents: 76 }),
       });
 
+      // Contracargo informado por la tienda: se acredita y, ganado, se revierte (el saldo vuelve a 1 990).
+      const disputeId = '0193a1b2-c3d4-7e5f-8a6b-0000000f0d11';
+      const resolved = (eventId: string, outcome: 'won' | 'lost', id = disputeId) =>
+        createIntegrationEvent(
+          disputeResolvedV1,
+          { eventId, occurredAt: paidOn },
+          {
+            disputeId: id,
+            orderId: '0193a1b2-c3d4-7e5f-8a6b-0000000f0f10',
+            orderNumber: 1010,
+            provider: 'culqi',
+            chargeId: 'chr_test_1010',
+            amountCents: 300,
+            outcome,
+            resolvedAt: new Date(paidOn.getTime() + 7_200_000).toISOString(),
+          },
+        );
+      expect((await deliver(resolved('0193a1b2-c3d4-7e5f-8a6b-0000000f0e32', 'won'), 409)).body.code).toBe(
+        'receivables.chargeback_not_found',
+      );
+      const chargeDisputed = (eventId: string) =>
+        createIntegrationEvent(
+          chargeDisputedV1,
+          { eventId, occurredAt: paidOn },
+          {
+            disputeId,
+            orderId: '0193a1b2-c3d4-7e5f-8a6b-0000000f0f10',
+            orderNumber: 1010,
+            paymentId: '0193a1b2-c3d4-7e5f-8a6b-0000000f0d12',
+            provider: 'culqi',
+            chargeId: 'chr_test_1010',
+            providerDisputeId: 'dsp_test_1',
+            amountCents: 300,
+            currency: 'PEN',
+            reason: 'Cliente desconoce el cargo',
+            openedAt: new Date(paidOn.getTime() + 5_400_000).toISOString(),
+          },
+        );
+      expect((await deliver(chargeDisputed('0193a1b2-c3d4-7e5f-8a6b-0000000f0e33'))).body.outcome).toBe(
+        'applied',
+      );
+      expect((await deliver(chargeDisputed('0193a1b2-c3d4-7e5f-8a6b-0000000f0e34'))).body.outcome).toBe(
+        'duplicate',
+      );
+      const withDispute = await http().get(`/api/v1/receivables/${receivableId}`).set(sales()).expect(200);
+      expect(withDispute.body).toMatchObject({ creditedCents: 800, balanceCents: 1_690 });
+      expect((await deliver(resolved('0193a1b2-c3d4-7e5f-8a6b-0000000f0e35', 'lost'))).body.outcome).toBe(
+        'applied',
+      );
+      expect((await deliver(resolved('0193a1b2-c3d4-7e5f-8a6b-0000000f0e36', 'won'))).body.outcome).toBe(
+        'applied',
+      );
+      expect((await deliver(resolved('0193a1b2-c3d4-7e5f-8a6b-0000000f0e37', 'won'))).body.outcome).toBe(
+        'duplicate',
+      );
+      const reversed = await prisma().receivableCredit.findMany({
+        where: { receivableId, externalId: `dispute:${disputeId}` },
+        orderBy: { kind: 'asc' },
+      });
+      expect(reversed.map((credit) => [credit.kind, Number(credit.amountCents)])).toEqual([
+        ['chargeback', 300],
+        ['reversal', 300],
+      ]);
+      expect(
+        (await http().get(`/api/v1/receivables/${receivableId}`).set(sales()).expect(200)).body,
+      ).toMatchObject({ creditedCents: 500, balanceCents: 1_990 });
+
       // Liquidación de ayer: paga el cargo, descuenta el reembolso y trae un cargo que aún no llega.
       const settlement = {
         externalId: 'LQ-E2E-1',
@@ -2955,7 +3024,11 @@ describe('ERP API (e2e con PostgreSQL real)', () => {
         paidCents: 1_990,
         balanceCents: 0,
         status: 'paid',
-        credits: [{ kind: 'refund', amountCents: 500, returnExternalId: null }],
+        credits: [
+          { kind: 'refund', amountCents: 500, returnExternalId: null },
+          { kind: 'chargeback', amountCents: 300 },
+          { kind: 'reversal', amountCents: 300 },
+        ],
       });
       expect(detail.body.settlements.map((row: { kind: string }) => row.kind).sort()).toEqual([
         'charge',
@@ -3130,7 +3203,13 @@ describe('ERP API (e2e con PostgreSQL real)', () => {
       });
       const disputed = await http().get(`/api/v1/receivables/${receivableId}`).set(sales()).expect(200);
       expect(disputed.body).toMatchObject({ creditedCents: 1_500, paidCents: 990, balanceCents: 0 });
-      expect(disputed.body.credits.map((c: { kind: string }) => c.kind)).toEqual(['refund', 'chargeback']);
+      // Reembolso, contracargo de la tienda con su reversión y el que solo trajo la liquidación.
+      expect(disputed.body.credits.map((c: { kind: string }) => c.kind).sort()).toEqual([
+        'chargeback',
+        'chargeback',
+        'refund',
+        'reversal',
+      ]);
     });
 
     it('CustomerAnonymized anonimiza lo no fiscal de los pedidos y del cliente B2C (ARCO)', async () => {

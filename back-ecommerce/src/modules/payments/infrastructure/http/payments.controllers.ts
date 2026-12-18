@@ -9,6 +9,7 @@ import {
   Inject,
   Param,
   Post,
+  Query,
   Req,
   Res,
   ServiceUnavailableException,
@@ -62,14 +63,26 @@ import {
   SyncPaymentCommand,
   type WebhookOutcome,
 } from '../../application/payment-commands';
-import { PAYMENT_GATEWAY, type PaymentGateway } from '../../application/ports';
 import {
+  ListDisputesQuery,
+  OpenDisputeCommand,
+  ResolveDisputeCommand,
+  SubmitDisputeEvidenceCommand,
+} from '../../application/dispute-commands';
+import { type DisputeSummary, PAYMENT_GATEWAY, type PaymentGateway } from '../../application/ports';
+import {
+  DisputeEvidenceRequestDto,
+  DisputeListResponseDto,
+  DisputeParamsDto,
+  ListDisputesQueryDto,
+  OpenDisputeRequestDto,
   OrderPaymentsResponseDto,
   PaymentParamsDto,
   PaymentSettingsResponseDto,
   PayOrderRequestDto,
   PayOrderResponseDto,
   RefundOrderRequestDto,
+  ResolveDisputeRequestDto,
 } from './payment-dtos';
 
 /** Configuración pública para Culqi Checkout en la tienda. */
@@ -290,6 +303,89 @@ export class BackofficePaymentsController {
   ): Promise<OrderPaymentsResponseDto> {
     const result = await this.commands.execute<SyncPaymentCommand, Result<OrderPayments, DomainError>>(
       new SyncPaymentCommand(params.paymentId, staff.userId),
+    );
+    return OrderPaymentsResponseDto.from(unwrapOrThrow(result));
+  }
+
+  // ─── Contracargos (doc 04 §5.1) ─────────────────────────────────────────────
+
+  @Get('disputes')
+  @RequirePermissions(READ)
+  @ApiOperation({ summary: 'Contracargos: en curso primero (por fecha límite de la defensa)' })
+  @ApiOkResponse({ type: DisputeListResponseDto })
+  async disputes(@Query() query: ListDisputesQueryDto): Promise<DisputeListResponseDto> {
+    const filter = query.toFilter();
+    const result = await this.queries.execute<ListDisputesQuery, { items: DisputeSummary[]; total: number }>(
+      new ListDisputesQuery(filter),
+    );
+    return DisputeListResponseDto.from(result, filter);
+  }
+
+  @Post('orders/:orderId/disputes')
+  @RequirePermissions(REFUND)
+  @ApiOperation({
+    summary: 'Registra un contracargo que informó Culqi',
+    description:
+      'El pago y el pedido quedan `disputed` (no se puede devolver mientras tanto) y `ChargeDisputed` va al ERP para la cuenta por cobrar a Culqi.',
+  })
+  @ApiOkResponse({ type: OrderPaymentsResponseDto })
+  @ApiConflictResponse({ description: 'Pedido cambiado, contracargo abierto o devolución pendiente' })
+  @ApiUnprocessableEntityResponse({ description: 'Monto inválido o pedido sin cobro' })
+  async openDispute(
+    @CurrentStaff() staff: AuthenticatedStaff,
+    @Param() params: OrderParamsDto,
+    @Body() body: OpenDisputeRequestDto,
+  ): Promise<OrderPaymentsResponseDto> {
+    const result = await this.commands.execute<OpenDisputeCommand, Result<OrderPayments, DomainError>>(
+      new OpenDisputeCommand(
+        params.orderId,
+        staff.userId,
+        {
+          amountCents: body.amountCents,
+          reason: body.reason ?? null,
+          providerDisputeId: body.providerDisputeId ?? null,
+          evidenceDueAt: body.evidenceDueAt ?? null,
+        },
+        body.version,
+      ),
+    );
+    return OrderPaymentsResponseDto.from(unwrapOrThrow(result));
+  }
+
+  @Post('disputes/:disputeId/evidence')
+  @HttpCode(200)
+  @RequirePermissions(REFUND)
+  @ApiOperation({ summary: 'Anota la defensa presentada a Culqi' })
+  @ApiOkResponse({ type: OrderPaymentsResponseDto })
+  async disputeEvidence(
+    @CurrentStaff() staff: AuthenticatedStaff,
+    @Param() params: DisputeParamsDto,
+    @Body() body: DisputeEvidenceRequestDto,
+  ): Promise<OrderPaymentsResponseDto> {
+    const result = await this.commands.execute<
+      SubmitDisputeEvidenceCommand,
+      Result<OrderPayments, DomainError>
+    >(new SubmitDisputeEvidenceCommand(params.disputeId, staff.userId, body.notes));
+    return OrderPaymentsResponseDto.from(unwrapOrThrow(result));
+  }
+
+  @Post('disputes/:disputeId/resolution')
+  @HttpCode(200)
+  @RequirePermissions(REFUND)
+  @ApiOperation({
+    summary: 'Registra el resultado del contracargo',
+    description:
+      'Ganado: el pago vuelve a como estaba. Perdido: el monto cuenta como devuelto. `DisputeResolved` va al ERP.',
+  })
+  @ApiOkResponse({ type: OrderPaymentsResponseDto })
+  @ApiConflictResponse({ description: 'Ya resuelto o pago cambiado' })
+  async resolveDispute(
+    @CurrentStaff() staff: AuthenticatedStaff,
+    @Param() params: DisputeParamsDto,
+    @Body() body: ResolveDisputeRequestDto,
+  ): Promise<OrderPaymentsResponseDto> {
+    const result = await this.commands.execute<ResolveDisputeCommand, Result<OrderPayments, DomainError>>(
+      new ResolveDisputeCommand(params.disputeId, staff.userId, body.outcome),
     );
     return OrderPaymentsResponseDto.from(unwrapOrThrow(result));
   }

@@ -96,7 +96,17 @@ pending ──► requires_action ──► paid ──► partially_refunded �
    └──► expired
 ```
 
-### 5.2 Medios que no son pasarela
+### 5.2 Contracargos
+El banco del cliente objeta un cargo (no lo reconoce, no recibió el producto…) y Culqi **retiene** el monto mientras se resuelve. Culqi avisa por correo y en su panel; el personal lo registra en el backoffice (monto, motivo, id en Culqi, fecha límite de la defensa), anota la defensa presentada (guía firmada, fotos, conversación) y, al final, el resultado:
+
+- Mientras está abierto, pago y pedido quedan `disputed` y **no se puede devolver** (se perdería dos veces).
+- **Ganado**: Culqi devuelve lo retenido; el pago vuelve a como estaba.
+- **Perdido**: el monto cuenta como devuelto (`partially_refunded`/`refunded`). No hay nota de crédito: la venta existió.
+- Alta y resultado viajan al ERP (`ChargeDisputed`, `DisputeResolved`) para la cuenta por cobrar a Culqi (doc 15 §8.3).
+
+> Pendiente: confirmar con Culqi si informa los contracargos por webhook o API para registrarlos solos, y el plazo para presentar la defensa.
+
+### 5.3 Medios que no son pasarela
 - **Gift card / saldo a favor / puntos**: se aplican como **medios de pago internos** (no descuentos) — un pedido puede tener varios `Payment` (ej. S/ 50 de gift card + resto con tarjeta). Ver doc 08.
 - **Contraentrega** (pago al recibir): popular en Perú pero con riesgo alto de rechazo y manejo de efectivo. Dejar el modelo preparado (`Payment.method = cash_on_delivery`), activarlo solo si el negocio lo decide.
 
@@ -108,7 +118,7 @@ Dos niveles con dueños distintos:
 
 Discrepancias → alerta y bandeja de revisión en el ERP.
 
-> **Hoy (fase 3):** la financiera está implementada en el ERP (`receivables`, doc 15 §8.3.1 y §10.1): cuenta por cobrar por cargo, reembolsos con `RefundCompleted` (todos, con o sin devolución), liquidaciones cruzadas fila por fila, depósito y cierre diario con excepciones. La operativa del e-commerce (job diario Culqi ↔ BD) sigue pendiente, igual que `ChargeDisputed`.
+> **Hoy (fase 3):** la financiera está implementada en el ERP (`receivables`, doc 15 §8.3.1 y §10.1): cuenta por cobrar por cargo, reembolsos con `RefundCompleted` (todos, con o sin devolución), liquidaciones cruzadas fila por fila, depósito y cierre diario con excepciones. Los contracargos también: se registran en el backoffice de la tienda y viajan con `ChargeDisputed`/`DisputeResolved` (ver §5.2). La operativa del e-commerce (job diario Culqi ↔ BD) sigue pendiente.
 
 ## 7. Fraude
 

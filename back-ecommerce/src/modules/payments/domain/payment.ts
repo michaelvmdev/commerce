@@ -6,7 +6,9 @@ import { AggregateRoot, DomainError, err, ok, type Result } from '@commerce/kern
  * pago nunca guarda datos de tarjeta: solo el id del cargo, la marca, los últimos 4 y el BIN.
  *
  * Estados (doc 04 §5.1): `pending` → `requires_action` (3DS) → `paid` → `partially_refunded` →
- * `refunded`; `pending`/`requires_action` → `failed` (se puede reintentar).
+ * `refunded`; `pending`/`requires_action` → `failed` (se puede reintentar); un cobro objetado por
+ * el banco del cliente queda `disputed` (contracargo) hasta que se resuelve: ganado, vuelve a como
+ * estaba; perdido, el monto cuenta como devuelto.
  */
 
 export type PaymentStatus =
@@ -23,6 +25,8 @@ export type PaymentStatus =
 export type PaymentMethod = 'card' | 'yape';
 export type AttemptStatus = 'pending' | 'requires_action' | 'paid' | 'failed' | 'expired';
 export type RefundStatus = 'pending' | 'succeeded' | 'failed';
+export type DisputeStatus = 'open' | 'evidence_submitted' | 'won' | 'lost';
+export type DisputeOutcome = 'won' | 'lost';
 export type ActorType = 'customer' | 'staff' | 'system';
 
 export interface Actor {
@@ -34,6 +38,7 @@ export interface Actor {
 export const ATTEMPT_LOCK_MS = 90_000;
 export const MAX_ATTEMPTS = 10;
 export const REFUND_REASON_MAX = 250;
+export const DISPUTE_LIMITS = { reason: 250, providerDisputeId: 80, evidence: 4000 } as const;
 
 /** Lo que la pasarela dice de un cargo aprobado (la fuente de verdad es la pasarela). */
 export interface ChargeDetails {
@@ -75,6 +80,28 @@ export interface RefundProps {
   readonly createdAt: Date;
 }
 
+/** Lo que la tienda presentó para defender el cargo (resumen, documentos fuera del sistema). */
+export interface DisputeEvidence {
+  readonly notes: string;
+  readonly submittedAt: Date;
+  readonly submittedById: string | null;
+}
+
+/** Contracargo: el banco del cliente objeta el cargo y la pasarela retiene el monto. */
+export interface DisputeProps {
+  readonly id: string;
+  readonly amountCents: number;
+  readonly reason: string | null;
+  /** Id del contracargo en la pasarela, si lo informa. */
+  readonly providerDisputeId: string | null;
+  readonly status: DisputeStatus;
+  /** Hasta cuándo se puede presentar la defensa. */
+  readonly evidenceDueAt: Date | null;
+  readonly evidence: DisputeEvidence | null;
+  readonly openedAt: Date;
+  readonly resolvedAt: Date | null;
+}
+
 export interface PaymentProps {
   readonly id: string;
   readonly orderId: string;
@@ -98,6 +125,7 @@ export interface PaymentProps {
   readonly failedAt: Date | null;
   readonly attempts: readonly PaymentAttemptProps[];
   readonly refunds: readonly RefundProps[];
+  readonly disputes: readonly DisputeProps[];
   readonly createdAt: Date;
   readonly version: number;
 }
@@ -121,6 +149,11 @@ const PAID_STATES: readonly PaymentStatus[] = ['paid', 'partially_refunded', 're
 
 const businessRule = (code: string, message: string, details?: Record<string, unknown>) =>
   err(DomainError.businessRule(code, message, details));
+
+const normalize = (value: string | null): string | null => {
+  const text = value?.trim().replace(/\s+/g, ' ') ?? '';
+  return text === '' ? null : text;
+};
 
 /** `tkn_…` = tarjeta (Culqi Checkout), `ype_…` = Yape. */
 export function methodOfSource(sourceId: string): PaymentMethod | null {
@@ -168,6 +201,7 @@ export class Payment extends AggregateRoot {
       failedAt: null,
       attempts: [],
       refunds: [],
+      disputes: [],
       createdAt: input.now,
       version: 0,
     });
@@ -230,13 +264,37 @@ export class Payment extends AggregateRoot {
     this.props = { ...this.props, version };
   }
 
-  /** Lo que aún se puede devolver (descontando las devoluciones en curso). */
+  /**
+   * Lo que aún se puede devolver (descontando las devoluciones en curso y los contracargos
+   * perdidos). Con un contracargo abierto, nada: el monto lo retiene la pasarela.
+   */
   refundableCents(): number {
-    if (!this.isPaid) return 0;
+    if (!this.isPaid || this.activeDispute() !== null) return 0;
     const pending = this.props.refunds
       .filter((refund) => refund.status === 'pending')
       .reduce((sum, refund) => sum + refund.amountCents, 0);
-    return Math.max(this.props.amountCents - this.props.refundedCents - pending, 0);
+    return Math.max(this.props.amountCents - this.props.refundedCents - this.lostDisputeCents() - pending, 0);
+  }
+
+  /** Contracargos perdidos: dinero que el cliente recuperó por su banco. */
+  lostDisputeCents(): number {
+    return this.props.disputes
+      .filter((dispute) => dispute.status === 'lost')
+      .reduce((sum, dispute) => sum + dispute.amountCents, 0);
+  }
+
+  /** Lo que salió del cobro: devoluciones confirmadas más contracargos perdidos. */
+  returnedCents(): number {
+    return this.props.refundedCents + this.lostDisputeCents();
+  }
+
+  /** El contracargo en curso (abierto o con la defensa presentada), si hay. */
+  activeDispute(): DisputeProps | null {
+    return (
+      this.props.disputes.find(
+        (dispute) => dispute.status === 'open' || dispute.status === 'evidence_submitted',
+      ) ?? null
+    );
   }
 
   /** ¿Hay un intento esperando la respuesta de la pasarela? */
@@ -396,6 +454,14 @@ export class Payment extends AggregateRoot {
         ),
       );
     }
+    if (this.activeDispute() !== null) {
+      return err(
+        DomainError.conflict(
+          'payments.dispute_open',
+          'El cobro tiene un contracargo abierto: no se puede devolver hasta que se resuelva',
+        ),
+      );
+    }
     const refundable = this.refundableCents();
     if (
       !Number.isSafeInteger(input.amountCents) ||
@@ -442,11 +508,11 @@ export class Payment extends AggregateRoot {
     this.props = {
       ...this.props,
       refundedCents,
-      status: refundedCents >= this.props.amountCents ? 'refunded' : 'partially_refunded',
       refunds: this.props.refunds.map((r) =>
         r.id === refundId ? { ...r, status: 'succeeded' as const, providerRefundId, processedAt: now } : r,
       ),
     };
+    this.props = { ...this.props, status: this.settledStatus() };
   }
 
   failRefund(refundId: string, message: string, now: Date): void {
@@ -479,6 +545,156 @@ export class Payment extends AggregateRoot {
     } else {
       this.failRefund(refundId, 'La pasarela no registró la devolución', now);
     }
+  }
+
+  // ─── Contracargos ──────────────────────────────────────────────────────────
+
+  /**
+   * Registra un contracargo que informó la pasarela (doc 04 §5.1). Solo sobre el cobro principal,
+   * uno a la vez, sin devoluciones en curso y nunca por más de lo que queda del cargo.
+   */
+  openDispute(input: {
+    disputeId: string;
+    amountCents: number;
+    reason: string | null;
+    providerDisputeId: string | null;
+    evidenceDueAt: Date | null;
+    now: Date;
+  }): Result<void, DomainError> {
+    if (!this.isPaid || this.props.providerChargeId === null || this.props.stray) {
+      return businessRule(
+        'payments.not_disputable',
+        'Solo se registra un contracargo sobre el cobro principal de un pedido pagado',
+      );
+    }
+    if (this.activeDispute() !== null) {
+      return err(DomainError.conflict('payments.dispute_open', 'El cobro ya tiene un contracargo abierto'));
+    }
+    if (this.props.refunds.some((refund) => refund.status === 'pending')) {
+      return err(
+        DomainError.conflict(
+          'payments.refund_in_progress',
+          'Hay una devolución pendiente de confirmar: concilia el pago antes de registrar el contracargo',
+        ),
+      );
+    }
+    const disputable = this.props.amountCents - this.returnedCents();
+    if (
+      !Number.isSafeInteger(input.amountCents) ||
+      input.amountCents <= 0 ||
+      input.amountCents > disputable
+    ) {
+      return err(
+        DomainError.validation('payments.invalid_dispute_amount', 'El monto del contracargo no es válido', {
+          disputableCents: disputable,
+        }),
+      );
+    }
+    const reason = normalize(input.reason);
+    if (reason !== null && reason.length > DISPUTE_LIMITS.reason) {
+      return err(DomainError.validation('payments.invalid_dispute', 'El motivo admite hasta 250 caracteres'));
+    }
+    const providerDisputeId = normalize(input.providerDisputeId);
+    if (providerDisputeId !== null && providerDisputeId.length > DISPUTE_LIMITS.providerDisputeId) {
+      return err(
+        DomainError.validation(
+          'payments.invalid_dispute',
+          'El id del contracargo admite hasta 80 caracteres',
+        ),
+      );
+    }
+    if (
+      this.props.disputes.some((d) => providerDisputeId !== null && d.providerDisputeId === providerDisputeId)
+    ) {
+      return err(DomainError.conflict('payments.dispute_exists', 'Ese contracargo ya está registrado'));
+    }
+    this.props = {
+      ...this.props,
+      status: 'disputed',
+      disputes: [
+        ...this.props.disputes,
+        {
+          id: input.disputeId,
+          amountCents: input.amountCents,
+          reason,
+          providerDisputeId,
+          status: 'open',
+          evidenceDueAt: input.evidenceDueAt,
+          evidence: null,
+          openedAt: input.now,
+          resolvedAt: null,
+        },
+      ],
+    };
+    return ok(undefined);
+  }
+
+  /** Anota la defensa presentada a la pasarela (se puede corregir mientras siga en curso). */
+  submitDisputeEvidence(input: {
+    disputeId: string;
+    notes: string;
+    staffId: string | null;
+    now: Date;
+  }): Result<void, DomainError> {
+    const dispute = this.disputeInProgress(input.disputeId);
+    if (!dispute.ok) return dispute;
+    const notes = input.notes.trim();
+    if (notes.length < 3 || notes.length > DISPUTE_LIMITS.evidence) {
+      return err(
+        DomainError.validation(
+          'payments.invalid_dispute_evidence',
+          'Describe la defensa (de 3 a 4000 caracteres)',
+        ),
+      );
+    }
+    this.replaceDispute(input.disputeId, {
+      status: 'evidence_submitted',
+      evidence: { notes, submittedAt: input.now, submittedById: input.staffId },
+    });
+    return ok(undefined);
+  }
+
+  /** La pasarela informó el resultado: ganado (vuelve el dinero) o perdido (cuenta como devuelto). */
+  resolveDispute(input: {
+    disputeId: string;
+    outcome: DisputeOutcome;
+    now: Date;
+  }): Result<DisputeProps, DomainError> {
+    const dispute = this.disputeInProgress(input.disputeId);
+    if (!dispute.ok) return dispute;
+    this.replaceDispute(input.disputeId, { status: input.outcome, resolvedAt: input.now });
+    this.props = { ...this.props, status: this.settledStatus() };
+    return ok(this.props.disputes.find((d) => d.id === input.disputeId)!);
+  }
+
+  hasDispute(disputeId: string): boolean {
+    return this.props.disputes.some((dispute) => dispute.id === disputeId);
+  }
+
+  private disputeInProgress(disputeId: string): Result<DisputeProps, DomainError> {
+    const dispute = this.props.disputes.find((d) => d.id === disputeId);
+    if (dispute === undefined) {
+      return err(DomainError.notFound('payments.dispute_not_found', 'No encontramos ese contracargo'));
+    }
+    if (dispute.status === 'won' || dispute.status === 'lost') {
+      return err(DomainError.conflict('payments.dispute_closed', 'El contracargo ya se resolvió'));
+    }
+    return ok(dispute);
+  }
+
+  private replaceDispute(disputeId: string, change: Partial<DisputeProps>): void {
+    this.props = {
+      ...this.props,
+      disputes: this.props.disputes.map((d) => (d.id === disputeId ? { ...d, ...change } : d)),
+    };
+  }
+
+  /** Estado de un cobro ya pagado según lo que salió de él y si hay un contracargo en curso. */
+  private settledStatus(): PaymentStatus {
+    if (this.activeDispute() !== null) return 'disputed';
+    const returned = this.returnedCents();
+    if (returned >= this.props.amountCents) return 'refunded';
+    return returned > 0 ? 'partially_refunded' : 'paid';
   }
 
   private pendingRefund(refundId: string): RefundProps | undefined {

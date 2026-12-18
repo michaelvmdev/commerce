@@ -39,7 +39,18 @@ import {
   type WebhookInbox,
   type WebhookRecord,
 } from './ports';
+import { disputeResolvedMessage } from './dispute-events';
 import { PaymentSettlement, ReturnRefundSucceeded } from './settlement';
+import {
+  ListDisputesHandler,
+  ListDisputesQuery,
+  OpenDisputeCommand,
+  OpenDisputeHandler,
+  ResolveDisputeCommand,
+  ResolveDisputeHandler,
+  SubmitDisputeEvidenceCommand,
+  SubmitDisputeEvidenceHandler,
+} from './dispute-commands';
 
 const NOW = new Date('2026-12-14T15:00:00Z');
 
@@ -86,6 +97,7 @@ class InMemoryOrders implements OrderRepository {
 class InMemoryPayments implements PaymentRepository {
   readonly rows = new Map<string, PaymentProps>();
   failNextSave = false;
+  saveError: Error | null = null;
 
   constructor(private readonly orders: InMemoryOrders) {}
 
@@ -102,6 +114,10 @@ class InMemoryPayments implements PaymentRepository {
     const row = [...this.rows.values()].find((r) => r.providerChargeId === chargeId);
     return Promise.resolve(row === undefined ? null : Payment.restore(row));
   }
+  findByDisputeId(disputeId: string): Promise<Payment | null> {
+    const row = [...this.rows.values()].find((r) => r.disputes.some((d) => d.id === disputeId));
+    return Promise.resolve(row === undefined ? null : Payment.restore(row));
+  }
   save(
     payment: Payment,
     expectedVersion: number | null,
@@ -111,6 +127,11 @@ class InMemoryPayments implements PaymentRepository {
     if (this.failNextSave) {
       this.failNextSave = false;
       return Promise.reject(new ConcurrencyConflictError('Payment', s.id));
+    }
+    if (this.saveError !== null) {
+      const error = this.saveError;
+      this.saveError = null;
+      return Promise.reject(error);
     }
     const current = this.rows.get(s.id);
     if (expectedVersion === null) {
@@ -339,6 +360,9 @@ function setup() {
     refund: new RefundOrderHandler(orders, payments, settlement, ids, clock),
     sync: new SyncPaymentHandler(orders, payments, gateway, settlement, clock),
     list: new ListOrderPaymentsHandler(orders, payments),
+    openDispute: new OpenDisputeHandler(orders, payments, ids, clock),
+    disputeEvidence: new SubmitDisputeEvidenceHandler(orders, payments, clock),
+    resolveDispute: new ResolveDisputeHandler(orders, payments, clock),
   };
 }
 
@@ -947,5 +971,192 @@ describe('conciliación', () => {
     expect(errorOf(await t.sync.execute(new SyncPaymentCommand('missing', 's'))).code).toBe(
       'payments.not_found',
     );
+  });
+});
+
+describe('contracargos', () => {
+  const open = (
+    t: Awaited<ReturnType<typeof paidSetup>>,
+    amountCents: number,
+    version = 1,
+    orderId = 'order-1',
+  ) =>
+    t.openDispute.execute(
+      new OpenDisputeCommand(
+        orderId,
+        'staff-1',
+        {
+          amountCents,
+          reason: '  Cliente   desconoce el cargo ',
+          providerDisputeId: 'dsp_1',
+          evidenceDueAt: new Date('2026-12-24T00:00:00Z'),
+        },
+        version,
+      ),
+    );
+
+  it('se registra, bloquea las devoluciones, se defiende y se gana: el pago vuelve a como estaba', async () => {
+    const t = await paidSetup();
+    const opened = value(await open(t, 5_000));
+    expect(opened.order).toMatchObject({ paymentStatus: 'disputed', version: 2 });
+    const payment = opened.payments[0]!;
+    expect(payment).toMatchObject({
+      status: 'disputed',
+      disputes: [
+        {
+          amountCents: 5_000,
+          reason: 'Cliente desconoce el cargo',
+          providerDisputeId: 'dsp_1',
+          status: 'open',
+        },
+      ],
+    });
+    expect(Payment.restore(payment).refundableCents()).toBe(0);
+    const blocked = await t.refund.execute(
+      new RefundOrderCommand('order-1', 'staff-1', 1_000, 'Atención', false, 2),
+    );
+    expect(errorOf(blocked).code).toBe('payments.dispute_open');
+    expect(errorOf(await open(t, 1_000, 2)).code).toBe('payments.dispute_open');
+
+    const disputeId = payment.disputes[0]!.id;
+    const defended = value(
+      await t.disputeEvidence.execute(new SubmitDisputeEvidenceCommand(disputeId, 'staff-2', 'Guía firmada')),
+    );
+    expect(defended.payments[0]!.disputes[0]).toMatchObject({
+      status: 'evidence_submitted',
+      evidence: { notes: 'Guía firmada', submittedById: 'staff-2', submittedAt: NOW },
+    });
+    expect(
+      errorOf(await t.disputeEvidence.execute(new SubmitDisputeEvidenceCommand(disputeId, 'staff-2', 'x')))
+        .code,
+    ).toBe('payments.invalid_dispute_evidence');
+
+    const won = value(await t.resolveDispute.execute(new ResolveDisputeCommand(disputeId, 'staff-1', 'won')));
+    expect(won.order).toMatchObject({ paymentStatus: 'paid' });
+    expect(won.payments[0]).toMatchObject({ status: 'paid', disputes: [{ status: 'won', resolvedAt: NOW }] });
+    expect(Payment.restore(won.payments[0]!).refundableCents()).toBe(TOTAL);
+    expect(t.orders.get('order-1').status).toBe('confirmed');
+    expect(
+      errorOf(await t.resolveDispute.execute(new ResolveDisputeCommand(disputeId, 'staff-1', 'lost'))).code,
+    ).toBe('payments.dispute_closed');
+  });
+
+  it('perdido: lo objetado cuenta como devuelto y solo queda por devolver el resto', async () => {
+    const t = await paidSetup();
+    value(await t.refund.execute(new RefundOrderCommand('order-1', 'staff-1', 1_000, 'Atención', false, 1)));
+    const opened = value(await open(t, TOTAL - 1_000, 2));
+    const disputeId = opened.payments[0]!.disputes[0]!.id;
+    const lost = value(
+      await t.resolveDispute.execute(new ResolveDisputeCommand(disputeId, 'staff-1', 'lost')),
+    );
+    expect(lost.order).toMatchObject({ paymentStatus: 'refunded' });
+    expect(lost.payments[0]).toMatchObject({ status: 'refunded', refundedCents: 1_000 });
+    expect(Payment.restore(lost.payments[0]!).refundableCents()).toBe(0);
+  });
+
+  it('valida pedido, versión, cobro, monto y lo que no existe', async () => {
+    const t = await paidSetup();
+    expect(errorOf(await open(t, 1_000, 1, 'missing')).code).toBe('orders.not_found');
+    expect(errorOf(await open(t, 1_000, 0)).code).toBe('orders.version_mismatch');
+    expect(errorOf(await open(t, TOTAL + 1)).code).toBe('payments.invalid_dispute_amount');
+    expect(errorOf(await open(t, 0)).code).toBe('payments.invalid_dispute_amount');
+    expect(
+      errorOf(await t.disputeEvidence.execute(new SubmitDisputeEvidenceCommand('nope', 's', 'Guía'))).code,
+    ).toBe('payments.dispute_not_found');
+    expect(errorOf(await t.resolveDispute.execute(new ResolveDisputeCommand('nope', 's', 'won'))).code).toBe(
+      'payments.dispute_not_found',
+    );
+
+    const unpaid = setup();
+    expect(errorOf(await open(unpaid as Awaited<ReturnType<typeof paidSetup>>, 1_000, 0)).code).toBe(
+      'payments.not_disputable',
+    );
+  });
+
+  it('si el pago cambió mientras tanto responde 409', async () => {
+    const t = await paidSetup();
+    t.payments.failNextSave = true;
+    expect(errorOf(await open(t, 1_000)).code).toBe('payments.version_mismatch');
+    const opened = value(await open(t, 1_000));
+    const disputeId = opened.payments[0]!.disputes[0]!.id;
+    t.payments.failNextSave = true;
+    expect(
+      errorOf(await t.disputeEvidence.execute(new SubmitDisputeEvidenceCommand(disputeId, 's', 'Guía'))).code,
+    ).toBe('payments.version_mismatch');
+    t.payments.failNextSave = true;
+    expect(
+      errorOf(await t.resolveDispute.execute(new ResolveDisputeCommand(disputeId, 's', 'won'))).code,
+    ).toBe('payments.version_mismatch');
+  });
+
+  it('otros errores al guardar se propagan; un pedido que no acompaña al pago no se toca', async () => {
+    const t = await paidSetup();
+    t.payments.saveError = new Error('db caída');
+    await expect(open(t, 1_000)).rejects.toThrow('db caída');
+    t.orders.rows.set('order-1', { ...t.orders.get('order-1'), paymentStatus: 'refunded' });
+    expect(errorOf(await open(t, 1_000)).code).toBe('orders.not_disputable');
+    t.orders.rows.set('order-1', { ...t.orders.get('order-1'), paymentStatus: 'paid' });
+    const disputeId = value(await open(t, 1_000)).payments[0]!.disputes[0]!.id;
+
+    t.payments.saveError = new Error('db caída');
+    await expect(
+      t.disputeEvidence.execute(new SubmitDisputeEvidenceCommand(disputeId, 's', 'Guía')),
+    ).rejects.toThrow('db caída');
+    t.payments.saveError = new Error('db caída');
+    await expect(t.resolveDispute.execute(new ResolveDisputeCommand(disputeId, 's', 'won'))).rejects.toThrow(
+      'db caída',
+    );
+    t.orders.rows.set('order-1', { ...t.orders.get('order-1'), paymentStatus: 'paid' });
+    expect(
+      errorOf(await t.resolveDispute.execute(new ResolveDisputeCommand(disputeId, 's', 'won'))).code,
+    ).toBe('orders.not_disputed');
+
+    const orderRow = t.orders.get('order-1');
+    t.orders.rows.delete('order-1');
+    expect(
+      errorOf(await t.disputeEvidence.execute(new SubmitDisputeEvidenceCommand(disputeId, 's', 'Guía'))).code,
+    ).toBe('orders.not_found');
+    expect(
+      errorOf(await t.resolveDispute.execute(new ResolveDisputeCommand(disputeId, 's', 'won'))).code,
+    ).toBe('orders.not_found');
+    t.orders.rows.set('order-1', orderRow);
+  });
+
+  it('el evento de resultado exige un contracargo resuelto', () => {
+    const charge = { orderId: 'o', orderNumber: 1, paymentId: 'p', chargeId: 'chr_1' };
+    const dispute = {
+      id: '0193a1b2-c3d4-7e5f-8a6b-00000000d001',
+      amountCents: 100,
+      reason: null,
+      providerDisputeId: null,
+      status: 'open' as const,
+      evidenceDueAt: null,
+      evidence: null,
+      openedAt: NOW,
+      resolvedAt: null,
+    };
+    expect(() => disputeResolvedMessage(charge, dispute, 'e')).toThrow('no está resuelto');
+    const lost = disputeResolvedMessage(
+      { ...charge, orderId: '0193a1b2-c3d4-7e5f-8a6b-00000000d002' },
+      { ...dispute, status: 'lost' },
+      '0193a1b2-c3d4-7e5f-8a6b-00000000d003',
+    );
+    expect(lost).toMatchObject({
+      occurredAt: NOW,
+      payload: { outcome: 'lost', resolvedAt: NOW.toISOString() },
+    });
+  });
+
+  it('la bandeja delega en la consulta', async () => {
+    const calls: unknown[] = [];
+    const handler = new ListDisputesHandler({
+      list: async (filter) => {
+        calls.push(filter);
+        return { items: [], total: 0 };
+      },
+    });
+    const filter = { status: 'open' as const, q: null, page: 1, pageSize: 20 };
+    expect(await handler.execute(new ListDisputesQuery(filter))).toEqual({ items: [], total: 0 });
+    expect(calls).toEqual([filter]);
   });
 });

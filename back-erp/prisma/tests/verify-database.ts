@@ -662,6 +662,24 @@ const cases: Case[] = [
     },
   },
   {
+    name: 'Contracargo informado por la tienda y su reversión → aceptados',
+    expect: 'ok',
+    run: async (db) => {
+      await db.exec(
+        RECEIVABLE +
+          credit('dispute:00000000-0000-7000-8000-000000000799', 'chargeback') +
+          credit('dispute:00000000-0000-7000-8000-000000000799', 'reversal'),
+      );
+    },
+  },
+  {
+    name: 'Reversión que no es de un contracargo de la tienda → rechazada',
+    expect: /ck_receivable_credits/,
+    run: async (db) => {
+      await db.exec(RECEIVABLE + credit('culqi:LQ-1:chr_1', 'reversal'));
+    },
+  },
+  {
     name: 'El mismo reembolso dos veces en la cuenta por cobrar → rechazado',
     expect: /receivable_credits_external_key/,
     run: async (db) => {

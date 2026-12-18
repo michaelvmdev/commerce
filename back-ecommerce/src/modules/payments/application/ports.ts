@@ -1,5 +1,5 @@
 import { type Order } from '../../orders/domain/order';
-import { type ChargeDetails, type Payment, type PaymentProps } from '../domain/payment';
+import { type ChargeDetails, type DisputeStatus, type Payment, type PaymentProps } from '../domain/payment';
 
 // ─── Pasarela (Culqi) ─────────────────────────────────────────────────────────
 
@@ -95,6 +95,8 @@ export interface PaymentRepository {
   /** Pagos del pedido, el vigente primero (el último creado que no es un cargo suelto devuelto). */
   findByOrder(orderId: string): Promise<Payment[]>;
   findByChargeId(chargeId: string): Promise<Payment | null>;
+  /** El pago que tiene ese contracargo. */
+  findByDisputeId(disputeId: string): Promise<Payment | null>;
   /**
    * Guarda el pago (`expectedVersion` null = nuevo) y, en la **misma transacción**, el pedido si
    * cambió (pagado, devuelto, cancelado). Versión distinta → `ConcurrencyConflictError`.
@@ -104,6 +106,34 @@ export interface PaymentRepository {
     expectedVersion: number | null,
     order?: { readonly order: Order; readonly expectedVersion: number },
   ): Promise<void>;
+}
+
+export interface DisputeListFilter {
+  readonly status: DisputeStatus | null;
+  /** Número de pedido (con o sin #), id del cargo o del contracargo en la pasarela. */
+  readonly q: string | null;
+  readonly page: number;
+  readonly pageSize: number;
+}
+
+export interface DisputeSummary {
+  readonly id: string;
+  readonly paymentId: string;
+  readonly orderId: string;
+  readonly orderNumber: number;
+  readonly chargeId: string | null;
+  readonly providerDisputeId: string | null;
+  readonly amountCents: number;
+  readonly reason: string | null;
+  readonly status: DisputeStatus;
+  readonly evidenceDueAt: Date | null;
+  readonly openedAt: Date;
+  readonly resolvedAt: Date | null;
+}
+
+export interface DisputeQueries {
+  /** En curso primero (por fecha límite de la defensa); luego los resueltos, los más recientes primero. */
+  list(filter: DisputeListFilter): Promise<{ items: DisputeSummary[]; total: number }>;
 }
 
 export type WebhookRecord = { readonly kind: 'new'; readonly id: string } | { readonly kind: 'duplicate' };
@@ -152,6 +182,7 @@ export const PAYMENT_GATEWAY = Symbol('PAYMENT_GATEWAY');
 export const STOCK_RESERVATIONS = Symbol('STOCK_RESERVATIONS');
 export const PAYMENT_REPOSITORY = Symbol('PAYMENT_REPOSITORY');
 export const WEBHOOK_INBOX = Symbol('WEBHOOK_INBOX');
+export const DISPUTE_QUERIES = Symbol('DISPUTE_QUERIES');
 
 /** Vista de un pago para las respuestas (sin datos sensibles: nunca hubo datos de tarjeta). */
 export type PaymentView = PaymentProps;

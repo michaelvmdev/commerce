@@ -40,7 +40,7 @@ export const MIN_CHARGE_CENTS = 100;
 const notFound = () => err(DomainError.notFound('orders.not_found', 'No encontramos ese pedido'));
 
 /** El pago vigente del pedido (los cargos sueltos devueltos no cuentan). */
-async function mainPayment(payments: PaymentRepository, orderId: string): Promise<Payment | null> {
+export async function mainPayment(payments: PaymentRepository, orderId: string): Promise<Payment | null> {
   return (await payments.findByOrder(orderId)).find((payment) => !payment.isStray) ?? null;
 }
 

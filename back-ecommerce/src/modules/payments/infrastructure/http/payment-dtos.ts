@@ -2,6 +2,8 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
   IsBoolean,
+  IsDate,
+  IsIn,
   IsInt,
   IsOptional,
   IsString,
@@ -23,7 +25,8 @@ import {
   type PayStatus,
   type PaymentSettings,
 } from '../../application/payment-commands';
-import { type PaymentProps } from '../../domain/payment';
+import { type DisputeListFilter, type DisputeSummary } from '../../application/ports';
+import { DISPUTE_LIMITS, type DisputeStatus, Payment, type PaymentProps } from '../../domain/payment';
 
 const nullable = (_o: object, value: unknown) => value !== null;
 
@@ -122,6 +125,93 @@ export class PaymentParamsDto {
   @ApiProperty({ format: 'uuid' }) @IsUUID() paymentId!: string;
 }
 
+export class DisputeParamsDto {
+  @ApiProperty({ format: 'uuid' }) @IsUUID() disputeId!: string;
+}
+
+export class OpenDisputeRequestDto {
+  @ApiProperty({ example: 5990, description: 'Monto objetado, en céntimos' })
+  @IsInt()
+  @Min(1)
+  amountCents!: number;
+  @ApiPropertyOptional({ nullable: true, type: String, example: 'Cliente desconoce el cargo' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(DISPUTE_LIMITS.reason)
+  reason?: string | null;
+  @ApiPropertyOptional({ nullable: true, type: String, description: 'Id del contracargo en Culqi' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(DISPUTE_LIMITS.providerDisputeId)
+  providerDisputeId?: string | null;
+  @ApiPropertyOptional({
+    nullable: true,
+    type: Date,
+    description: 'Hasta cuándo se puede presentar la defensa',
+  })
+  @IsOptional()
+  @Type(() => Date)
+  @IsDate()
+  evidenceDueAt?: Date | null;
+  @ApiProperty({ description: 'Versión del pedido que se vio (409 si cambió)' })
+  @IsInt()
+  @Min(0)
+  version!: number;
+}
+
+export class DisputeEvidenceRequestDto {
+  @ApiProperty({ example: 'Guía de entrega firmada, fotos del paquete y conversación con el cliente' })
+  @IsString()
+  @MinLength(3)
+  @MaxLength(DISPUTE_LIMITS.evidence)
+  notes!: string;
+}
+
+export class ResolveDisputeRequestDto {
+  @ApiProperty({ enum: ['won', 'lost'], description: '`won`: Culqi devuelve el monto; `lost`: se pierde' })
+  @IsIn(['won', 'lost'])
+  outcome!: 'won' | 'lost';
+}
+
+const DISPUTE_STATUSES: readonly DisputeStatus[] = ['open', 'evidence_submitted', 'won', 'lost'];
+
+export class ListDisputesQueryDto {
+  @ApiPropertyOptional({ enum: DISPUTE_STATUSES })
+  @IsOptional()
+  @IsIn(DISPUTE_STATUSES)
+  status?: DisputeStatus;
+  @ApiPropertyOptional({
+    description: 'Número de pedido (con o sin #), id del cargo o del contracargo en Culqi',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  q?: string;
+  @ApiPropertyOptional({ default: 1 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  page?: number;
+  @ApiPropertyOptional({ default: 20, maximum: 100 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(100)
+  pageSize?: number;
+
+  toFilter(): DisputeListFilter {
+    const q = this.q?.trim() ?? '';
+    return {
+      status: this.status ?? null,
+      q: q === '' ? null : q,
+      page: this.page ?? 1,
+      pageSize: this.pageSize ?? 20,
+    };
+  }
+}
+
 // ─── Respuestas ───────────────────────────────────────────────────────────────
 
 export class PaymentSettingsResponseDto {
@@ -208,6 +298,24 @@ class RefundDto {
   @ApiProperty() createdAt!: Date;
 }
 
+class DisputeEvidenceDto {
+  @ApiProperty() notes!: string;
+  @ApiProperty() submittedAt!: Date;
+  @ApiProperty({ nullable: true, type: String }) submittedById!: string | null;
+}
+
+class DisputeDto {
+  @ApiProperty({ format: 'uuid' }) id!: string;
+  @ApiProperty() amountCents!: number;
+  @ApiProperty({ nullable: true, type: String }) reason!: string | null;
+  @ApiProperty({ nullable: true, type: String }) providerDisputeId!: string | null;
+  @ApiProperty({ enum: DISPUTE_STATUSES }) status!: string;
+  @ApiProperty({ nullable: true, type: Date }) evidenceDueAt!: Date | null;
+  @ApiProperty({ nullable: true, type: DisputeEvidenceDto }) evidence!: DisputeEvidenceDto | null;
+  @ApiProperty() openedAt!: Date;
+  @ApiProperty({ nullable: true, type: Date }) resolvedAt!: Date | null;
+}
+
 export class BackofficePaymentDto extends PaymentResponseDto {
   @ApiProperty({ description: 'Cargo suelto (duplicado o tardío) registrado para devolverlo' })
   stray!: boolean;
@@ -219,13 +327,10 @@ export class BackofficePaymentDto extends PaymentResponseDto {
   @ApiProperty({ description: 'Lo que aún se puede devolver' }) refundableCents!: number;
   @ApiProperty({ type: [PaymentAttemptDto] }) attempts!: PaymentAttemptDto[];
   @ApiProperty({ type: [RefundDto] }) refunds!: RefundDto[];
+  @ApiProperty({ type: [DisputeDto], description: 'Contracargos del cobro' }) disputes!: DisputeDto[];
   @ApiProperty() version!: number;
 
   static fromProps(payment: PaymentProps): BackofficePaymentDto {
-    const pending = payment.refunds
-      .filter((r) => r.status === 'pending')
-      .reduce((s, r) => s + r.amountCents, 0);
-    const paid = ['paid', 'partially_refunded', 'refunded', 'disputed'].includes(payment.status);
     return Object.assign(new BackofficePaymentDto(), PaymentResponseDto.from(payment), {
       stray: payment.stray,
       providerChargeId: payment.providerChargeId,
@@ -233,7 +338,7 @@ export class BackofficePaymentDto extends PaymentResponseDto {
       providerFeeCents: payment.providerFeeCents,
       failureCode: payment.failureCode,
       failureMessage: payment.failureMessage,
-      refundableCents: paid ? Math.max(payment.amountCents - payment.refundedCents - pending, 0) : 0,
+      refundableCents: Payment.restore(payment).refundableCents(),
       attempts: payment.attempts.map((a) => ({
         id: a.id,
         method: a.method,
@@ -256,6 +361,17 @@ export class BackofficePaymentDto extends PaymentResponseDto {
         processedAt: r.processedAt,
         createdAt: r.createdAt,
       })),
+      disputes: payment.disputes.map((d) => ({
+        id: d.id,
+        amountCents: d.amountCents,
+        reason: d.reason,
+        providerDisputeId: d.providerDisputeId,
+        status: d.status,
+        evidenceDueAt: d.evidenceDueAt,
+        evidence: d.evidence,
+        openedAt: d.openedAt,
+        resolvedAt: d.resolvedAt,
+      })),
       version: payment.version,
     });
   }
@@ -269,6 +385,40 @@ export class OrderPaymentsResponseDto {
     return Object.assign(new OrderPaymentsResponseDto(), {
       order: BackofficeOrderResponseDto.from(result.order),
       payments: result.payments.map((payment) => BackofficePaymentDto.fromProps(payment)),
+    });
+  }
+}
+
+export class DisputeSummaryDto {
+  @ApiProperty({ format: 'uuid' }) id!: string;
+  @ApiProperty({ format: 'uuid' }) paymentId!: string;
+  @ApiProperty({ format: 'uuid' }) orderId!: string;
+  @ApiProperty() orderNumber!: number;
+  @ApiProperty({ nullable: true, type: String }) chargeId!: string | null;
+  @ApiProperty({ nullable: true, type: String }) providerDisputeId!: string | null;
+  @ApiProperty() amountCents!: number;
+  @ApiProperty({ nullable: true, type: String }) reason!: string | null;
+  @ApiProperty({ enum: DISPUTE_STATUSES }) status!: string;
+  @ApiProperty({ nullable: true, type: Date }) evidenceDueAt!: Date | null;
+  @ApiProperty() openedAt!: Date;
+  @ApiProperty({ nullable: true, type: Date }) resolvedAt!: Date | null;
+}
+
+export class DisputeListResponseDto {
+  @ApiProperty({ type: [DisputeSummaryDto] }) items!: DisputeSummaryDto[];
+  @ApiProperty() total!: number;
+  @ApiProperty() page!: number;
+  @ApiProperty() pageSize!: number;
+
+  static from(
+    result: { items: DisputeSummary[]; total: number },
+    filter: DisputeListFilter,
+  ): DisputeListResponseDto {
+    return Object.assign(new DisputeListResponseDto(), {
+      items: result.items.map((item) => Object.assign(new DisputeSummaryDto(), item)),
+      total: result.total,
+      page: filter.page,
+      pageSize: filter.pageSize,
     });
   }
 }

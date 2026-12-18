@@ -260,7 +260,7 @@ model Receivable {
 model ReceivableCredit {
   id               String   @id @default(uuid(7)) @db.Uuid
   receivableId     String   @map("receivable_id") @db.Uuid
-  /// refund | chargeback
+  /// refund | chargeback | reversal (contracargo ganado: resta de lo acreditado)
   kind             String   @db.VarChar(12)
   /// Id del reembolso en el e-commerce o del ítem de la liquidación (contracargo).
   externalId       String   @map("external_id") @db.VarChar(80)

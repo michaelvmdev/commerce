@@ -10,6 +10,8 @@ import {
   priceChangedV1,
   productCreatedV1,
   refundCompletedV1,
+  chargeDisputedV1,
+  disputeResolvedV1,
   reserveStockRequestSchema,
   returnInspectedV1,
   returnRequestedV1,
@@ -457,6 +459,40 @@ describe('parseIntegrationEvent', () => {
     const parsed = parseIntegrationEvent({ ...manual, payload: withoutFlag });
     expect(
       parsed.ok && parsed.event.eventType === 'RefundCompleted' && parsed.event.payload.cancelsOrder,
+    ).toBe(false);
+  });
+
+  it('valida ChargeDisputed y DisputeResolved', () => {
+    const disputed = createIntegrationEvent(chargeDisputedV1, meta, {
+      disputeId: EVENT_ID,
+      orderId: PRODUCT_ID,
+      orderNumber: 10004,
+      paymentId: VARIANT_ID,
+      provider: 'culqi',
+      chargeId: 'chr_test_abc',
+      providerDisputeId: null,
+      amountCents: 5990,
+      currency: 'PEN',
+      reason: 'Cliente desconoce el cargo',
+      openedAt: '2026-12-23T15:00:00.000Z',
+    });
+    expect(parseIntegrationEvent(disputed).ok).toBe(true);
+    expect(parseIntegrationEvent({ ...disputed, payload: { ...disputed.payload, amountCents: 0 } }).ok).toBe(
+      false,
+    );
+    const resolved = createIntegrationEvent(disputeResolvedV1, meta, {
+      disputeId: EVENT_ID,
+      orderId: PRODUCT_ID,
+      orderNumber: 10004,
+      provider: 'culqi',
+      chargeId: 'chr_test_abc',
+      amountCents: 5990,
+      outcome: 'won',
+      resolvedAt: '2027-01-10T15:00:00.000Z',
+    });
+    expect(parseIntegrationEvent(resolved).ok).toBe(true);
+    expect(
+      parseIntegrationEvent({ ...resolved, payload: { ...resolved.payload, outcome: 'pending' } }).ok,
     ).toBe(false);
   });
 

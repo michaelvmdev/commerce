@@ -1,7 +1,7 @@
 import { type DomainError, type Result } from '@commerce/kernel';
 
 import { type ClosingFacts, DailySalesClosing, evaluateClosing } from './daily-closing';
-import { type ChargeInput, PspReceivable } from './psp-receivable';
+import { type ChargeInput, disputeExternalId, PspReceivable } from './psp-receivable';
 import { PspSettlement, type SettlementInput, settlementTotals } from './psp-settlement';
 
 const NOW = new Date('2026-12-20T15:00:00.000Z');
@@ -352,6 +352,54 @@ describe('liquidación de Culqi', () => {
     expect(outcome.touched.map((r) => r.snapshot().chargeId)).toEqual(['chr_2']);
     expect(settlement.snapshot().items[1]?.exception).toBe('Se descontó más de lo liquidado del cargo');
     expect(chr1.snapshot().creditedCents).toBe(0);
+  });
+
+  it('un contracargo que informó la tienda solo se descuenta; ganado antes de liquidar, el cargo se paga entero', () => {
+    const disputed = receivableOf();
+    const chargeback = {
+      id: 'cb',
+      kind: 'chargeback' as const,
+      externalId: disputeExternalId('d-1'),
+      returnExternalId: null,
+      amountCents: 2_000,
+      occurredAt: NOW,
+    };
+    value(disputed.credit(chargeback));
+    expect(disputed.informedChargebackCents()).toBe(2_000);
+    const settlement = value(
+      register({
+        declaredNetCents: 10_000 - 380 - 68 - 2_000,
+        items: [
+          { kind: 'charge', chargeId: 'chr_1', amountCents: 10_000, feeCents: 380, feeTaxCents: 68 },
+          { kind: 'chargeback', chargeId: 'chr_1', amountCents: 2_000, feeCents: 0, feeTaxCents: 0 },
+        ],
+      }),
+    );
+    const outcome = value(settlement.match(new Map([['chr_1', disputed]]), nextId));
+    expect(outcome.credits).toHaveLength(0);
+    expect(outcome.touched[0]?.snapshot()).toMatchObject({
+      paidCents: 8_000,
+      creditedCents: 2_000,
+      balanceCents: 0,
+      status: 'paid',
+    });
+
+    const won = receivableOf();
+    expect(errorCode(won.reverseChargeback({ id: 'rv', disputeId: 'd-1', occurredAt: NOW }))).toBe(
+      'receivables.chargeback_not_found',
+    );
+    value(won.credit(chargeback));
+    expect(value(won.reverseChargeback({ id: 'rv', disputeId: 'd-1', occurredAt: NOW }))).toMatchObject({
+      kind: 'reversal',
+      externalId: 'dispute:d-1',
+      amountCents: 2_000,
+    });
+    expect(errorCode(won.reverseChargeback({ id: 'rv2', disputeId: 'd-1', occurredAt: NOW }))).toBe(
+      'receivables.credit_exists',
+    );
+    expect(won.snapshot()).toMatchObject({ creditedCents: 0, balanceCents: 10_000, status: 'open' });
+    expect(won.informedChargebackCents()).toBe(0);
+    expect(() => won.credit({ ...chargeback, id: 'x', kind: 'reversal' })).toThrow();
   });
 
   it('el depósito exige que todo cruce y una fecha válida', () => {

@@ -1,6 +1,12 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { CommandHandler, type ICommandHandler, type IQueryHandler, QueryHandler } from '@nestjs/cqrs';
-import { type IntegrationEvent, type OrderPaidV1, type RefundCompletedV1 } from '@commerce/contracts';
+import {
+  type ChargeDisputedV1,
+  type DisputeResolvedV1,
+  type IntegrationEvent,
+  type OrderPaidV1,
+  type RefundCompletedV1,
+} from '@commerce/contracts';
 import { type Clock, DomainError, err, type IdGenerator, ok, type Result } from '@commerce/kernel';
 import { type IsoDate, limaDate } from '@commerce/peru';
 
@@ -11,7 +17,7 @@ import {
 } from '../../../shared/application/ecommerce-events';
 import { CLOCK, ID_GENERATOR } from '../../../shared/application/tokens';
 import { DailySalesClosing, type DailySalesClosingProps } from '../domain/daily-closing';
-import { PspReceivable } from '../domain/psp-receivable';
+import { disputeExternalId, PspReceivable } from '../domain/psp-receivable';
 import { PspSettlement, type PspSettlementProps, type SettlementInput } from '../domain/psp-settlement';
 import {
   CLOSING_FACTS,
@@ -36,6 +42,9 @@ const settlementNotFound = () =>
 const settlementChanged = () =>
   err(DomainError.conflict('receivables.version_mismatch', 'Otra persona cambió la liquidación; recárgala'));
 
+const chargeNotFound = () =>
+  err(DomainError.conflict('receivables.charge_not_found', 'Aún no llega el cobro de este contracargo'));
+
 const closedMeanwhile = () =>
   err(DomainError.conflict('receivables.closing_closed', 'Ese día ya está cerrado'));
 
@@ -44,12 +53,13 @@ const closedMeanwhile = () =>
 /**
  * Cuenta por cobrar a Culqi (doc 15 §8.3, decisión 3): `OrderPaid` la crea por el cargo (último
  * consumidor, después de que `sales` creó el pedido de venta) y `RefundCompleted` la baja con el
- * reembolso. Repetidos = `duplicate`; un reembolso de un cargo que aún no llega → conflicto y la
- * tienda reintenta.
+ * reembolso. `ChargeDisputed` la acredita por lo que retiene la pasarela y `DisputeResolved` con
+ * `won` lo revierte (con `lost` queda acreditado). Repetidos = `duplicate`; algo de un cargo que
+ * aún no llega → conflicto y la tienda reintenta.
  */
 @Injectable()
 export class ReceivableEvents implements EcommerceEventHandler {
-  readonly eventTypes = ['OrderPaid', 'RefundCompleted'] as const;
+  readonly eventTypes = ['OrderPaid', 'RefundCompleted', 'ChargeDisputed', 'DisputeResolved'] as const;
 
   constructor(
     @Inject(PSP_RECEIVABLE_REPOSITORY) private readonly receivables: PspReceivableRepository,
@@ -60,6 +70,8 @@ export class ReceivableEvents implements EcommerceEventHandler {
   handle(event: IntegrationEvent): Promise<Result<EcommerceEventOutcome, DomainError>> {
     if (event.eventType === 'OrderPaid') return this.charge(event.payload);
     if (event.eventType === 'RefundCompleted') return this.refund(event.payload);
+    if (event.eventType === 'ChargeDisputed') return this.dispute(event.payload);
+    if (event.eventType === 'DisputeResolved') return this.resolution(event.payload);
     return Promise.resolve(
       err(DomainError.businessRule('integration.unsupported_event', `No se consume ${event.eventType}`)),
     );
@@ -108,6 +120,56 @@ export class ReceivableEvents implements EcommerceEventHandler {
     });
     if (!credited.ok) return credited;
     const saved = await this.receivables.addCredit(receivable, credited.value, expectedVersion);
+    if (!saved.ok) return saved;
+    return ok(saved.value ? 'applied' : 'duplicate');
+  }
+  private async dispute(
+    dispute: ChargeDisputedV1['payload'],
+  ): Promise<Result<EcommerceEventOutcome, DomainError>> {
+    const receivable = await this.receivables.findByCharge(dispute.provider, dispute.chargeId);
+    if (receivable === null) return chargeNotFound();
+    const externalId = disputeExternalId(dispute.disputeId);
+    if (receivable.hasCredit('chargeback', externalId)) return ok('duplicate');
+    const expectedVersion = receivable.version;
+    const credited = receivable.credit({
+      id: this.ids.next(),
+      kind: 'chargeback',
+      externalId,
+      returnExternalId: null,
+      amountCents: dispute.amountCents,
+      occurredAt: new Date(dispute.openedAt),
+    });
+    if (!credited.ok) return credited;
+    const saved = await this.receivables.addCredit(receivable, credited.value, expectedVersion);
+    if (!saved.ok) return saved;
+    return ok(saved.value ? 'applied' : 'duplicate');
+  }
+
+  private async resolution(
+    resolved: DisputeResolvedV1['payload'],
+  ): Promise<Result<EcommerceEventOutcome, DomainError>> {
+    const receivable = await this.receivables.findByCharge(resolved.provider, resolved.chargeId);
+    if (receivable === null) return chargeNotFound();
+    const externalId = disputeExternalId(resolved.disputeId);
+    if (!receivable.hasCredit('chargeback', externalId)) {
+      return err(
+        DomainError.conflict(
+          'receivables.chargeback_not_found',
+          'Aún no llega el contracargo que se resolvió',
+        ),
+      );
+    }
+    // Perdido: el contracargo queda acreditado (la pasarela no devuelve nada).
+    if (resolved.outcome === 'lost') return ok('applied');
+    if (receivable.hasCredit('reversal', externalId)) return ok('duplicate');
+    const expectedVersion = receivable.version;
+    const reversed = receivable.reverseChargeback({
+      id: this.ids.next(),
+      disputeId: resolved.disputeId,
+      occurredAt: new Date(resolved.resolvedAt),
+    });
+    if (!reversed.ok) return reversed;
+    const saved = await this.receivables.addCredit(receivable, reversed.value, expectedVersion);
     if (!saved.ok) return saved;
     return ok(saved.value ? 'applied' : 'duplicate');
   }

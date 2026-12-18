@@ -202,8 +202,9 @@ export class PspSettlement {
 
   /**
    * Cruza las filas pendientes con sus cuentas por cobrar (`byChargeId`). Cada fila se aplica sobre
-   * una copia: si falla, la cuenta queda como estaba y la fila guarda el motivo. Los contracargos
-   * se acreditan (la tienda no los informa aún) y se descuentan en el mismo paso.
+   * una copia: si falla, la cuenta queda como estaba y la fila guarda el motivo. Un contracargo que
+   * la tienda ya informó (`ChargeDisputed`) solo se descuenta; si no, se acredita y descuenta en el
+   * mismo paso.
    */
   match(
     byChargeId: ReadonlyMap<string, PspReceivable>,
@@ -243,6 +244,9 @@ export class PspSettlement {
       if (item.kind === 'charge') {
         applied = copy.settleCharge(item.amountCents);
       } else if (item.kind === 'refund') {
+        applied = copy.settleDeduction(item.amountCents);
+      } else if (copy.informedChargebackCents() >= item.amountCents) {
+        // La tienda ya lo informó (`ChargeDisputed`): solo se descuenta.
         applied = copy.settleDeduction(item.amountCents);
       } else {
         credit = {

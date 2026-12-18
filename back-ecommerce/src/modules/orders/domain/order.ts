@@ -645,6 +645,71 @@ export class Order extends AggregateRoot {
   }
 
   /**
+   * `payments` registró un contracargo: el pago queda objetado (solo lo ve el personal). Solo
+   * sobre un pedido pagado (con o sin devoluciones parciales).
+   */
+  recordDispute(input: {
+    amountCents: number;
+    reason: string | null;
+    actor: Actor;
+    now: Date;
+  }): Result<void, DomainError> {
+    if (this.props.paymentStatus !== 'paid' && this.props.paymentStatus !== 'partially_refunded') {
+      return err(
+        DomainError.businessRule('orders.not_disputable', 'El pedido no tiene un pago que se pueda objetar', {
+          paymentStatus: this.props.paymentStatus,
+        }),
+      );
+    }
+    this.props = { ...this.props, paymentStatus: 'disputed' };
+    this.addEvent({
+      type: 'payment.disputed',
+      fromStatus: null,
+      toStatus: null,
+      actor: input.actor,
+      note: `Contracargo por S/ ${(input.amountCents / 100).toFixed(2)}${input.reason === null ? '' : `: ${input.reason}`}`,
+      visibleToCustomer: false,
+      now: input.now,
+    });
+    return ok(undefined);
+  }
+
+  /**
+   * Se resolvió el contracargo: ganado, el pago vuelve a como estaba; perdido, lo objetado cuenta
+   * como devuelto. `returnedCents` = devoluciones confirmadas + contracargos perdidos.
+   */
+  recordDisputeResolution(input: {
+    outcome: 'won' | 'lost';
+    amountCents: number;
+    returnedCents: number;
+    actor: Actor;
+    now: Date;
+  }): Result<void, DomainError> {
+    if (this.props.paymentStatus !== 'disputed') {
+      return err(
+        DomainError.businessRule('orders.not_disputed', 'El pedido no tiene un contracargo abierto', {
+          paymentStatus: this.props.paymentStatus,
+        }),
+      );
+    }
+    const returned = input.returnedCents;
+    const paymentStatus: OrderPaymentStatus =
+      returned >= this.props.totals.totalCents ? 'refunded' : returned > 0 ? 'partially_refunded' : 'paid';
+    this.props = { ...this.props, paymentStatus };
+    const amount = `S/ ${(input.amountCents / 100).toFixed(2)}`;
+    this.addEvent({
+      type: `payment.dispute_${input.outcome}`,
+      fromStatus: null,
+      toStatus: null,
+      actor: input.actor,
+      note: input.outcome === 'won' ? `Contracargo ganado (${amount})` : `Contracargo perdido (${amount})`,
+      visibleToCustomer: false,
+      now: input.now,
+    });
+    return ok(undefined);
+  }
+
+  /**
    * El ERP informó sus despachos (doc 05 §3.3): el estado de preparación se deriva de todos ellos
    * (`fulfillmentFromShipments`). Cada cambio queda en el historial, visible al cliente. true si
    * cambió.

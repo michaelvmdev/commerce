@@ -3416,16 +3416,114 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
             amountCents: 500,
             reason: 'solicitud_comprador',
           });
+          // Contracargo: bloquea las devoluciones hasta resolverse y avisa al ERP.
+          const disputeUrl = `/api/v1/backoffice/orders/${order.id}/disputes`;
+          await http()
+            .post(disputeUrl)
+            .set(as(reader))
+            .send({ amountCents: 300, version: partial.body.order.version })
+            .expect(403);
+          const tooBig = await http()
+            .post(disputeUrl)
+            .set(as(refunder))
+            .send({ amountCents: total, version: partial.body.order.version })
+            .expect(422);
+          expect(tooBig.body.code).toBe('payments.invalid_dispute_amount');
+          const opened = await http()
+            .post(disputeUrl)
+            .set(as(refunder))
+            .send({
+              amountCents: 300,
+              reason: 'Cliente desconoce el cargo',
+              providerDisputeId: 'dsp_test_e2e1',
+              evidenceDueAt: '2027-01-15T00:00:00.000Z',
+              version: partial.body.order.version,
+            })
+            .expect(201);
+          expect(opened.body.order.paymentStatus).toBe('disputed');
+          const dispute = opened.body.payments[0].disputes[0];
+          expect(dispute).toMatchObject({
+            amountCents: 300,
+            status: 'open',
+            providerDisputeId: 'dsp_test_e2e1',
+          });
+          expect(opened.body.payments[0]).toMatchObject({ status: 'disputed', refundableCents: 0 });
+          const whileDisputed = await http()
+            .post(refundUrl)
+            .set(as(refunder))
+            .send({ amountCents: 100, reason: 'x', version: opened.body.order.version })
+            .expect(409);
+          expect(whileDisputed.body.code).toBe('payments.dispute_open');
+          const inbox = await http()
+            .get('/api/v1/backoffice/disputes?status=open&q=dsp_test_e2e1')
+            .set(as(reader))
+            .expect(200);
+          expect(inbox.body).toMatchObject({
+            total: 1,
+            items: [{ id: dispute.id, orderNumber: Number(order.number), chargeId: 'chr_test_e2ePaid01' }],
+          });
+          const byNumber = await http()
+            .get(`/api/v1/backoffice/disputes?q=%23${order.number}`)
+            .set(as(reader))
+            .expect(200);
+          expect(byNumber.body.total).toBe(1);
+          const defended = await http()
+            .post(`/api/v1/backoffice/disputes/${dispute.id}/evidence`)
+            .set(as(refunder))
+            .send({ notes: 'Guía de entrega firmada por el cliente' })
+            .expect(200);
+          expect(defended.body.payments[0].disputes[0]).toMatchObject({
+            status: 'evidence_submitted',
+            evidence: { notes: 'Guía de entrega firmada por el cliente' },
+          });
+          const won = await http()
+            .post(`/api/v1/backoffice/disputes/${dispute.id}/resolution`)
+            .set(as(refunder))
+            .send({ outcome: 'won' })
+            .expect(200);
+          expect(won.body.order.paymentStatus).toBe('partially_refunded');
+          expect(won.body.payments[0]).toMatchObject({
+            status: 'partially_refunded',
+            refundableCents: total - 500,
+          });
+          const again = await http()
+            .post(`/api/v1/backoffice/disputes/${dispute.id}/resolution`)
+            .set(as(refunder))
+            .send({ outcome: 'lost' })
+            .expect(409);
+          expect(again.body.code).toBe('payments.dispute_closed');
+          await http()
+            .post('/api/v1/backoffice/disputes/0193a1b2-c3d4-7e5f-8a6b-1c2d3e4f5a6b/resolution')
+            .set(as(refunder))
+            .send({ outcome: 'won' })
+            .expect(404);
+          const disputeEvents = await prisma().outboxEvent.findMany({
+            where: { eventType: { in: ['ChargeDisputed', 'DisputeResolved'] }, aggregateId: order.id },
+            orderBy: { occurredAt: 'asc' },
+          });
+          expect(disputeEvents.map((event) => [event.eventType, event.payload])).toEqual([
+            [
+              'ChargeDisputed',
+              expect.objectContaining({
+                disputeId: dispute.id,
+                chargeId: 'chr_test_e2ePaid01',
+                amountCents: 300,
+                providerDisputeId: 'dsp_test_e2e1',
+              }),
+            ],
+            ['DisputeResolved', expect.objectContaining({ disputeId: dispute.id, outcome: 'won' })],
+          ]);
+          const afterDispute = won.body.order.version as number;
           const tooMuch = await http()
             .post(refundUrl)
             .set(as(refunder))
-            .send({ amountCents: total, reason: 'Todo', version: partial.body.order.version })
+            .send({ amountCents: total, reason: 'Todo', version: afterDispute })
             .expect(422);
           expect(tooMuch.body.code).toBe('payments.invalid_refund_amount');
           const half = await http()
             .post(refundUrl)
             .set(as(refunder))
-            .send({ amountCents: 100, reason: 'x', cancelOrder: true, version: partial.body.order.version })
+            .send({ amountCents: 100, reason: 'x', cancelOrder: true, version: afterDispute })
             .expect(422);
           expect(half.body.code).toBe('payments.cancel_requires_full_refund');
           const full = await http()
@@ -3435,7 +3533,7 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
               amountCents: total - 500,
               reason: 'Sin stock',
               cancelOrder: true,
-              version: partial.body.order.version,
+              version: afterDispute,
             })
             .expect(200);
           expect(full.body.order).toMatchObject({

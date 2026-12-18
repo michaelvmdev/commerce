@@ -6,13 +6,22 @@ export type PspProvider = (typeof PSP_PROVIDERS)[number];
 
 export type ReceivableStatus = 'open' | 'partially_paid' | 'paid' | 'cancelled';
 
-/** Lo que la pasarela devolvió al cliente sobre el cargo. */
-export type CreditKind = 'refund' | 'chargeback';
+/**
+ * Lo que la pasarela devolvió al cliente sobre el cargo: reembolso, contracargo o la **reversión**
+ * de un contracargo ganado (resta de lo acreditado: la pasarela vuelve a deber ese monto).
+ */
+export type CreditKind = 'refund' | 'chargeback' | 'reversal';
+
+/** Id externo del contracargo que informó la tienda (los de una liquidación empiezan con la pasarela). */
+export const disputeExternalId = (disputeId: string) => `dispute:${disputeId}`;
 
 export interface ReceivableCredit {
   readonly id: string;
   readonly kind: CreditKind;
-  /** Id del reembolso en la tienda, o del cargo + liquidación en un contracargo. */
+  /**
+   * Id del reembolso en la tienda; `dispute:<id>` en un contracargo informado por la tienda (y su
+   * reversión); `<pasarela>:<liquidación>:<cargo>` en uno que solo trajo la liquidación.
+   */
   readonly externalId: string;
   /** Devolución de la tienda que originó el reembolso (null: manual o por cancelación). */
   readonly returnExternalId: string | null;
@@ -135,6 +144,7 @@ export class PspReceivable {
 
   /** Reembolso o contracargo: nunca más de lo que queda del cargo. */
   credit(input: CreditInput): Result<ReceivableCredit, DomainError> {
+    if (input.kind === 'reversal') throw new Error('Una reversión se registra con reverseChargeback');
     if (!isCents(input.amountCents) || input.amountCents === 0) {
       return invalid('receivables.invalid_credit', 'El monto devuelto debe ser mayor que cero');
     }
@@ -156,6 +166,53 @@ export class PspReceivable {
       credits: [...this.props.credits, credit],
     };
     return ok(credit);
+  }
+
+  /**
+   * Contracargo ganado (`DisputeResolved` con `won`): la pasarela devuelve lo que retuvo. Se anota
+   * una reversión por el monto del contracargo, que baja lo acreditado.
+   */
+  reverseChargeback(input: {
+    readonly id: string;
+    readonly disputeId: string;
+    readonly occurredAt: Date;
+  }): Result<ReceivableCredit, DomainError> {
+    const externalId = disputeExternalId(input.disputeId);
+    const chargeback = this.props.credits.find((c) => c.kind === 'chargeback' && c.externalId === externalId);
+    if (chargeback === undefined) {
+      return err(
+        DomainError.conflict(
+          'receivables.chargeback_not_found',
+          'Aún no llega el contracargo que se resolvió',
+        ),
+      );
+    }
+    if (this.hasCredit('reversal', externalId)) {
+      return err(DomainError.conflict('receivables.credit_exists', 'Ese contracargo ya se revirtió'));
+    }
+    const credit: ReceivableCredit = {
+      id: input.id,
+      kind: 'reversal',
+      externalId,
+      returnExternalId: null,
+      amountCents: chargeback.amountCents,
+      occurredAt: input.occurredAt,
+    };
+    this.props = {
+      ...this.props,
+      creditedCents: this.props.creditedCents - chargeback.amountCents,
+      credits: [...this.props.credits, credit],
+    };
+    return ok(credit);
+  }
+
+  /** Lo que la tienda informó como contracargo y sigue vigente (no revertido). */
+  informedChargebackCents(): number {
+    const sum = (kind: CreditKind) =>
+      this.props.credits
+        .filter((c) => c.kind === kind && c.externalId.startsWith('dispute:'))
+        .reduce((total, c) => total + c.amountCents, 0);
+    return sum('chargeback') - sum('reversal');
   }
 
   /** La liquidación incluye el cargo: la pasarela paga lo cobrado (la comisión es un gasto aparte). */

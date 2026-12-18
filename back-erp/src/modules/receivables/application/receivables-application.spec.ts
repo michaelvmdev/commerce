@@ -1,4 +1,10 @@
-import { createIntegrationEvent, type IntegrationEvent, refundCompletedV1 } from '@commerce/contracts';
+import {
+  chargeDisputedV1,
+  createIntegrationEvent,
+  disputeResolvedV1,
+  type IntegrationEvent,
+  refundCompletedV1,
+} from '@commerce/contracts';
 import { DomainError, err, ok, type Result } from '@commerce/kernel';
 import { type IsoDate } from '@commerce/peru';
 
@@ -87,6 +93,43 @@ const refunded = (amountCents = 1_000, returnId: string | null = null) =>
       items: [],
       shipping: null,
       cancelsOrder: false,
+    },
+  ) as IntegrationEvent;
+
+const DISPUTE_ID = '0193a1b2-c3d4-7e5f-8a6b-00000000e006';
+
+const disputed = (amountCents = 2_000, chargeId = 'chr_test_1001') =>
+  createIntegrationEvent(
+    chargeDisputedV1,
+    { eventId: '0193a1b2-c3d4-7e5f-8a6b-00000000e007', occurredAt: NOW },
+    {
+      disputeId: DISPUTE_ID,
+      orderId: ORDER_ID,
+      orderNumber: 1001,
+      paymentId: LINE_ID,
+      provider: 'culqi',
+      chargeId,
+      providerDisputeId: null,
+      amountCents,
+      currency: 'PEN',
+      reason: null,
+      openedAt: NOW.toISOString(),
+    },
+  ) as IntegrationEvent;
+
+const resolvedDispute = (outcome: 'won' | 'lost', chargeId = 'chr_test_1001') =>
+  createIntegrationEvent(
+    disputeResolvedV1,
+    { eventId: '0193a1b2-c3d4-7e5f-8a6b-00000000e008', occurredAt: NOW },
+    {
+      disputeId: DISPUTE_ID,
+      orderId: ORDER_ID,
+      orderNumber: 1001,
+      provider: 'culqi',
+      chargeId,
+      amountCents: 2_000,
+      outcome,
+      resolvedAt: NOW.toISOString(),
     },
   ) as IntegrationEvent;
 
@@ -188,6 +231,44 @@ describe('ReceivableEvents', () => {
     expect(errorCode(await handler.handle(refunded()))).toBe('receivables.version_mismatch');
     receivables.creditResult = ok(false);
     expect(value(await handler.handle(refunded()))).toBe('duplicate');
+  });
+
+  it('ChargeDisputed acredita el contracargo; ganado lo revierte, perdido lo deja; repetidos = duplicate', async () => {
+    const { receivables, handler } = setupEvents();
+    expect(errorCode(await handler.handle(disputed()))).toBe('receivables.charge_not_found');
+    expect(errorCode(await handler.handle(resolvedDispute('won')))).toBe('receivables.charge_not_found');
+    await handler.handle(paid());
+    expect(errorCode(await handler.handle(resolvedDispute('won')))).toBe('receivables.chargeback_not_found');
+    expect(value(await handler.handle(disputed()))).toBe('applied');
+    expect(receivables.byCharge.get('chr_test_1001')?.snapshot()).toMatchObject({
+      creditedCents: 2_000,
+      credits: [{ kind: 'chargeback', externalId: `dispute:${DISPUTE_ID}`, amountCents: 2_000 }],
+    });
+    expect(value(await handler.handle(disputed()))).toBe('duplicate');
+    expect(value(await handler.handle(resolvedDispute('lost')))).toBe('applied');
+    expect(receivables.byCharge.get('chr_test_1001')?.snapshot().creditedCents).toBe(2_000);
+    expect(value(await handler.handle(resolvedDispute('won')))).toBe('applied');
+    expect(receivables.byCharge.get('chr_test_1001')?.snapshot()).toMatchObject({
+      creditedCents: 0,
+      credits: [{ kind: 'chargeback' }, { kind: 'reversal', amountCents: 2_000 }],
+    });
+    expect(value(await handler.handle(resolvedDispute('won')))).toBe('duplicate');
+  });
+
+  it('contracargo inválido, en conflicto o guardado por otra entrega', async () => {
+    const { receivables, handler } = setupEvents();
+    await handler.handle(paid());
+    expect(errorCode(await handler.handle(disputed(99_999_999)))).toBe('receivables.credit_exceeds_charge');
+    receivables.creditResult = err(DomainError.conflict('receivables.version_mismatch', 'cambió'));
+    expect(errorCode(await handler.handle(disputed()))).toBe('receivables.version_mismatch');
+    receivables.creditResult = ok(false);
+    expect(value(await handler.handle(disputed()))).toBe('duplicate');
+    receivables.creditResult = null;
+    await handler.handle(disputed());
+    receivables.creditResult = err(DomainError.conflict('receivables.version_mismatch', 'cambió'));
+    expect(errorCode(await handler.handle(resolvedDispute('won')))).toBe('receivables.version_mismatch');
+    receivables.creditResult = ok(false);
+    expect(value(await handler.handle(resolvedDispute('won')))).toBe('duplicate');
   });
 
   it('no consume otros eventos', async () => {

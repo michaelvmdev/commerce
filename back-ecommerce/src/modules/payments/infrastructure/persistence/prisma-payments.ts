@@ -10,8 +10,11 @@ import { orderPaidMessage, refundCompletedMessage } from '../../../orders/applic
 import { PrismaOrderRepository } from '../../../orders/infrastructure/persistence/prisma-orders';
 import { type Order } from '../../../orders/domain/order';
 import { type PaymentRepository, type WebhookInbox, type WebhookRecord } from '../../application/ports';
+import { chargeDisputedMessage, disputeResolvedMessage } from '../../application/dispute-events';
 import {
   type AttemptStatus,
+  type DisputeEvidence,
+  type DisputeProps,
   Payment,
   type PaymentAttemptProps,
   type PaymentMethod,
@@ -23,6 +26,7 @@ import {
 const PAYMENT_INCLUDE = {
   attempts: { orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] },
   refunds: { orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] },
+  disputes: { orderBy: [{ openedAt: 'asc' }, { id: 'asc' }] },
 } satisfies Prisma.PaymentInclude;
 
 type PaymentRow = Prisma.PaymentGetPayload<{ include: typeof PAYMENT_INCLUDE }>;
@@ -89,6 +93,31 @@ function toProps(row: PaymentRow): PaymentProps {
       failureMessage: refund.failureMessage,
       createdAt: refund.createdAt,
     })),
+    disputes: row.disputes.map((dispute): DisputeProps => {
+      const evidence = dispute.evidence as {
+        notes: string;
+        submittedAt: string;
+        submittedById: string | null;
+      } | null;
+      return {
+        id: dispute.id,
+        amountCents: Number(dispute.amountCents),
+        reason: dispute.reason,
+        providerDisputeId: dispute.providerDisputeId,
+        status: dispute.status,
+        evidenceDueAt: dispute.evidenceDueAt,
+        evidence:
+          evidence === null
+            ? null
+            : {
+                notes: evidence.notes,
+                submittedAt: new Date(evidence.submittedAt),
+                submittedById: evidence.submittedById,
+              },
+        openedAt: dispute.openedAt,
+        resolvedAt: dispute.resolvedAt,
+      };
+    }),
     createdAt: row.createdAt,
     version: row.version,
   };
@@ -141,6 +170,15 @@ export class PrismaPaymentRepository implements PaymentRepository {
     return rows.map((row) => Payment.restore(toProps(row)));
   }
 
+  async findByDisputeId(disputeId: string): Promise<Payment | null> {
+    if (!UUID_PATTERN.test(disputeId)) return null;
+    const row = await this.prisma.payment.findFirst({
+      where: { disputes: { some: { id: disputeId } } },
+      include: PAYMENT_INCLUDE,
+    });
+    return row === null ? null : Payment.restore(toProps(row));
+  }
+
   async findByChargeId(chargeId: string): Promise<Payment | null> {
     const row = await this.prisma.payment.findUnique({
       where: { provider_providerChargeId: { provider: 'culqi', providerChargeId: chargeId } },
@@ -183,6 +221,13 @@ export class PrismaPaymentRepository implements PaymentRepository {
           ),
         );
         for (const refund of s.refunds) await upsertRefund(tx, s, refund);
+        const disputesBefore = new Map(
+          (await tx.dispute.findMany({ where: { paymentId: s.id }, select: { id: true, status: true } })).map(
+            (row) => [row.id, row.status],
+          ),
+        );
+        for (const dispute of s.disputes) await upsertDispute(tx, s.id, dispute);
+        await writeOutbox(tx, await this.disputeMessages(tx, s, disputesBefore));
         // Un reembolso que cancela el pedido: la nota de crédito la emite el ERP con `OrderCancelled`.
         const cancelsOrder =
           order?.order.pendingEvents().some((event) => event.type === 'order.cancelled') ?? false;
@@ -261,7 +306,59 @@ export class PrismaPaymentRepository implements PaymentRepository {
       ),
     );
   }
+
+  /** `ChargeDisputed` por cada contracargo nuevo y `DisputeResolved` por cada uno recién resuelto. */
+  private async disputeMessages(
+    tx: Prisma.TransactionClient,
+    s: PaymentProps,
+    before: ReadonlyMap<string, string>,
+  ): Promise<OutboxMessage[]> {
+    const isClosed = (status: string | undefined) => status === 'won' || status === 'lost';
+    const opened = s.disputes.filter((dispute) => !before.has(dispute.id));
+    const resolved = s.disputes.filter(
+      (dispute) => isClosed(dispute.status) && !isClosed(before.get(dispute.id)),
+    );
+    if ((opened.length === 0 && resolved.length === 0) || s.stray || s.providerChargeId === null) return [];
+    const order = await tx.order.findUniqueOrThrow({ where: { id: s.orderId }, select: { number: true } });
+    const charge = {
+      orderId: s.orderId,
+      orderNumber: Number(order.number),
+      paymentId: s.id,
+      chargeId: s.providerChargeId,
+    };
+    return [
+      ...opened.map((dispute) => chargeDisputedMessage(charge, dispute, this.ids.next())),
+      ...resolved.map((dispute) => disputeResolvedMessage(charge, dispute, this.ids.next())),
+    ];
+  }
 }
+
+async function upsertDispute(tx: Prisma.TransactionClient, paymentId: string, d: DisputeProps) {
+  const evidence: Prisma.InputJsonValue | typeof Prisma.DbNull =
+    d.evidence === null ? Prisma.DbNull : evidenceJson(d.evidence);
+  await tx.dispute.upsert({
+    where: { id: d.id },
+    create: {
+      id: d.id,
+      paymentId,
+      providerDisputeId: d.providerDisputeId,
+      reason: d.reason,
+      amountCents: BigInt(d.amountCents),
+      status: d.status,
+      evidenceDueAt: d.evidenceDueAt,
+      evidence,
+      openedAt: d.openedAt,
+      resolvedAt: d.resolvedAt,
+    },
+    update: { status: d.status, evidence, resolvedAt: d.resolvedAt },
+  });
+}
+
+const evidenceJson = (e: DisputeEvidence): Prisma.InputJsonValue => ({
+  notes: e.notes,
+  submittedAt: e.submittedAt.toISOString(),
+  submittedById: e.submittedById,
+});
 
 async function upsertAttempt(tx: Prisma.TransactionClient, paymentId: string, a: PaymentAttemptProps) {
   const summary: AttemptSummary = { method: a.method, chargeId: a.chargeId, message: a.message };

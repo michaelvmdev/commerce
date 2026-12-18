@@ -536,6 +536,54 @@ export const refundCompletedV1 = defineEvent(
   }),
 );
 
+// ─── e-commerce → ERP: contracargos (fase 3, doc 04 §5.1 y doc 15 §8.3) ─────
+
+const disputeOutcomeSchema = z.enum(['won', 'lost']);
+
+/**
+ * El banco del cliente objetó un cargo (contracargo) y la pasarela retiene el monto. El ERP lo
+ * acredita en la cuenta por cobrar del cargo: la liquidación que lo descuente cruza con él.
+ * `disputeId` es el id del contracargo en la tienda (único).
+ */
+export const chargeDisputedV1 = defineEvent(
+  'ChargeDisputed',
+  1,
+  'ecommerce',
+  z.object({
+    disputeId: z.uuid(),
+    orderId: z.uuid(),
+    orderNumber: orderNumberSchema,
+    paymentId: z.uuid(),
+    provider: z.literal('culqi'),
+    chargeId: z.string().min(1).max(80),
+    providerDisputeId: z.string().min(1).max(80).nullable(),
+    amountCents: centsSchema.refine((cents) => cents > 0, 'El contracargo debe ser mayor que cero'),
+    currency: z.literal('PEN'),
+    reason: z.string().min(1).max(250).nullable(),
+    openedAt: z.iso.datetime({ offset: true }),
+  }),
+);
+
+/**
+ * Se resolvió el contracargo: `won` = el banco falló a favor de la tienda y la pasarela devuelve
+ * el monto (el ERP revierte lo acreditado); `lost` = el dinero se pierde (queda acreditado).
+ */
+export const disputeResolvedV1 = defineEvent(
+  'DisputeResolved',
+  1,
+  'ecommerce',
+  z.object({
+    disputeId: z.uuid(),
+    orderId: z.uuid(),
+    orderNumber: orderNumberSchema,
+    provider: z.literal('culqi'),
+    chargeId: z.string().min(1).max(80),
+    amountCents: centsSchema.refine((cents) => cents > 0, 'El contracargo debe ser mayor que cero'),
+    outcome: disputeOutcomeSchema,
+    resolvedAt: z.iso.datetime({ offset: true }),
+  }),
+);
+
 // ─── Aprobaciones (fase 2): e-commerce ⇄ ERP (doc 17 §3.7) ──────────────────
 
 const staffRefSchema = z.object({ userId: z.uuid(), name: z.string().min(1).max(160) });
@@ -649,6 +697,8 @@ export const integrationEventSchemas = {
   'ReturnRequested@1': returnRequestedV1,
   'ReturnInspected@1': returnInspectedV1,
   'RefundCompleted@1': refundCompletedV1,
+  'ChargeDisputed@1': chargeDisputedV1,
+  'DisputeResolved@1': disputeResolvedV1,
   'ApprovalRequested@1': approvalRequestedV1,
   'ApprovalWithdrawn@1': approvalWithdrawnV1,
   'ApprovalDecided@1': approvalDecidedV1,
@@ -673,6 +723,8 @@ export type ShipmentDeliveredV1 = z.infer<typeof shipmentDeliveredV1>;
 export type ReturnRequestedV1 = z.infer<typeof returnRequestedV1>;
 export type ReturnInspectedV1 = z.infer<typeof returnInspectedV1>;
 export type RefundCompletedV1 = z.infer<typeof refundCompletedV1>;
+export type ChargeDisputedV1 = z.infer<typeof chargeDisputedV1>;
+export type DisputeResolvedV1 = z.infer<typeof disputeResolvedV1>;
 export type ApprovalRequestedV1 = z.infer<typeof approvalRequestedV1>;
 export type ApprovalWithdrawnV1 = z.infer<typeof approvalWithdrawnV1>;
 export type ApprovalDecidedV1 = z.infer<typeof approvalDecidedV1>;

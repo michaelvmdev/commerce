@@ -343,6 +343,66 @@ function placedOrder(): Order {
   return result.value;
 }
 
+describe('Payment: contracargos', () => {
+  const dispute = (payment: Payment, id: string, amountCents: number, extra: Record<string, unknown> = {}) =>
+    payment.openDispute({
+      disputeId: id,
+      amountCents,
+      reason: null,
+      providerDisputeId: null,
+      evidenceDueAt: null,
+      now: NOW,
+      ...extra,
+    });
+
+  it('solo sobre el cobro principal pagado, sin devoluciones en curso y con datos válidos', () => {
+    expect(code(dispute(opened(), 'd1', 100))).toBe('payments.not_disputable');
+    const stray = Payment.stray({ id: 'p2', orderId: 'order-1', charge: charge(), method: 'card', now: NOW });
+    expect(code(dispute(stray, 'd1', 100))).toBe('payments.not_disputable');
+    const payment = paid();
+    expect(code(dispute(payment, 'd1', 100, { reason: 'x'.repeat(251) }))).toBe('payments.invalid_dispute');
+    expect(code(dispute(payment, 'd1', 100, { providerDisputeId: 'x'.repeat(81) }))).toBe(
+      'payments.invalid_dispute',
+    );
+    expect(code(dispute(payment, 'd1', 1.5))).toBe('payments.invalid_dispute_amount');
+    payment.requestRefund({ refundId: 'r1', amountCents: 800, reason: 'Atención', actor: staff, now: NOW });
+    expect(code(dispute(payment, 'd1', 100))).toBe('payments.refund_in_progress');
+    payment.completeRefund('r1', null, NOW);
+    expect(code(dispute(payment, 'd1', 11_001))).toBe('payments.invalid_dispute_amount');
+    expect(code(dispute(payment, 'd1', 11_000, { reason: '   ', providerDisputeId: ' dsp_1 ' }))).toBeNull();
+    expect(payment.activeDispute()).toMatchObject({
+      reason: null,
+      providerDisputeId: 'dsp_1',
+      status: 'open',
+    });
+    expect(payment.hasDispute('d1')).toBe(true);
+    expect(payment.status).toBe('disputed');
+  });
+
+  it('ganado con una devolución previa vuelve a devuelto parcialmente; un id repetido de la pasarela se rechaza', () => {
+    const payment = paid();
+    payment.requestRefund({ refundId: 'r1', amountCents: 800, reason: 'Atención', actor: staff, now: NOW });
+    payment.completeRefund('r1', null, NOW);
+    expect(code(dispute(payment, 'd1', 1_000, { providerDisputeId: 'dsp_1' }))).toBeNull();
+    expect(code(payment.resolveDispute({ disputeId: 'd1', outcome: 'won', now: at(1) }))).toBeNull();
+    expect(payment.status).toBe('partially_refunded');
+    expect(code(dispute(payment, 'd2', 1_000, { providerDisputeId: 'dsp_1' }))).toBe(
+      'payments.dispute_exists',
+    );
+  });
+
+  it('perdido parcial: queda devuelto parcialmente y el resto se puede devolver', () => {
+    const payment = paid();
+    dispute(payment, 'd1', 1_800);
+    payment.resolveDispute({ disputeId: 'd1', outcome: 'lost', now: at(1) });
+    expect(payment.status).toBe('partially_refunded');
+    expect(payment.lostDisputeCents()).toBe(1_800);
+    expect(payment.returnedCents()).toBe(1_800);
+    expect(payment.refundableCents()).toBe(10_000);
+    expect(payment.activeDispute()).toBeNull();
+  });
+});
+
 describe('Order: devoluciones y cancelación tras pagar', () => {
   it('registra devoluciones parciales y totales en el historial visible', () => {
     const order = placedOrder();
@@ -392,6 +452,39 @@ describe('Order: devoluciones y cancelación tras pagar', () => {
       code(order.recordRefund({ refundedCents: 11_800, actor: staff, reason: 'Tardío', now: at(1) })),
     ).toBeNull();
     expect(order.paymentStatus).toBe('refunded');
+  });
+
+  it('registra un contracargo y su resultado, fuera del historial visible', () => {
+    const order = placedOrder();
+    const dispute = { amountCents: 1_000, reason: null, actor: staff, now: NOW };
+    expect(code(order.recordDispute(dispute))).toBe('orders.not_disputable');
+    const resolution = {
+      outcome: 'won' as const,
+      amountCents: 1_000,
+      returnedCents: 0,
+      actor: staff,
+      now: NOW,
+    };
+    expect(code(order.recordDisputeResolution(resolution))).toBe('orders.not_disputed');
+    order.markPaid(NOW);
+    expect(code(order.recordDispute({ ...dispute, reason: 'Desconoce' }))).toBeNull();
+    expect(order.paymentStatus).toBe('disputed');
+    expect(order.snapshot().events.at(-1)).toMatchObject({
+      type: 'payment.disputed',
+      note: 'Contracargo por S/ 10.00: Desconoce',
+      visibleToCustomer: false,
+    });
+    expect(code(order.recordDisputeResolution({ ...resolution, returnedCents: 500 }))).toBeNull();
+    expect(order.paymentStatus).toBe('partially_refunded');
+    expect(order.snapshot().events.at(-1)).toMatchObject({
+      type: 'payment.dispute_won',
+      note: 'Contracargo ganado (S/ 10.00)',
+    });
+    order.recordDispute(dispute);
+    expect(order.snapshot().events.at(-1)).toMatchObject({ note: 'Contracargo por S/ 10.00' });
+    order.recordDisputeResolution({ ...resolution, outcome: 'lost', returnedCents: order.totals.totalCents });
+    expect(order.paymentStatus).toBe('refunded');
+    expect(order.snapshot().events.at(-1)).toMatchObject({ type: 'payment.dispute_lost' });
   });
 
   it('persistedAs fija la versión y vacía los eventos pendientes', () => {
