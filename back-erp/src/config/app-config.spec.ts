@@ -5,6 +5,31 @@ const IAM_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString('base64');
 const required = { DATABASE_URL, IAM_ENCRYPTION_KEY };
 
 describe('validateEnv / AppConfig', () => {
+  it('IP del cliente y límite por IP: por defecto activo, en memoria y sin BFF', () => {
+    const config = new AppConfig(validateEnv(required));
+    expect(config.clientIp).toEqual({ trustVercel: false, proxySecret: null });
+    expect(config.rateLimit).toEqual({ enabled: true, allowlist: [], redisUrl: null });
+    const tuned = new AppConfig(
+      validateEnv({
+        ...required,
+        VERCEL: '1',
+        BFF_PROXY_SECRET: 'b'.repeat(32),
+        RATE_LIMIT_ENABLED: 'false',
+        RATE_LIMIT_ALLOWLIST: '203.0.113.7',
+        REDIS_URL: 'redis://localhost:6379',
+      }),
+    );
+    expect(tuned.clientIp).toEqual({ trustVercel: true, proxySecret: 'b'.repeat(32) });
+    expect(tuned.rateLimit).toEqual({
+      enabled: false,
+      allowlist: ['203.0.113.7'],
+      redisUrl: 'redis://localhost:6379',
+    });
+    expect(() => new AppConfig(validateEnv({ ...required, RATE_LIMIT_ALLOWLIST: '1.2.3' }))).toThrow(
+      /RATE_LIMIT_ALLOWLIST/,
+    );
+  });
+
   it('aplica valores por defecto seguros', () => {
     const config = new AppConfig(validateEnv(required));
     expect(config.port).toBe(3002);

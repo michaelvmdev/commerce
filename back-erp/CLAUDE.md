@@ -190,7 +190,7 @@ Módulo `iam` implementado (decisiones en `../docs/adr/0002-iam-jwt-es256-jose-g
 - JWT **ES256** (15 min) con `aud` `erp` y `ecommerce`; claims en `packages/contracts` (`staffAccessTokenClaimsSchema`). Claves en `signing_keys`, privada cifrada con `IAM_ENCRYPTION_KEY` (obligatoria, 32 bytes en base64).
 - Usuario nuevo = contraseña temporal + `pending` (`password_change`, y `totp_enrollment` si es `admin`): hasta resolverlos solo responden `/auth/me`, `/auth/password` y `/auth/totp/*`.
 - Primer admin: `pnpm build` y luego `pnpm iam:bootstrap-admin --email <correo> --name "<nombre>"` (solo si no hay usuarios).
-- Bloqueo: 5 fallos → 15 min; intentos en `user_login_attempts`. Pendiente: rate limiting por IP, rotación de claves, suspender usuarios.
+- Bloqueo: 5 fallos → 15 min; intentos en `user_login_attempts`. **Límite por IP** en `POST /auth/login` (`@RateLimit(RATE_LIMITS.staffLogin)`, 10 / 10 min, 429 `rate_limit.exceeded` con `Retry-After`; mismo código que la tienda en `src/shared/infrastructure/rate-limit/` y la IP real con `clientIpOf`, ver «IP del cliente y límite por IP» en `../back-ecommerce/CLAUDE.md`; `REDIS_URL`, `BFF_PROXY_SECRET`, `RATE_LIMIT_*`). Pendiente: rotación de claves, suspender usuarios.
 - Roles iniciales: `admin`, `manager`, `warehouse`, `sales`, `billing`, `purchasing`, `payables`, `treasury`, `accountant`. Permisos verificados con guards por endpoint. **Separación de funciones**: nadie aprueba lo que creó (OC, pagos, asientos manuales, cuentas bancarias).
 - Auditoría: registrar quién y cuándo en operaciones sensibles (precios, ajustes de stock, comprobantes).
 

@@ -52,6 +52,16 @@ export function unwrapOrThrow<T>(result: Result<T, DomainError>): T {
   throw new DomainErrorException(result.error);
 }
 
+/** Límite por IP superado (`@RateLimit`): 429 con `Retry-After`. */
+export class RateLimitExceededException extends HttpException {
+  constructor(readonly retryAfterSeconds: number) {
+    super(
+      'Demasiadas solicitudes. Espera un momento antes de volver a intentarlo.',
+      HttpStatus.TOO_MANY_REQUESTS,
+    );
+  }
+}
+
 /** Errores de class-validator → 422 con detalle por campo. */
 export class RequestValidationException extends BadRequestException {
   constructor(readonly fieldErrors: { field: string; messages: string[] }[]) {
@@ -87,6 +97,9 @@ export class ProblemDetailsFilter implements ExceptionFilter {
     if (problem.status >= 500) this.logger.error(exception);
     // RFC 6750: un 401 indica el esquema de autenticación esperado.
     if (problem.status === 401) response.setHeader('WWW-Authenticate', 'Bearer');
+    if (exception instanceof RateLimitExceededException) {
+      response.setHeader('Retry-After', String(exception.retryAfterSeconds));
+    }
     response.status(problem.status).type('application/problem+json').json(problem);
   }
 
@@ -120,6 +133,16 @@ export class ProblemDetailsFilter implements ExceptionFilter {
         detail: exception.message,
         code: 'request.validation',
         errors: exception.fieldErrors,
+      };
+    }
+    if (exception instanceof RateLimitExceededException) {
+      return {
+        type: 'urn:problem:rate_limit.exceeded',
+        title: STATUS_CODES[429]!,
+        status: HttpStatus.TOO_MANY_REQUESTS,
+        detail: exception.message,
+        code: 'rate_limit.exceeded',
+        details: { retryAfterSeconds: exception.retryAfterSeconds },
       };
     }
     if (exception instanceof HttpException) {

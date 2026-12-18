@@ -67,6 +67,8 @@ import {
   PublicComplaintResponseDto,
   RespondToComplaintRequestDto,
 } from './complaint-dtos';
+import { RATE_LIMITS, RateLimit } from '../../../../shared/infrastructure/rate-limit/rate-limit';
+import { clientIpOf } from '../../../../shared/infrastructure/http/client-ip';
 
 const MANAGE = 'ecommerce:complaints.manage';
 
@@ -85,6 +87,7 @@ export class StoreComplaintsController {
   ) {}
 
   @Post()
+  @RateLimit(RATE_LIMITS.complaintFile)
   @Header('Cache-Control', 'no-store')
   @ApiHeader({
     name: 'Idempotency-Key',
@@ -107,7 +110,7 @@ export class StoreComplaintsController {
     const outcome = await this.idempotency.run('complaint', idempotencyKey, { body }, 201, async () => {
       const result = await this.commands.execute<FileComplaintCommand, Result<FiledComplaint, DomainError>>(
         new FileComplaintCommand(FileComplaintRequestDto.toSheet(body), {
-          ip: request.ip ?? null,
+          ip: clientIpOf(request),
           userAgent: request.header('user-agent')?.slice(0, 500) ?? null,
         }),
       );
@@ -118,6 +121,7 @@ export class StoreComplaintsController {
   }
 
   @Post('lookup')
+  @RateLimit(RATE_LIMITS.complaintLookup)
   @HttpCode(200)
   @Header('Cache-Control', 'no-store')
   @ApiOperation({ summary: 'Estado y respuesta de una hoja, con su correlativo y el correo del consumidor' })

@@ -53,6 +53,7 @@ import { startJwksServer, TEST_ISSUER, TestStaffTokenIssuer } from './support/st
 const EVENTS_SECRET = 'e2e-integration-secret-0123456789abcdef';
 const CUSTOMER_TOKEN_SECRET = 'e2e-customer-token-secret-0123456789abcdef';
 const CRON_SECRET = 'e2e-cron-secret-0123456789';
+const BFF_PROXY_SECRET = 'e2e-bff-proxy-secret-0123456789abcdef';
 const RESEND_WEBHOOK_SECRET = `whsec_${Buffer.from('e2e-resend-webhook-secret-01').toString('base64')}`;
 
 /** Culqi simulado: las pruebas dicen qué responde cada cargo (la API real nunca se llama). */
@@ -148,6 +149,9 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
       ERP_STOCK_RESERVATIONS_URL: stockErp.url.href,
       // Las pruebas revisan el outbox antes de publicar: solo publica el Cron.
       OUTBOX_RELAY_AFTER_REQUEST: 'false',
+      // Supertest llega por loopback (exento); el límite por IP se prueba con la IP que informa el BFF.
+      BFF_PROXY_SECRET,
+      RATE_LIMIT_ALLOWLIST: '127.0.0.1,::1',
     });
     // Import dinámico: ConfigModule.forRoot valida el entorno al cargar AppModule,
     // así que debe ocurrir después de apuntar DATABASE_URL al contenedor.
@@ -4866,6 +4870,65 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
       const again = await http().get(PURGE).set('Authorization', `Bearer ${CRON_SECRET}`).expect(200);
       expect(again.body.rules.find((r: { code: string }) => r.code === 'outbox_published').affected).toBe(0);
       expect(await db.auditLog.count({ where: { action: 'retention.purge' } })).toBe(2);
+    });
+  });
+
+  describe('límite por IP', () => {
+    const prisma = () => app.get(PrismaService);
+    const fromBrowser = (ip: string, secret = BFF_PROXY_SECRET) => ({
+      'X-BFF-Secret': secret,
+      'X-Client-IP': ip,
+    });
+    const tryLogin = (headers: Record<string, string>) =>
+      http()
+        .post('/api/v1/customers/auth/login')
+        .set(headers)
+        .send({ email: 'limite.ip@correo.pe', password: 'Clave-Equivocada-1' });
+
+    it('bloquea el login tras 10 intentos desde la misma IP del navegador (la que informa el BFF)', async () => {
+      for (let attempt = 1; attempt <= 10; attempt += 1) {
+        const res = await tryLogin(fromBrowser('203.0.113.50')).expect(401);
+        expect(res.headers['x-ratelimit-remaining']).toBe(String(10 - attempt));
+      }
+      const blocked = await tryLogin(fromBrowser('203.0.113.50')).expect(429);
+      expect(blocked.headers['content-type']).toContain('application/problem+json');
+      expect(blocked.body).toMatchObject({ code: 'rate_limit.exceeded', status: 429 });
+      expect(Number(blocked.headers['retry-after'])).toBeGreaterThan(590);
+      expect(blocked.body.details.retryAfterSeconds).toBe(Number(blocked.headers['retry-after']));
+
+      // Otra IP sigue pudiendo; el contador es por endpoint (registrarse no está bloqueado).
+      await tryLogin(fromBrowser('203.0.113.51')).expect(401);
+      await http()
+        .post('/api/v1/customers/auth/password/forgot')
+        .set(fromBrowser('203.0.113.50'))
+        .send({ email: 'limite.ip@correo.pe' })
+        .expect(202);
+      // Sin el secreto del BFF la cabecera no vale: cuenta la IP del socket (loopback, exenta).
+      await tryLogin(fromBrowser('203.0.113.50', 'x'.repeat(40))).expect(401);
+
+      // Los intentos guardan la IP del navegador, no la del BFF.
+      const ips = await prisma().customerLoginAttempt.findMany({
+        where: { email: 'limite.ip@correo.pe' },
+        select: { ip: true },
+      });
+      expect(new Set(ips.map((row) => row.ip))).toEqual(
+        new Set(['203.0.113.50', '203.0.113.51', '127.0.0.1']),
+      );
+    });
+
+    it('limita los cupones probados desde una IP', async () => {
+      for (let attempt = 1; attempt <= 10; attempt += 1) {
+        await http()
+          .post('/api/v1/store/cart/coupons')
+          .set(fromBrowser('198.51.100.20'))
+          .send({ code: `NOEXISTE${attempt}` });
+      }
+      const blocked = await http()
+        .post('/api/v1/store/cart/coupons')
+        .set(fromBrowser('198.51.100.20'))
+        .send({ code: 'NOEXISTE11' })
+        .expect(429);
+      expect(blocked.body.code).toBe('rate_limit.exceeded');
     });
   });
 });

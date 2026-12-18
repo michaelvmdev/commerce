@@ -84,6 +84,7 @@ import {
   RefundOrderRequestDto,
   ResolveDisputeRequestDto,
 } from './payment-dtos';
+import { RATE_LIMITS, RateLimit } from '../../../../shared/infrastructure/rate-limit/rate-limit';
 
 /** Configuración pública para Culqi Checkout en la tienda. */
 @ApiTags('store-payments')
@@ -122,6 +123,7 @@ export class StoreOrderPaymentsController {
   ) {}
 
   @Post(':orderId/payments')
+  @RateLimit(RATE_LIMITS.paymentAttempt)
   @HttpCode(200)
   @Header('Cache-Control', 'no-store')
   @ApiOperation({

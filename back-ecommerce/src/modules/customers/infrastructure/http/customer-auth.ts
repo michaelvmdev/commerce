@@ -17,6 +17,7 @@ import { Public } from '../../../../shared/infrastructure/auth/staff-auth';
 import { DomainErrorException } from '../../../../shared/infrastructure/http/problem-details';
 import { type ClientContext } from '../../domain/session';
 import { type HmacCustomerTokens, type VerifiedCustomer } from '../security/customer-security';
+import { clientIpOf } from '../../../../shared/infrastructure/http/client-ip';
 
 /** Firmador/verificador de los JWT de clientes; null si falta `CUSTOMER_TOKEN_SECRET`. */
 export const CUSTOMER_TOKENS = Symbol('CustomerTokens');
@@ -192,5 +193,5 @@ export function assertCsrf(request: Request): void {
 }
 
 export function clientContext(request: Request): ClientContext {
-  return { ip: request.ip ?? null, userAgent: request.header('user-agent')?.slice(0, 500) ?? null };
+  return { ip: clientIpOf(request), userAgent: request.header('user-agent')?.slice(0, 500) ?? null };
 }

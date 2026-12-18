@@ -59,6 +59,7 @@ import {
   CartResponseDto,
   SetLineQuantityRequestDto,
 } from './cart-dtos';
+import { RATE_LIMITS, RateLimit } from '../../../../shared/infrastructure/rate-limit/rate-limit';
 
 /** Cabecera con el token del carrito de invitado (el BFF lo guarda en una cookie `httpOnly`). */
 export const CART_TOKEN_HEADER = 'x-cart-token';
@@ -178,6 +179,7 @@ export class StoreCartController {
   }
 
   @Post('coupons')
+  @RateLimit(RATE_LIMITS.couponApply)
   @HttpCode(200)
   @Header('Cache-Control', 'no-store')
   @ApiOperation({

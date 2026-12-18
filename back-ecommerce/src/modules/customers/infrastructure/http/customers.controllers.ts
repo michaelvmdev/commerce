@@ -71,6 +71,7 @@ import {
   TokenRequestDto,
   UpdateProfileRequestDto,
 } from './customer-dtos';
+import { RATE_LIMITS, RateLimit } from '../../../../shared/infrastructure/rate-limit/rate-limit';
 
 type SessionResult = Result<SessionTokens, DomainError>;
 
@@ -90,6 +91,7 @@ export class CustomerAuthController {
   ) {}
 
   @Post('register')
+  @RateLimit(RATE_LIMITS.customerRegister)
   @ApiCreatedResponse({
     type: SessionResponseDto,
     description: 'Crea la cuenta, envía la verificación y abre sesión',
@@ -119,6 +121,7 @@ export class CustomerAuthController {
   }
 
   @Post('login')
+  @RateLimit(RATE_LIMITS.customerLogin)
   @HttpCode(200)
   @ApiOkResponse({
     type: SessionResponseDto,
@@ -163,6 +166,7 @@ export class CustomerAuthController {
   }
 
   @Post('verify-email')
+  @RateLimit(RATE_LIMITS.oneTimeToken)
   @HttpCode(204)
   @ApiNoContentResponse({ description: 'Correo verificado (el enlace sirve una vez)' })
   async verifyEmail(@Body() body: TokenRequestDto): Promise<void> {
@@ -174,6 +178,7 @@ export class CustomerAuthController {
   }
 
   @Post('password/forgot')
+  @RateLimit(RATE_LIMITS.passwordForgot)
   @HttpCode(202)
   @ApiAcceptedResponse({ description: 'Siempre 202: no revela si el correo tiene cuenta' })
   async forgotPassword(@Body() body: ForgotPasswordRequestDto, @Req() request: Request): Promise<void> {
@@ -181,6 +186,7 @@ export class CustomerAuthController {
   }
 
   @Post('password/reset')
+  @RateLimit(RATE_LIMITS.oneTimeToken)
   @HttpCode(204)
   @ApiNoContentResponse({ description: 'Contraseña cambiada; se cierran todas las sesiones' })
   async resetPassword(@Body() body: ResetPasswordRequestDto): Promise<void> {

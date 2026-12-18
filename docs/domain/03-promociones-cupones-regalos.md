@@ -200,7 +200,7 @@ Pedido creado (pago pendiente): se RESERVA el uso   → Redemption(status = rese
 ### 4.5 Mensajes de validación (siempre específicos)
 "El código no existe" · "El código expiró el 15/12" · "Requiere una compra mínima de S/ 150 (te faltan S/ 32.40)" · "Solo válido para tu primera compra" · "Ya usaste este código" · "No se puede combinar con la promoción X" · "Este código no aplica a los productos de tu carrito".
 
-Proteger contra **fuerza bruta**: limitar intentos de código por sesión/IP (rate limit) y no revelar si un código único existe pero pertenece a otro cliente.
+Proteger contra **fuerza bruta**: limitar intentos de código por sesión/IP (rate limit; implementado: 10 códigos cada 10 min por IP en `POST /store/cart/coupons`) y no revelar si un código único existe pero pertenece a otro cliente.
 
 ---
 

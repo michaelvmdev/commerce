@@ -9,6 +9,7 @@ import { ConcurrencyConflictError, DomainError, err, ok } from '@commerce/kernel
 import {
   DomainErrorException,
   ProblemDetailsFilter,
+  RateLimitExceededException,
   RequestValidationException,
   unwrapOrThrow,
   type ProblemDetails,
@@ -64,6 +65,17 @@ describe('ProblemDetailsFilter', () => {
       detail: error.message,
       instance: '/api/v1/x',
       correlationId: 'corr-1',
+    });
+  });
+
+  it('traduce el límite por IP a 429 con Retry-After', () => {
+    const sent = run(new RateLimitExceededException(42));
+    expect(sent.status).toBe(429);
+    expect(sent.headers).toEqual({ 'Retry-After': '42' });
+    expect(sent.body).toMatchObject({
+      code: 'rate_limit.exceeded',
+      status: 429,
+      details: { retryAfterSeconds: 42 },
     });
   });
 

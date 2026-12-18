@@ -1,6 +1,7 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { type CookieOptions, type Request, type Response } from 'express';
 import { DomainError } from '@commerce/kernel';
+import { clientIpOf } from '../../../../shared/infrastructure/http/client-ip';
 import { DomainErrorException } from '../../../../shared/infrastructure/http/problem-details';
 import { type ClientContext } from '../../domain/refresh-token';
 
@@ -74,5 +75,5 @@ export function assertCsrf(request: Request): void {
 }
 
 export function clientContext(request: Request): ClientContext {
-  return { ip: request.ip ?? null, userAgent: request.header('user-agent')?.slice(0, 500) ?? null };
+  return { ip: clientIpOf(request), userAgent: request.header('user-agent')?.slice(0, 500) ?? null };
 }

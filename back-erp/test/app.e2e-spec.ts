@@ -44,6 +44,7 @@ import { startEventReceiver } from './support/event-receiver';
 
 const EVENTS_SECRET = 'e2e-integration-secret-0123456789abcdef';
 const CRON_SECRET = 'e2e-cron-secret-0123456789';
+const BFF_PROXY_SECRET = 'e2e-bff-proxy-secret-0123456789abcdef';
 
 describe('ERP API (e2e con PostgreSQL real)', () => {
   let app: INestApplication;
@@ -69,6 +70,9 @@ describe('ERP API (e2e con PostgreSQL real)', () => {
       OUTBOX_RELAY_AFTER_REQUEST: 'false',
       // Los comprobantes se envían al PSE solo con el Cron (pruebas deterministas).
       BILLING_SUBMIT_AFTER_ISSUE: 'false',
+      // Supertest llega por loopback (exento); el límite por IP se prueba con la IP que informa el BFF.
+      BFF_PROXY_SECRET,
+      RATE_LIMIT_ALLOWLIST: '127.0.0.1,::1',
     });
     // Import dinámico: ConfigModule.forRoot valida el entorno al cargar AppModule,
     // así que debe ocurrir después de apuntar DATABASE_URL al contenedor.
@@ -3648,6 +3652,32 @@ describe('ERP API (e2e con PostgreSQL real)', () => {
       });
       expect(audit).toMatchObject({ actorType: 'system', entityType: 'retention_run' });
       expect(audit.after).toMatchObject({ affected: res.body.affected, complete: true });
+    });
+  });
+
+  describe('límite por IP', () => {
+    it('bloquea el login del personal tras 10 intentos desde la misma IP (la que informa el BFF)', async () => {
+      const tryLogin = (ip: string, secret = BFF_PROXY_SECRET) =>
+        http()
+          .post('/api/v1/auth/login')
+          .set({ 'X-BFF-Secret': secret, 'X-Client-IP': ip })
+          .send({ email: 'limite.ip@empresa.pe', password: 'Clave-Equivocada-1' });
+      for (let attempt = 1; attempt <= 10; attempt += 1) {
+        await tryLogin('203.0.113.60').expect(401);
+      }
+      const blocked = await tryLogin('203.0.113.60').expect(429);
+      expect(blocked.body).toMatchObject({ code: 'rate_limit.exceeded', status: 429 });
+      expect(Number(blocked.headers['retry-after'])).toBeGreaterThan(590);
+      await tryLogin('203.0.113.61').expect(401);
+      // Sin el secreto la cabecera no vale: cuenta el socket (loopback, exento).
+      await tryLogin('203.0.113.60', 'x'.repeat(40)).expect(401);
+
+      const ips = await app
+        .get(PrismaService)
+        .userLoginAttempt.findMany({ where: { email: 'limite.ip@empresa.pe' }, select: { ip: true } });
+      expect(new Set(ips.map((row) => row.ip))).toEqual(
+        new Set(['203.0.113.60', '203.0.113.61', '127.0.0.1']),
+      );
     });
   });
 });

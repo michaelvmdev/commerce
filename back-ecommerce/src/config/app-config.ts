@@ -1,3 +1,4 @@
+import { isIP } from 'node:net';
 import { z } from 'zod';
 
 /**
@@ -85,6 +86,22 @@ export const envSchema = z.object({
   /** Autenticación básica que se configura en el webhook del CulqiPanel (recomendada). */
   CULQI_WEBHOOK_USERNAME: z.string().min(1).optional(),
   CULQI_WEBHOOK_PASSWORD: z.string().min(16).optional(),
+  /** Vercel define `VERCEL=1` en sus funciones: entonces la IP del cliente sale de `x-vercel-forwarded-for`. */
+  VERCEL: z.string().optional(),
+  /**
+   * Secreto que el BFF de Next envía en `X-BFF-Secret` junto con `X-Client-IP` (la IP del navegador),
+   * porque detrás del BFF la API solo ve la IP de la función del front. ≥ 32 caracteres aleatorios.
+   */
+  BFF_PROXY_SECRET: z.string().min(32).optional(),
+  /** Límite de peticiones por IP en login, registro, formularios públicos, cupones y pagos. */
+  RATE_LIMIT_ENABLED: z.stringbool().default(true),
+  /** IPs exentas del límite, separadas por coma (monitoreo, oficina). */
+  RATE_LIMIT_ALLOWLIST: z.string().default(''),
+  /**
+   * Redis de los contadores (Upstash en Vercel: `rediss://default:<token>@<host>:6379`; local:
+   * `redis://localhost:6379`). Sin él, cada instancia cuenta en memoria (solo desarrollo).
+   */
+  REDIS_URL: z.url({ protocol: /^rediss?$/ }).optional(),
 });
 
 export type Env = z.infer<typeof envSchema>;
@@ -152,6 +169,23 @@ function emailConfig(env: Env): AppConfig['email'] {
   }
 }
 
+/** IP del cliente y límite por IP (comunes a todos los endpoints públicos). */
+function edgeConfig(env: Env): Pick<AppConfig, 'clientIp' | 'rateLimit'> {
+  const allowlist = env.RATE_LIMIT_ALLOWLIST.split(',')
+    .map((ip) => ip.trim())
+    .filter(Boolean);
+  const invalid = allowlist.filter((ip) => isIP(ip) === 0);
+  if (invalid.length > 0) {
+    throw new Error(
+      `Configuración de entorno inválida:\n  - RATE_LIMIT_ALLOWLIST: no son IPs: ${invalid.join(', ')}`,
+    );
+  }
+  return {
+    clientIp: { trustVercel: env.VERCEL === '1', proxySecret: env.BFF_PROXY_SECRET ?? null },
+    rateLimit: { enabled: env.RATE_LIMIT_ENABLED, allowlist, redisUrl: env.REDIS_URL ?? null },
+  };
+}
+
 /** Configuración tipada para inyectar en lugar de leer process.env. */
 export class AppConfig {
   readonly nodeEnv: Env['NODE_ENV'];
@@ -195,6 +229,19 @@ export class AppConfig {
     } | null;
     /** null = el webhook no exige autenticación básica (igual se consulta el cargo a Culqi). */
     readonly webhookAuth: { readonly username: string; readonly password: string } | null;
+  };
+
+  readonly clientIp: {
+    /** En Vercel: la IP sale de `x-vercel-forwarded-for` (Vercel descarta la que mande el cliente). */
+    readonly trustVercel: boolean;
+    /** null = no se acepta `X-Client-IP` de un BFF. */
+    readonly proxySecret: string | null;
+  };
+  readonly rateLimit: {
+    readonly enabled: boolean;
+    readonly allowlist: readonly string[];
+    /** null = contadores en memoria por instancia (solo desarrollo). */
+    readonly redisUrl: string | null;
   };
 
   constructor(env: Env) {
@@ -244,6 +291,9 @@ export class AppConfig {
       afterRequest: env.OUTBOX_RELAY_AFTER_REQUEST,
     };
     this.culqi = culqiConfig(env);
+    const edge = edgeConfig(env);
+    this.clientIp = edge.clientIp;
+    this.rateLimit = edge.rateLimit;
   }
 
   get isProduction(): boolean {

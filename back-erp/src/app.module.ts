@@ -17,11 +17,13 @@ import { SettingsModule } from './modules/settings/settings.module';
 import { IntegrationModule } from './modules/integration/integration.module';
 import { ProductsModule } from './modules/products/products.module';
 import { loggerParams } from './shared/infrastructure/http/logger.config';
+import { RateLimitModule } from './shared/infrastructure/rate-limit/rate-limit.module';
 import { SharedModule } from './shared/shared.module';
 
 @Module({
   imports: [
     SharedModule,
+    RateLimitModule,
     LoggerModule.forRootAsync({ inject: [AppConfig], useFactory: loggerParams }),
     HealthModule,
     IamModule,

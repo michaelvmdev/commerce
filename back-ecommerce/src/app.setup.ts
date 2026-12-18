@@ -3,6 +3,7 @@ import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import helmet from 'helmet';
 import { Logger } from 'nestjs-pino';
 import { AppConfig } from './config/app-config';
+import { clientIpMiddleware } from './shared/infrastructure/http/client-ip';
 import {
   ProblemDetailsFilter,
   RequestValidationException,
@@ -15,6 +16,8 @@ export function configureApp(app: INestApplication, title: string): void {
   const config = app.get(AppConfig);
   app.useLogger(app.get(Logger));
   app.use(helmet());
+  // IP real del cliente (BFF con secreto, Vercel o socket) para logs, auditoría y límite por IP.
+  app.use(clientIpMiddleware(config.clientIp));
   app.enableCors({ origin: config.corsOrigins, credentials: true });
   app.setGlobalPrefix(API_PREFIX);
   app.useGlobalPipes(

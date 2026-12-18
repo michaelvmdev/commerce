@@ -79,7 +79,7 @@ Agregados clave: `Customer`, `Product`, `Cart`, `Promotion`, `Order`, `Payment`,
 - **Consentimientos** (Ley 29733): hechos solo-inserción en `consents`; estado = último hecho por finalidad. Al registrarse, términos y privacidad son obligatorios y el marketing (`marketingEmail`) va aparte y no premarcado; cada hecho guarda canal, IP, user agent y la **versión publicada y vigente** del texto legal (`legal_document_versions`; null mientras no haya una publicada — publicarla es tarea del módulo `content`).
 - **Correo**: puerto `EMAIL_SENDER` (`src/shared/application/email.ts`, global en `SharedModule`); `EMAIL_TRANSPORT` = `mailpit` (local, `MAILPIT_URL`), `resend` (`RESEND_API_KEY`) o `log`. Los enlaces apuntan a `STOREFRONT_URL` (`/cuenta/verificar-correo?token=`, `/cuenta/restablecer-contrasena?token=`). Los correos salen por `notifications` (plantillas `email_verification` y `password_reset`); el enlace es de un solo uso, así que el registro **no guarda sus variables** y no se reintenta ni se reenvía desde el backoffice: el cliente pide otro.
 - **Direcciones** (agregado `AddressBook`, `customers/domain/address-book.ts`; id = cliente): hasta 20 activas con etiqueta, destinatario, teléfono (E.164), Ubigeo del distrito (debe existir en `ubigeos`: 422 `customers.ubigeo_not_found`), dirección, referencia y coordenadas opcionales. La primera es la predeterminada de envío y de facturación; borrar **archiva** (los pedidos guardan su copia) y la predeterminada pasa a la siguiente. Endpoints `/api/v1/customers/me/addresses` (`@CustomerAuth()`): `GET`, `POST` (201; `makeDefaultShipping`/`makeDefaultBilling`), `PUT :addressId`, `POST :addressId/default` (`{shipping?, billing?}`), `DELETE :addressId` (204).
-- Pendiente: **rate limiting por IP** en login/registro/forgot (requiere Redis/Upstash + `@nestjs/throttler`), cambio de correo, vincular pedidos de invitado, evento `CustomerRegistered` al outbox.
+- Pendiente: cambio de correo, vincular pedidos de invitado, evento `CustomerRegistered` al outbox.
 
 ## Derechos ARCO
 
@@ -145,7 +145,7 @@ Agregados clave: `Customer`, `Product`, `Cart`, `Promotion`, `Order`, `Payment`,
 - **Canje** (doc 03 §4.4, con `orders`): al crear el pedido se reserva cada promoción aplicada con contadores atómicos (`reserved_count`, `budget_used_cents` —que incluye lo reservado— y el `reserved_count` del código) en la misma transacción; liberar (cancelación o vencimiento) los devuelve y confirmar (pago) pasa lo reservado a `used_count`. En el checkout de un invitado, primera compra y usos por cliente se revalidan con su **correo**.
 - Al pagar, `payments` confirma los canjes (`reserved_count` → `used_count`); una devolución total con cancelación los libera.
 - **Aprobación de descuentos altos** (doc 03 §9, doc 17 §3.7; motor `approvals` del ERP): al activar, `promotionApprovalFacts` estima el % de descuento (porcentuales; 2x1 = 50 %, 3x2 = 33,33 %; escalonadas, el mayor; monto de pedido sobre su `min_subtotal`; por unidad, precio fijo o sin mínimo = **null**, que cuenta como alto; envío = 0) y toma el presupuesto como monto, y `selectApprovalPolicy` los compara con la **copia local de las políticas** (`synced_parameters` `approval_policies.ecommerce_promotion`, semilla «≥ 30 %», reemplazada por cada `ApprovalPoliciesChanged` con `version` mayor). Si alguna aplica, la promoción queda **`pending_approval`** con `approval.requestId` y `ApprovalRequested@1` va al outbox en la misma transacción (`activate` responde `{id, version, status}`). Mientras espera no se edita ni se reactiva (409 `promotions.approval_pending`); `POST :id/approval/withdraw` (`{version, reason?}`) la retira y vuelve a borrador (`ApprovalWithdrawn@1`), y archivarla también la retira. `ApprovalDecided` (consumidor `PromotionApprovalEvents`): aprobada → `active` (si su fin ya pasó, queda en borrador aprobada); rechazada o cancelada → borrador con el comentario; una decisión que no es de la solicitud pendiente es `stale`. La aprobación vale para esa definición: pausar y reanudar no la pide de nuevo, **editar sí**. El detalle trae `approval` (`requestId`, `status` `pending`/`approved`/`rejected`/`withdrawn`, comentario, quién y cuándo decidió).
-- Pendiente: `combinesWithShipping` configurable (hoy las de envío siempre combinan con producto/pedido), regalos GWP (`promotion_gifts`), packs `bundle_price`, lotes de códigos únicos (`coupon_batches`) y exportación, campañas, elegibilidad por segmento/canal/medio de pago/BIN, rate limiting de intentos de código, simulador en el backoffice, métricas y aviso al personal cuando se decide una aprobación.
+- Pendiente: `combinesWithShipping` configurable (hoy las de envío siempre combinan con producto/pedido), regalos GWP (`promotion_gifts`), packs `bundle_price`, lotes de códigos únicos (`coupon_batches`) y exportación, campañas, elegibilidad por segmento/canal/medio de pago/BIN, simulador en el backoffice, métricas y aviso al personal cuando se decide una aprobación.
 
 ## Envíos
 
@@ -192,7 +192,7 @@ Agregados clave: `Customer`, `Product`, `Cart`, `Promotion`, `Order`, `Payment`,
 - **Tienda** `/api/v1/store/complaints` (`@Public()`, `no-store`): `POST` (201; **`Idempotency-Key` obligatoria** contra el doble envío; 422 `complaints.invalid_*` o del documento) y `POST lookup` (`{code, email}`; estado y respuesta; 404 `complaints.not_found` igual si el correo no coincide).
 - **Backoffice** `/api/v1/backoffice/complaints` (`ecommerce:complaints.manage`, roles `customer_service` y `admin` en la semilla del ERP): `GET` (`status`, `kind`, `q` = correlativo/correo/nombre, `deadline=overdue|due_soon`, paginado; sin responder primero por vencimiento), `GET :id`, `POST :id/review|close` (`{version}`), `POST :id/response` (`{version, response}` → `{version, responseSent}`), `POST :id/acknowledgment/resend`, `POST :id/response/resend`. Errores: 409 `complaints.version_mismatch`, `not_filed`, `already_answered`, `not_answered`; 422 `complaints.response_by_address`, `email_failed`.
 - **Decisión (2026-12-17):** el registro **y la respuesta** viven aquí (correos e inmutabilidad legal); el ERP (`complaints`) lleva el responsable, las acciones internas y el semáforo, y refleja el estado con `ComplaintUpdated`.
-- Pendiente: aviso al personal de hojas por vencer (`notifications`), rate limiting por IP del formulario, adjuntos (fotos) en la hoja, iniciar RMA/reembolso/cupón desde una hoja y prefijar los datos si el cliente tiene sesión.
+- Pendiente: aviso al personal de hojas por vencer (`notifications`), adjuntos (fotos) en la hoja, iniciar RMA/reembolso/cupón desde una hoja y prefijar los datos si el cliente tiene sesión.
 
 ## Devoluciones
 
@@ -226,6 +226,24 @@ Agregados clave: `Customer`, `Product`, `Cart`, `Promotion`, `Order`, `Payment`,
 - **Backoffice** `/api/v1/backoffice/notifications` (`ecommerce:notifications.manage`, roles `marketing` y `customer_service` en la semilla del ERP): `GET templates`, `GET templates/:code` (versiones, contenido integrado y variables de ejemplo), `POST templates/:code/versions` (`{subject, bodyHtml, bodyText, activate?}`; activa por defecto), `POST templates/:code/activate` (`{versionNumber}`; `null` = la integrada), `POST templates/:code/enable|disable`, `POST templates/:code/preview` (`{content?, variables?}`); `GET log` (`recipient`, `status`, `template`, paginado), `GET log/:id`, `POST log/:id/resend` (clave nueva; 422 `notifications.not_resendable` si no hay variables); `GET|POST suppressions`, `DELETE suppressions/:id`.
 - Formato para los correos en `src/shared/application/formatting.ts`: `formatSoles` (`S/ 1,249.90`), fechas de Lima (`dd/mm/aaaa`, con hora).
 - Pendiente: correo del comprobante al recibir `InvoiceIssued` (ya se guarda en el pedido; falta el PDF del PSE real), en reparto / entrega fallida / listo para recoger (con el courier), marketing (preferencias, consentimiento, baja en un clic, flujos, campañas), WhatsApp, avisos internos al personal (hojas por vencer), centro de notificaciones del cliente y enviar en segundo plano con Vercel Queues si los envíos alargan las respuestas.
+
+## IP del cliente y límite por IP
+
+- **IP del cliente** (`src/shared/infrastructure/http/client-ip.ts`, middleware en `configureApp`; se lee con `clientIpOf(request)`): 1) `X-Client-IP` solo si llega con `X-BFF-Secret` = `BFF_PROXY_SECRET` (el BFF de Next la reenvía: detrás del BFF la API solo ve la IP de la función del front); 2) en Vercel (`VERCEL=1`), el primer valor de `x-vercel-forwarded-for` (Vercel descarta el que manda el cliente); 3) el socket. `X-Forwarded-For` del cliente se ignora. Sin prefijo `::ffff:`. Es la IP que guardan intentos de login, sesiones, pedidos, pagos y hojas de reclamación.
+- **Límite por IP** (`@nestjs/throttler`; `src/shared/infrastructure/rate-limit/`): `@RateLimit(RATE_LIMITS.x)` en cada endpoint sensible, con contador propio por ruta e IP (IPv6 por /64), ventana fija y bloqueo por la misma ventana. Al pasarlo, **429 `rate_limit.exceeded`** (Problem Details con `Retry-After` y `details.retryAfterSeconds`); además, las cabeceras `X-RateLimit-Limit/Remaining/Reset`.
+
+  | Regla | Endpoints | Límite |
+  |---|---|---|
+  | `customerLogin` | `POST customers/auth/login` | 10 / 10 min |
+  | `customerRegister` | `POST customers/auth/register` | 5 / 1 h |
+  | `passwordForgot` | `POST customers/auth/password/forgot` | 5 / 15 min |
+  | `oneTimeToken` | `POST customers/auth/password/reset`, `verify-email` | 10 / 15 min |
+  | `complaintFile` / `complaintLookup` | `POST store/complaints`, `POST store/complaints/lookup` | 5 / 1 h · 10 / 10 min |
+  | `couponApply` | `POST store/cart/coupons` | 10 / 10 min |
+  | `paymentAttempt` | `POST store/orders/:orderId/payments` (carding) | 10 / 10 min |
+
+- Contadores en **Redis** (`REDIS_URL`; Upstash en Vercel, el `redis` de docker compose en local): `RedisThrottlerStorage` con un script Lua atómico (probado contra Redis real en `test/rate-limit-redis.e2e-spec.ts`). Si Redis falla o tarda más de 1 s, **deja pasar** y avisa en el log. Sin `REDIS_URL`, en memoria por instancia (aviso en producción). `RATE_LIMIT_ENABLED=false` lo apaga; `RATE_LIMIT_ALLOWLIST` exime IPs (los e2e eximen el loopback y prueban con la IP del BFF).
+- Pendiente: límite por correo además de por IP (registro y recuperación) y Vercel Firewall/BotID delante de los formularios públicos.
 
 ## Auth
 

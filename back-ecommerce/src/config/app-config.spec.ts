@@ -27,6 +27,34 @@ describe('validateEnv / AppConfig', () => {
     expect(config.cronSecret).toBeNull();
   });
 
+  it('IP del cliente y límite por IP: por defecto activo, en memoria y sin BFF', () => {
+    const config = new AppConfig(validateEnv({ DATABASE_URL }));
+    expect(config.clientIp).toEqual({ trustVercel: false, proxySecret: null });
+    expect(config.rateLimit).toEqual({ enabled: true, allowlist: [], redisUrl: null });
+
+    const tuned = new AppConfig(
+      validateEnv({
+        DATABASE_URL,
+        VERCEL: '1',
+        BFF_PROXY_SECRET: 'b'.repeat(32),
+        RATE_LIMIT_ENABLED: 'false',
+        RATE_LIMIT_ALLOWLIST: ' 203.0.113.7, 2001:db8::1 ,',
+        REDIS_URL: 'rediss://default:token@example.upstash.io:6379',
+      }),
+    );
+    expect(tuned.clientIp).toEqual({ trustVercel: true, proxySecret: 'b'.repeat(32) });
+    expect(tuned.rateLimit).toEqual({
+      enabled: false,
+      allowlist: ['203.0.113.7', '2001:db8::1'],
+      redisUrl: 'rediss://default:token@example.upstash.io:6379',
+    });
+    expect(() => new AppConfig(validateEnv({ DATABASE_URL, RATE_LIMIT_ALLOWLIST: 'oficina' }))).toThrow(
+      /RATE_LIMIT_ALLOWLIST: no son IPs: oficina/,
+    );
+    expect(() => validateEnv({ DATABASE_URL, BFF_PROXY_SECRET: 'corto' })).toThrow(/BFF_PROXY_SECRET/);
+    expect(() => validateEnv({ DATABASE_URL, REDIS_URL: 'http://localhost:6379' })).toThrow(/REDIS_URL/);
+  });
+
   it('acepta el token de Vercel Cron solo si es largo', () => {
     expect(new AppConfig(validateEnv({ DATABASE_URL, CRON_SECRET: 'c'.repeat(16) })).cronSecret).toBe(
       'c'.repeat(16),

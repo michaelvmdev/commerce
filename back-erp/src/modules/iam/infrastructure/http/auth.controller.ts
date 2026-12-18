@@ -39,6 +39,7 @@ import {
   REFRESH_COOKIE,
   setSessionCookies,
 } from './session-cookies';
+import { RATE_LIMITS, RateLimit } from '../../../../shared/infrastructure/rate-limit/rate-limit';
 
 const PENDING_STEPS = ['password_change', 'totp_enrollment'];
 
@@ -130,6 +131,7 @@ export class AuthController {
 
   @Public()
   @Post('login')
+  @RateLimit(RATE_LIMITS.staffLogin)
   @HttpCode(200)
   @ApiOkResponse({ type: SessionResponseDto, description: 'Además fija las cookies erp_refresh y erp_csrf' })
   async login(

@@ -18,11 +18,13 @@ import { RetentionModule } from './modules/retention/retention.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
 import { ShippingModule } from './modules/shipping/shipping.module';
 import { loggerParams } from './shared/infrastructure/http/logger.config';
+import { RateLimitModule } from './shared/infrastructure/rate-limit/rate-limit.module';
 import { SharedModule } from './shared/shared.module';
 
 @Module({
   imports: [
     SharedModule,
+    RateLimitModule,
     NotificationsModule,
     LoggerModule.forRootAsync({ inject: [AppConfig], useFactory: loggerParams }),
     HealthModule,

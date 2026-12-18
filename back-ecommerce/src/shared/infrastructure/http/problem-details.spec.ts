@@ -9,6 +9,7 @@ import { ConcurrencyConflictError, DomainError, err, ok } from '@commerce/kernel
 import {
   DomainErrorException,
   ProblemDetailsFilter,
+  RateLimitExceededException,
   RequestValidationException,
   unwrapOrThrow,
   type ProblemDetails,
@@ -79,6 +80,18 @@ describe('ProblemDetailsFilter', () => {
       'WWW-Authenticate': 'Bearer',
     });
     expect(run(new DomainErrorException(DomainError.forbidden('x', 'y'))).headers).toEqual({});
+  });
+
+  it('traduce el límite por IP a 429 con Retry-After', () => {
+    const sent = run(new RateLimitExceededException(42));
+    expect(sent.status).toBe(429);
+    expect(sent.headers).toEqual({ 'Retry-After': '42' });
+    expect(sent.body).toMatchObject({
+      type: 'urn:problem:rate_limit.exceeded',
+      code: 'rate_limit.exceeded',
+      status: 429,
+      details: { retryAfterSeconds: 42 },
+    });
   });
 
   it('incluye los detalles del error de dominio', () => {
