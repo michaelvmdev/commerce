@@ -15,6 +15,7 @@ import { PaymentsModule } from './modules/payments/payments.module';
 import { ComplaintsModule } from './modules/complaints/complaints.module';
 import { ReturnsModule } from './modules/returns/returns.module';
 import { RetentionModule } from './modules/retention/retention.module';
+import { AlertsModule } from './modules/alerts/alerts.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
 import { ShippingModule } from './modules/shipping/shipping.module';
 import { loggerParams } from './shared/infrastructure/http/logger.config';
@@ -42,6 +43,7 @@ import { SharedModule } from './shared/shared.module';
     CartModule,
     IntegrationModule,
     RetentionModule,
+    AlertsModule,
   ],
 })
 export class AppModule {}

@@ -50,6 +50,12 @@ export const ERP_RETENTION_RULES = [
     keepDays: 0,
     description: 'Claves de idempotencia vencidas',
   },
+  {
+    code: 'staff_alert_digests',
+    action: 'delete',
+    keepDays: 365,
+    description: 'Registro de los resúmenes diarios de avisos enviados al personal',
+  },
 ] as const satisfies readonly RetentionRule[];
 
 export type ErpRetentionCode = (typeof ERP_RETENTION_RULES)[number]['code'];

@@ -147,6 +147,7 @@ erDiagram
 | `ComplaintUpdated` | e-commerce → ERP | ✅ Implementado: foto del estado de la hoja en la tienda (`in_review`, `answered`, `closed`) con respuesta, fechas y `version`; el ERP la proyecta y descarta las atrasadas |
 | `ApprovalRequested` / `ApprovalWithdrawn` | e-commerce → ERP | Solicitud de aprobación de un documento de la tienda (hoy, promociones): id de la solicitud, documento y versión, solicitante, resumen para quien aprueba, monto y % de descuento (doc 17 §3.7) |
 | `ApprovalDecided` | ERP → e-commerce | Resultado (`approved`/`rejected`/`cancelled`), si fue automática, quién decidió y su comentario |
+| `StaffAlertsReported` | e-commerce → ERP | ✅ Implementado (ADR 0005): foto diaria de los avisos al personal de la tienda (código, gravedad, permiso, título, cantidad, fecha más antigua y hasta 5 ejemplos) con `reportedAt` y `version`; el ERP guarda la más nueva y la suma al resumen por correo de cada persona según sus permisos |
 | `ApprovalPoliciesChanged` | ERP → e-commerce | Foto completa de las políticas de un tipo de documento del e-commerce (condiciones, prioridad, vigencia) con `version` |
 
 Cada evento lleva `eventId`, `eventType`, `eventVersion`, `occurredAt`, `correlationId`.

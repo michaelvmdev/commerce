@@ -201,6 +201,37 @@ model StaffTask {
   @@map("staff_tasks")
 }
 
+/// Última foto de avisos de la tienda (`StaffAlertsReported`, ADR 0005); una fila por origen.
+model StaffAlertReport {
+  source     String   @id @db.VarChar(20)
+  reportedAt DateTime @map("reported_at") @db.Timestamptz(6)
+  /// Milisegundos desde epoch de `reported_at`: se descartan fotos más viejas.
+  version    BigInt
+  alerts     Json
+  receivedAt DateTime @default(now()) @map("received_at") @db.Timestamptz(6)
+
+  @@map("staff_alert_reports")
+}
+
+/// Resumen diario de avisos por correo (ADR 0005): uno por persona y día de Lima.
+model StaffAlertDigest {
+  userId     String    @map("user_id") @db.Uuid
+  digestDate DateTime  @map("digest_date") @db.Date
+  /// sending | sent | failed
+  status     String    @db.VarChar(10)
+  alertCount Int       @map("alert_count")
+  attempts   Int       @default(1) @db.SmallInt
+  messageId  String?   @map("message_id") @db.VarChar(120)
+  lastError  String?   @map("last_error") @db.VarChar(500)
+  sentAt     DateTime? @map("sent_at") @db.Timestamptz(6)
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt  DateTime  @default(now()) @map("updated_at") @db.Timestamptz(6)
+
+  @@id([userId, digestDate])
+  @@index([digestDate])
+  @@map("staff_alert_digests")
+}
+
 model Ubigeo {
   code           String  @id @db.Char(6)
   departmentCode String  @map("department_code") @db.Char(2)

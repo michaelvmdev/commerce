@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { approvalConditionsSchema, approvalDocumentTypeSchema } from './approvals';
 import { centsSchema, currencySchema, defineEvent, itemStatusSchema, taxCategorySchema } from './envelope';
+import { staffAlertSchema } from './staff-alerts';
 
 // ─── ERP → e-commerce: catálogo (fase 1) ────────────────────────────────────
 
@@ -678,6 +679,30 @@ export const approvalPoliciesChangedV1 = defineEvent(
   }),
 );
 
+// ─── e-commerce → ERP: avisos al personal (ADR 0005) ─────────────────────────
+
+/**
+ * Foto diaria de los avisos de la tienda (todos, sin filtrar por persona): el ERP la guarda y la
+ * suma al resumen por correo de cada usuario según los permisos `ecommerce:` de sus roles. El
+ * consumidor descarta fotos con `version` menor o igual a la que ya tiene.
+ */
+export const staffAlertsReportedV1 = defineEvent(
+  'StaffAlertsReported',
+  1,
+  'ecommerce',
+  z.object({
+    reportedAt: z.iso.datetime({ offset: true }),
+    alerts: z
+      .array(staffAlertSchema.extend({ system: z.literal('ecommerce') }))
+      .max(100)
+      .refine((alerts) => alerts.every((alert) => alert.permission.startsWith('ecommerce:')), {
+        message: 'Los avisos de la tienda se atienden con permisos ecommerce:',
+      }),
+    /** Milisegundos desde epoch de `reportedAt`. */
+    version: z.int().nonnegative(),
+  }),
+);
+
 /** Registro de eventos conocidos: "Tipo@versión" → esquema. */
 export const integrationEventSchemas = {
   'ProductCreated@1': productCreatedV1,
@@ -703,6 +728,7 @@ export const integrationEventSchemas = {
   'ApprovalWithdrawn@1': approvalWithdrawnV1,
   'ApprovalDecided@1': approvalDecidedV1,
   'ApprovalPoliciesChanged@1': approvalPoliciesChangedV1,
+  'StaffAlertsReported@1': staffAlertsReportedV1,
 } as const;
 
 export type IntegrationEventKey = keyof typeof integrationEventSchemas;
@@ -729,3 +755,4 @@ export type ApprovalRequestedV1 = z.infer<typeof approvalRequestedV1>;
 export type ApprovalWithdrawnV1 = z.infer<typeof approvalWithdrawnV1>;
 export type ApprovalDecidedV1 = z.infer<typeof approvalDecidedV1>;
 export type ApprovalPoliciesChangedV1 = z.infer<typeof approvalPoliciesChangedV1>;
+export type StaffAlertsReportedV1 = z.infer<typeof staffAlertsReportedV1>;

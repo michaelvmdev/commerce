@@ -1,0 +1,94 @@
+import {
+  buildStaffAlert,
+  type StaffAlert,
+  type StaffAlertFinding,
+  type StaffAlertRule,
+} from '@commerce/contracts';
+
+/**
+ * Avisos al personal de la tienda (ADR 0005): cada regla es una consulta sobre el estado actual.
+ * La bandeja del backoffice los pide en vivo; cada mañana la foto completa va al ERP
+ * (`StaffAlertsReported`), que arma el resumen por correo de cada persona. Las hojas de
+ * reclamación se avisan desde el ERP (allí está su gestión con responsable).
+ */
+export const ECOMMERCE_ALERT_RULES = [
+  {
+    code: 'data_requests.overdue',
+    severity: 'critical',
+    permission: 'ecommerce:customers.data_requests',
+    scope: 'shared',
+    one: 'solicitud ARCO vencida sin atender',
+    many: 'solicitudes ARCO vencidas sin atender',
+  },
+  {
+    code: 'data_requests.due_soon',
+    severity: 'warning',
+    permission: 'ecommerce:customers.data_requests',
+    scope: 'shared',
+    one: 'solicitud ARCO por vencer (3 días o menos)',
+    many: 'solicitudes ARCO por vencer (3 días o menos)',
+  },
+  {
+    code: 'returns.pending_approval',
+    severity: 'warning',
+    permission: 'ecommerce:returns.manage',
+    scope: 'shared',
+    one: 'devolución por aprobar',
+    many: 'devoluciones por aprobar',
+  },
+  {
+    code: 'returns.to_refund',
+    severity: 'warning',
+    permission: 'ecommerce:payments.refund',
+    scope: 'shared',
+    one: 'devolución inspeccionada por reembolsar',
+    many: 'devoluciones inspeccionadas por reembolsar',
+  },
+  {
+    code: 'payments.disputes_open',
+    severity: 'critical',
+    permission: 'ecommerce:payments.refund',
+    scope: 'shared',
+    one: 'contracargo por defender',
+    many: 'contracargos por defender',
+  },
+  {
+    code: 'payments.refunds_unresolved',
+    severity: 'warning',
+    permission: 'ecommerce:payments.refund',
+    scope: 'shared',
+    one: 'reembolso sin confirmar o fallido',
+    many: 'reembolsos sin confirmar o fallidos',
+  },
+  {
+    code: 'payments.reconciliation_exceptions',
+    severity: 'warning',
+    permission: 'ecommerce:payments.refund',
+    scope: 'shared',
+    one: 'conciliación con Culqi con diferencias sin revisar',
+    many: 'conciliaciones con Culqi con diferencias sin revisar',
+  },
+  {
+    code: 'notifications.failed',
+    severity: 'warning',
+    permission: 'ecommerce:notifications.manage',
+    scope: 'shared',
+    one: 'correo a clientes que no se pudo enviar (7 días)',
+    many: 'correos a clientes que no se pudieron enviar (7 días)',
+  },
+  {
+    code: 'integration.outbox_parked',
+    severity: 'critical',
+    permission: 'ecommerce:integration.monitor',
+    scope: 'shared',
+    one: 'evento al ERP estacionado (no se entregó)',
+    many: 'eventos al ERP estacionados (no se entregaron)',
+  },
+] as const satisfies readonly StaffAlertRule[];
+
+export type EcommerceAlertCode = (typeof ECOMMERCE_ALERT_RULES)[number]['code'];
+
+/** Arma el aviso de la tienda (null si no hay nada que avisar). */
+export function toStaffAlert(rule: StaffAlertRule, finding: StaffAlertFinding): StaffAlert | null {
+  return buildStaffAlert('ecommerce', rule, finding);
+}

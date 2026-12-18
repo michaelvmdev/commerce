@@ -72,7 +72,8 @@ INSERT INTO permissions (code, system, description) VALUES
   ('ecommerce:reviews.moderate',          'ecommerce', 'Moderar reseñas y preguntas'),
   ('ecommerce:feedback.manage',           'ecommerce', 'Encuestas y seguimiento de NPS'),
   ('ecommerce:marketing.write',           'ecommerce', 'Plantillas, flujos y campañas'),
-  ('ecommerce:shipping_rates.write',      'ecommerce', 'Zonas, métodos y tarifas de envío')
+  ('ecommerce:shipping_rates.write',      'ecommerce', 'Zonas, métodos y tarifas de envío'),
+  ('ecommerce:integration.monitor',       'ecommerce', 'Ver eventos al ERP estacionados y fallas de integración')
 ON CONFLICT (code) DO NOTHING;
 
 -- Asignación por patrones (LIKE). El rol admin recibe todo.

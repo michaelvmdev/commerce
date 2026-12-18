@@ -26,6 +26,9 @@ const STATEMENTS: Record<ErpRetentionCode, Statement> = {
   idempotency_keys: (db, cutoff, limit) => db.$executeRaw`
     DELETE FROM idempotency_keys WHERE ctid IN (
       SELECT ctid FROM idempotency_keys WHERE expires_at < ${cutoff} LIMIT ${limit})`,
+  staff_alert_digests: (db, cutoff, limit) => db.$executeRaw`
+    DELETE FROM staff_alert_digests WHERE ctid IN (
+      SELECT ctid FROM staff_alert_digests WHERE created_at < ${cutoff} LIMIT ${limit})`,
 };
 
 @Injectable()

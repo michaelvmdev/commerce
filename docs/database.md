@@ -5,7 +5,7 @@ Dos bases PostgreSQL independientes (una por bounded context), modeladas con **P
 | Base | Proyecto | Tablas | Enums | Archivos de esquema |
 |------|----------|--------|-------|---------------------|
 | `ecommerce_db` | `back-ecommerce/prisma` | 119 | 63 | 15 (uno por módulo) |
-| `erp_db` | `back-erp/prisma` | 143 | 65 | 11 (uno o dos módulos por archivo) |
+| `erp_db` | `back-erp/prisma` | 146 | 65 | 11 (uno o dos módulos por archivo) |
 
 ## 1. Estructura
 

@@ -64,6 +64,13 @@ export const envSchema = z
      * `redis://localhost:6379`). Sin él, cada instancia cuenta en memoria (solo desarrollo).
      */
     REDIS_URL: z.url({ protocol: /^rediss?$/ }).optional(),
+    /** Correo al personal (resumen diario de avisos): Mailpit en local, Resend en Vercel, o solo log. */
+    EMAIL_TRANSPORT: z.enum(['mailpit', 'resend', 'log']).default('mailpit'),
+    EMAIL_FROM: z.string().min(3).default('ERP <no-reply@localhost>'),
+    MAILPIT_URL: z.url({ protocol: /^https?$/ }).default('http://localhost:8025'),
+    RESEND_API_KEY: z.string().min(1).optional(),
+    /** URL del backoffice (`front-erp`): los correos enlazan a su bandeja de avisos. */
+    BACKOFFICE_URL: z.url({ protocol: /^https?$/ }).default('http://localhost:3003'),
   })
   .superRefine((env, ctx) => {
     if (env.ECOMMERCE_EVENTS_URL !== undefined && env.INTEGRATION_EVENTS_SECRET === undefined) {
@@ -84,6 +91,22 @@ export function validateEnv(raw: Record<string, unknown>): Env {
     throw new Error(`Configuración de entorno inválida:\n${problems}`);
   }
   return parsed.data;
+}
+
+function emailConfig(env: Env): AppConfig['email'] {
+  switch (env.EMAIL_TRANSPORT) {
+    case 'resend':
+      if (env.RESEND_API_KEY === undefined) {
+        throw new Error(
+          'Configuración de entorno inválida:\n  - RESEND_API_KEY: requerido con EMAIL_TRANSPORT=resend',
+        );
+      }
+      return { transport: 'resend', from: env.EMAIL_FROM, resendApiKey: env.RESEND_API_KEY };
+    case 'mailpit':
+      return { transport: 'mailpit', from: env.EMAIL_FROM, mailpitUrl: env.MAILPIT_URL };
+    case 'log':
+      return { transport: 'log', from: env.EMAIL_FROM };
+  }
 }
 
 /** IP del cliente y límite por IP (comunes a todos los endpoints públicos). */
@@ -130,6 +153,13 @@ export class AppConfig {
   readonly billing: {
     readonly submitAfterIssue: boolean;
   };
+  readonly email:
+    | { readonly transport: 'mailpit'; readonly from: string; readonly mailpitUrl: string }
+    | { readonly transport: 'resend'; readonly from: string; readonly resendApiKey: string }
+    | { readonly transport: 'log'; readonly from: string };
+  /** URL base del backoffice para los enlaces de los correos. */
+  readonly backofficeUrl: string;
+
   readonly clientIp: {
     /** En Vercel: la IP sale de `x-vercel-forwarded-for` (Vercel descarta la que mande el cliente). */
     readonly trustVercel: boolean;
@@ -175,6 +205,8 @@ export class AppConfig {
       cronSecret: env.CRON_SECRET ?? null,
     };
     this.billing = { submitAfterIssue: env.BILLING_SUBMIT_AFTER_ISSUE };
+    this.email = emailConfig(env);
+    this.backofficeUrl = env.BACKOFFICE_URL;
     const edge = edgeConfig(env);
     this.clientIp = edge.clientIp;
     this.rateLimit = edge.rateLimit;

@@ -20,6 +20,8 @@ import {
   refundCompletedV1,
   returnRequestedV1,
   parseIntegrationEvent,
+  staffAlertSchema,
+  staffAlertsReportedV1,
   verifyIntegrationWebhook,
 } from '@commerce/contracts';
 import { DeleteFile, GetFileContent, UploadFile } from '@commerce/files';
@@ -37,6 +39,7 @@ import {
   type CreatedStaffUser,
 } from '../src/modules/iam/application/user-administration';
 import { base32Decode, totpAt } from '../src/modules/iam/infrastructure/security/totp';
+import { EMAIL_SENDER, type EmailMessage } from '../src/shared/application/email';
 import { PrismaService } from '../src/shared/infrastructure/prisma/prisma.service';
 import { startTestDatabase, type TestDatabase } from './support/database';
 import { orderCancelled, orderPaid } from './support/ecommerce-orders';
@@ -51,6 +54,8 @@ describe('ERP API (e2e con PostgreSQL real)', () => {
   let db: TestDatabase;
   let storageDir: string;
   let receiver: Awaited<ReturnType<typeof startEventReceiver>>;
+  /** Correos al personal (resumen diario de avisos). */
+  const sentEmails: EmailMessage[] = [];
 
   beforeAll(async () => {
     db = await startTestDatabase();
@@ -73,11 +78,21 @@ describe('ERP API (e2e con PostgreSQL real)', () => {
       // Supertest llega por loopback (exento); el límite por IP se prueba con la IP que informa el BFF.
       BFF_PROXY_SECRET,
       RATE_LIMIT_ALLOWLIST: '127.0.0.1,::1',
+      EMAIL_TRANSPORT: 'log',
     });
     // Import dinámico: ConfigModule.forRoot valida el entorno al cargar AppModule,
     // así que debe ocurrir después de apuntar DATABASE_URL al contenedor.
     const { AppModule } = await import('../src/app.module.js');
-    const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
+    const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
+      .overrideProvider(EMAIL_SENDER)
+      .useValue({
+        provider: 'test',
+        send: (message: EmailMessage) => {
+          sentEmails.push(message);
+          return Promise.resolve({ messageId: `msg-${sentEmails.length}` });
+        },
+      })
+      .compile();
     app = moduleRef.createNestApplication({ bufferLogs: true, rawBody: true });
     configureApp(app, 'Commerce ERP API');
     await app.init();
@@ -3505,6 +3520,210 @@ describe('ERP API (e2e con PostgreSQL real)', () => {
 
       await expect(prisma().complaintAction.deleteMany({ where: { caseId } })).rejects.toThrow();
       expect(await prisma().complaintAction.count({ where: { caseId } })).toBe(5);
+    });
+  });
+
+  describe('avisos al personal (bandeja y resumen diario, ADR 0005)', () => {
+    const prisma = () => app.get(PrismaService);
+    const admin = () => ({ Authorization: `Bearer ${adminToken}` });
+    const DIGEST = '/api/v1/internal/staff-alerts/digest';
+    const PARKED_ID = '0193a1b2-c3d4-7e5f-8a6b-0000000a1e01';
+    let agentToken = '';
+    const agent = () => ({ Authorization: `Bearer ${agentToken}` });
+
+    async function deliver(event: { eventId: string }, status = 200) {
+      const raw = JSON.stringify(event);
+      const headers = await integrationWebhookHeaders({
+        id: event.eventId,
+        timestamp: Math.floor(Date.now() / 1000),
+        body: raw,
+        secret: EVENTS_SECRET,
+      });
+      return http()
+        .post('/api/v1/integration/ecommerce-events')
+        .set(headers)
+        .set('Content-Type', 'application/json')
+        .send(raw)
+        .expect(status);
+    }
+
+    const report = (eventId: string, reportedAt: Date) =>
+      createIntegrationEvent(
+        staffAlertsReportedV1,
+        { eventId, occurredAt: reportedAt },
+        {
+          reportedAt: reportedAt.toISOString(),
+          version: reportedAt.getTime(),
+          alerts: [
+            {
+              code: 'returns.pending_approval',
+              system: 'ecommerce',
+              severity: 'warning',
+              permission: 'ecommerce:returns.manage',
+              title: '2 devoluciones por aprobar',
+              count: 2,
+              oldestAt: reportedAt.toISOString(),
+              items: [{ id: 'r-1', label: 'Devolución #7 · pedido #10031', at: reportedAt.toISOString() }],
+            },
+          ],
+        },
+      );
+
+    afterAll(async () => {
+      await prisma().outboxEvent.deleteMany({ where: { id: PARKED_ID } });
+    });
+
+    it('prepara una hoja vencida, un evento estacionado y quien atiende reclamos', async () => {
+      await deliver(
+        createIntegrationEvent(
+          complaintFiledV1,
+          { eventId: '0193a1b2-c3d4-7e5f-8a6b-0000000a1e11', occurredAt: new Date() },
+          {
+            complaintId: '0193a1b2-c3d4-7e5f-8a6b-0000000a1e12',
+            code: '2026-000777',
+            kind: 'grievance',
+            consumer: {
+              name: 'Pedro Avisos',
+              documentType: 'dni',
+              documentNumber: '41234567',
+              address: 'Jr. Cusco 456, Lima',
+              phone: null,
+              email: 'pedro@example.com',
+              isMinor: false,
+              guardianName: null,
+            },
+            good: {
+              type: 'service',
+              description: 'Atención',
+              amountClaimedCents: null,
+              orderNumber: null,
+              orderId: null,
+            },
+            detail: 'No me respondieron',
+            consumerRequest: 'Respuesta',
+            responseChannel: 'email',
+            filedAt: new Date().toISOString(),
+            dueOn: limaDate(new Date(Date.now() - 3 * 86_400_000)),
+          },
+        ),
+      );
+      await prisma().outboxEvent.create({
+        data: {
+          id: PARKED_ID,
+          aggregateType: 'product',
+          aggregateId: 'p-avisos',
+          eventType: 'ProductUpdated',
+          payload: {},
+          occurredAt: new Date(Date.now() - 86_400_000),
+          attempts: 10,
+          lastError: 'HTTP 500',
+        },
+      });
+      const created = await http()
+        .post('/api/v1/users')
+        .set(admin())
+        .send({ email: 'avisos@empresa.pe', fullName: 'Ana Avisos', roles: ['customer_service'] })
+        .expect(201);
+      const login = await http()
+        .post('/api/v1/auth/login')
+        .send({ email: 'avisos@empresa.pe', password: created.body.temporaryPassword })
+        .expect(200);
+      agentToken = (
+        await http()
+          .post('/api/v1/auth/password')
+          .set({ Authorization: `Bearer ${login.body.accessToken}` })
+          .send({ currentPassword: created.body.temporaryPassword, newPassword: 'el sol sale por el este' })
+          .expect(200)
+      ).body.accessToken;
+    });
+
+    it('la bandeja muestra a cada uno lo que puede atender, ordenado por gravedad', async () => {
+      const mine = await http().get('/api/v1/staff-alerts').expect(401);
+      expect(mine.body.status).toBe(401);
+      const own = await http().get('/api/v1/staff-alerts').set(agent()).expect(200);
+      expect(own.body.alerts.map((a: { code: string }) => a.code)).toEqual(
+        expect.arrayContaining(['complaints.overdue', 'complaints.unassigned']),
+      );
+      expect(
+        own.body.alerts.every((a: { permission: string }) => a.permission === 'erp:complaints.manage'),
+      ).toBe(true);
+      const overdue = own.body.alerts.find((a: { code: string }) => a.code === 'complaints.overdue');
+      expect(overdue.items).toEqual(
+        expect.arrayContaining([expect.objectContaining({ label: '2026-000777 · Pedro Avisos' })]),
+      );
+
+      // El administrador tiene todos los permisos: corre todas las consultas del ERP.
+      const all = await http().get('/api/v1/staff-alerts').set(admin()).expect(200);
+      for (const alert of all.body.alerts) expect(staffAlertSchema.safeParse(alert).success).toBe(true);
+      const severities = all.body.alerts.map((a: { severity: string }) =>
+        ['critical', 'warning', 'info'].indexOf(a.severity),
+      );
+      expect(severities).toEqual([...severities].sort((a: number, b: number) => a - b));
+      expect(
+        all.body.alerts.find((a: { code: string }) => a.code === 'integration.outbox_parked'),
+      ).toMatchObject({
+        severity: 'critical',
+        items: expect.arrayContaining([
+          expect.objectContaining({ id: PARKED_ID, label: 'ProductUpdated · product p-avisos' }),
+        ]),
+      });
+    });
+
+    it('guarda la foto de avisos de la tienda solo si es más nueva', async () => {
+      const now = new Date();
+      const first = report('0193a1b2-c3d4-7e5f-8a6b-0000000a1e21', now);
+      expect((await deliver(first)).body.outcome).toBe('applied');
+      expect((await deliver(first)).body.outcome).toBe('duplicate');
+      const older = report('0193a1b2-c3d4-7e5f-8a6b-0000000a1e22', new Date(now.getTime() - 60_000));
+      expect((await deliver(older)).body.outcome).toBe('stale');
+      const stored = await prisma().staffAlertReport.findUniqueOrThrow({ where: { source: 'ecommerce' } });
+      expect(Number(stored.version)).toBe(now.getTime());
+    });
+
+    it('el resumen diario manda a cada uno sus avisos del ERP y de la tienda, una vez al día', async () => {
+      await http().get(DIGEST).expect(401);
+      sentEmails.length = 0;
+      const run = await http().get(DIGEST).set('Authorization', `Bearer ${CRON_SECRET}`).expect(200);
+      expect(run.body).toMatchObject({ date: limaDate(new Date()), storeReport: 'fresh', failed: 0 });
+      expect(run.body.sent).toBeGreaterThanOrEqual(2);
+
+      const toAgent = sentEmails.find((m) => m.to === 'avisos@empresa.pe')!;
+      expect(toAgent.subject).toMatch(/^Avisos del \d{2}\/\d{2}\/\d{4}: \d+ por atender \(\d+ crític/);
+      expect(toAgent.text).toContain('2026-000777 · Pedro Avisos');
+      expect(toAgent.text).toContain('2 devoluciones por aprobar (Tienda)');
+      expect(toAgent.text).not.toContain('estacionado');
+      expect(toAgent.idempotencyKey).toMatch(/^staff-digest:[0-9a-f-]{36}:\d{4}-\d{2}-\d{2}$/);
+      expect(toAgent.text).toContain('http://localhost:3003/avisos');
+
+      const adminUser = await prisma().user.findFirstOrThrow({
+        where: { roles: { some: { role: { code: 'admin' } } } },
+        orderBy: { createdAt: 'asc' },
+      });
+      const toAdmin = sentEmails.find((m) => m.to === adminUser.email)!;
+      expect(toAdmin.text).toContain('evento a la tienda estacionado');
+
+      const digests = await prisma().staffAlertDigest.findMany({ where: { status: 'sent' } });
+      expect(digests).toHaveLength(run.body.sent);
+
+      const again = await http().get(DIGEST).set('Authorization', `Bearer ${CRON_SECRET}`).expect(200);
+      expect(again.body.sent).toBe(0);
+    });
+
+    it('sin foto reciente de la tienda, avisa a los administradores y no manda avisos viejos', async () => {
+      await prisma().staffAlertReport.update({
+        where: { source: 'ecommerce' },
+        data: { reportedAt: new Date(Date.now() - 3 * 86_400_000) },
+      });
+      await prisma().staffAlertDigest.deleteMany({});
+      sentEmails.length = 0;
+      const run = await http().get(DIGEST).set('Authorization', `Bearer ${CRON_SECRET}`).expect(200);
+      expect(run.body.storeReport).toBe('stale');
+      const toAgent = sentEmails.find((m) => m.to === 'avisos@empresa.pe')!;
+      expect(toAgent.text).not.toContain('devoluciones por aprobar');
+      expect(
+        sentEmails.some((m) => m.text.includes('La tienda no envía su reporte de avisos desde el')),
+      ).toBe(true);
+      expect(toAgent.text).not.toContain('La tienda no envía');
     });
   });
 

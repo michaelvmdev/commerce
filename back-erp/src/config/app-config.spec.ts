@@ -30,6 +30,28 @@ describe('validateEnv / AppConfig', () => {
     );
   });
 
+  it('correo al personal: Mailpit por defecto, Resend con su llave o solo log', () => {
+    const config = new AppConfig(validateEnv(required));
+    expect(config.email).toEqual({
+      transport: 'mailpit',
+      from: 'ERP <no-reply@localhost>',
+      mailpitUrl: 'http://localhost:8025',
+    });
+    expect(config.backofficeUrl).toBe('http://localhost:3003');
+    expect(
+      new AppConfig(
+        validateEnv({ ...required, EMAIL_TRANSPORT: 'resend', RESEND_API_KEY: 're_1', EMAIL_FROM: 'a@b.pe' }),
+      ).email,
+    ).toEqual({ transport: 'resend', from: 'a@b.pe', resendApiKey: 're_1' });
+    expect(new AppConfig(validateEnv({ ...required, EMAIL_TRANSPORT: 'log' })).email).toEqual({
+      transport: 'log',
+      from: 'ERP <no-reply@localhost>',
+    });
+    expect(() => new AppConfig(validateEnv({ ...required, EMAIL_TRANSPORT: 'resend' }))).toThrow(
+      /RESEND_API_KEY/,
+    );
+  });
+
   it('aplica valores por defecto seguros', () => {
     const config = new AppConfig(validateEnv(required));
     expect(config.port).toBe(3002);

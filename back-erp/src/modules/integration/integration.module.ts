@@ -37,6 +37,8 @@ import { ReturnRequestedEvents } from '../returns/application/return-commands';
 import { ReturnsModule } from '../returns/returns.module';
 import { ComplaintEvents } from '../complaints/application/complaint-commands';
 import { ComplaintsModule } from '../complaints/complaints.module';
+import { AlertsModule } from '../alerts/alerts.module';
+import { StaffAlertReportEvents } from '../alerts/application/staff-alerts';
 import { ReceiveEcommerceEvent } from './application/receive-ecommerce-event';
 import { EcommerceEventsController } from './infrastructure/http/ecommerce-events.controller';
 
@@ -57,6 +59,7 @@ const vercelBackgroundTasks: BackgroundTasks = { run: (task) => void waitUntil(t
     ReturnsModule,
     ReceivablesModule,
     ComplaintsModule,
+    AlertsModule,
   ],
   controllers: [OutboxRelayController, EcommerceEventsController],
   providers: [
@@ -71,13 +74,15 @@ const vercelBackgroundTasks: BackgroundTasks = { run: (task) => void waitUntil(t
         ReceivableEvents,
         ComplaintEvents,
         CustomerPrivacyEvents,
+        StaffAlertReportEvents,
       ],
       // Orden de reparto: ventas antes que inventario (la cancelación de algo despachado se
       // rechaza sin liberar stock; el pago crea el pedido y asigna almacén, y luego inventario
       // confirma lo que quedó como reserva de red) y facturación al final (necesita el pedido de
       // venta; si falla, lo anterior ya quedó hecho y el reintento lo ve como repetido). Cobros
       // (cuenta por cobrar a Culqi) usa el pedido de venta para enlazar el cargo. Reclamos y la
-      // anonimización de clientes (`CustomerAnonymized`) no comparten eventos con los demás.
+      // anonimización de clientes (`CustomerAnonymized`) y la foto de avisos de la tienda
+      // (`StaffAlertsReported`) no comparten eventos con los demás.
       useFactory: (
         approvals: EcommerceApprovalEvents,
         sales: SalesOrderEvents,
@@ -87,6 +92,7 @@ const vercelBackgroundTasks: BackgroundTasks = { run: (task) => void waitUntil(t
         receivables: ReceivableEvents,
         complaints: ComplaintEvents,
         privacy: CustomerPrivacyEvents,
+        alerts: StaffAlertReportEvents,
       ) =>
         new ReceiveEcommerceEvent([
           approvals,
@@ -97,6 +103,7 @@ const vercelBackgroundTasks: BackgroundTasks = { run: (task) => void waitUntil(t
           receivables,
           complaints,
           privacy,
+          alerts,
         ]),
     },
     { provide: OUTBOX_STORE, useClass: PrismaOutboxStore },

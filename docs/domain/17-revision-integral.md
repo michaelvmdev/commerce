@@ -256,7 +256,7 @@ Implica mover `reviews`, `feedback`, `loyalty` y B2B de la fase 4 a la 5 (antes 
 | **Contingencia del PSE** | Si el PSE falla, los pedidos siguen; los comprobantes quedan en cola con reintentos y alerta si superan N horas sin emitirse (riesgo de plazos de SUNAT) |
 | **Empresa única** | Declarar explícitamente: un solo RUC. Multiempresa fuera de alcance (ADR) |
 | **Cookies y consentimiento de analítica** | Banner con opción de rechazar tan visible como aceptar (patrones oscuros, doc 10); registrar el consentimiento |
-| **Notificaciones internas del personal** | Bandeja en el backoffice (tareas: aprobaciones pendientes, reclamos por vencer, excepciones de match, detracciones por vencer) |
+| **Notificaciones internas del personal** | Bandeja en el backoffice (tareas: aprobaciones pendientes, reclamos por vencer, excepciones de match, detracciones por vencer). ✅ Implementado (ADR 0005, `alerts` en ambos backends): avisos calculados al consultar, filtrados por permisos, y resumen diario por correo desde el ERP; quedan las excepciones de match y las detracciones (fase 4) |
 
 ---
 

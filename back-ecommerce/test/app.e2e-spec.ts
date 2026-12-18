@@ -18,6 +18,8 @@ import {
   shipmentDispatchedV1,
   parseIntegrationEvent,
   verifyIntegrationWebhook,
+  staffAlertSchema,
+  staffAlertsReportedV1,
 } from '@commerce/contracts';
 import { DeleteFile, GetFileContent, UploadFile } from '@commerce/files';
 import { UUID_PATTERN, unwrap } from '@commerce/kernel';
@@ -4725,6 +4727,96 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
         .expect(200);
       expect(await prisma().outboxEvent.count({ where: { eventType: 'CustomerAnonymized' } })).toBe(before);
       await http().get(`${BASE}/0193a1b2-c3d4-7e5f-8a6b-0000000aa999`).set(as(officer)).expect(404);
+    });
+  });
+
+  describe('avisos al personal (bandeja y foto diaria para el ERP, ADR 0005)', () => {
+    const prisma = () => app.get(PrismaService);
+    const PARKED_ID = '0193a1b2-c3d4-7e5f-8a6b-0000000a1e31';
+    const REPORT = '/api/v1/internal/staff-alerts/report';
+    let reportEventId = '';
+
+    beforeAll(async () => {
+      await prisma().outboxEvent.create({
+        data: {
+          id: PARKED_ID,
+          aggregateType: 'order',
+          aggregateId: 'o-avisos',
+          eventType: 'OrderPaid',
+          payload: {},
+          occurredAt: new Date(Date.now() - 86_400_000),
+          attempts: 10,
+          lastError: 'HTTP 500',
+        },
+      });
+    });
+
+    afterAll(async () => {
+      await prisma().outboxEvent.deleteMany({
+        where: { id: { in: [PARKED_ID, reportEventId].filter(Boolean) } },
+      });
+    });
+
+    it('la bandeja exige el JWT del personal y muestra solo lo de sus permisos', async () => {
+      await http().get('/api/v1/backoffice/staff-alerts').expect(401);
+      const none = await http()
+        .get('/api/v1/backoffice/staff-alerts')
+        .set('Authorization', `Bearer ${await issuer.sign({ permissions: ['ecommerce:catalog.write'] })}`)
+        .expect(200);
+      expect(none.body.alerts).toEqual([]);
+
+      const monitor = await http()
+        .get('/api/v1/backoffice/staff-alerts')
+        .set(
+          'Authorization',
+          `Bearer ${await issuer.sign({ permissions: ['ecommerce:integration.monitor'] })}`,
+        )
+        .expect(200);
+      expect(monitor.body.alerts).toEqual([
+        expect.objectContaining({
+          code: 'integration.outbox_parked',
+          system: 'ecommerce',
+          severity: 'critical',
+          items: expect.arrayContaining([
+            expect.objectContaining({ id: PARKED_ID, label: 'OrderPaid · order o-avisos' }),
+          ]),
+        }),
+      ]);
+    });
+
+    it('con todos los permisos corre todas las consultas y respeta el contrato', async () => {
+      const all = await http()
+        .get('/api/v1/backoffice/staff-alerts')
+        .set(
+          'Authorization',
+          `Bearer ${await issuer.sign({
+            permissions: [
+              'ecommerce:customers.data_requests',
+              'ecommerce:returns.manage',
+              'ecommerce:payments.refund',
+              'ecommerce:notifications.manage',
+              'ecommerce:integration.monitor',
+            ],
+          })}`,
+        )
+        .expect(200);
+      for (const alert of all.body.alerts) expect(staffAlertSchema.safeParse(alert).success).toBe(true);
+      const order = all.body.alerts.map((a: { severity: string }) =>
+        ['critical', 'warning', 'info'].indexOf(a.severity),
+      );
+      expect(order).toEqual([...order].sort((a: number, b: number) => a - b));
+    });
+
+    it('el Cron escribe en el outbox la foto completa para el ERP', async () => {
+      await http().get(REPORT).expect(401);
+      const res = await http().get(REPORT).set('Authorization', `Bearer ${CRON_SECRET}`).expect(200);
+      expect(res.body.alerts).toBeGreaterThanOrEqual(1);
+      reportEventId = res.body.eventId;
+      const row = await prisma().outboxEvent.findUniqueOrThrow({ where: { id: reportEventId } });
+      expect(row).toMatchObject({ eventType: 'StaffAlertsReported', eventVersion: 1, publishedAt: null });
+      const payload = staffAlertsReportedV1.shape.payload.parse(row.payload);
+      expect(payload.reportedAt).toBe(res.body.reportedAt);
+      expect(payload.alerts.map((a) => a.code)).toContain('integration.outbox_parked');
     });
   });
 
