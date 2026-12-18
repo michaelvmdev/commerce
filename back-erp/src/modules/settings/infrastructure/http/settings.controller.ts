@@ -1,11 +1,38 @@
-import { Body, Controller, Get, NotFoundException, Param, Put, Query } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, NotFoundException, Param, Post, Put, Query } from '@nestjs/common';
 import { CommandBus, QueryBus } from '@nestjs/cqrs';
-import { ApiOkResponse, ApiProperty, ApiPropertyOptional, ApiTags } from '@nestjs/swagger';
-import { IsEmail, IsIn, IsOptional, IsString, IsUrl, Length, Matches, MaxLength } from 'class-validator';
+import {
+  ApiCreatedResponse,
+  ApiOkResponse,
+  ApiProperty,
+  ApiPropertyOptional,
+  ApiTags,
+} from '@nestjs/swagger';
+import {
+  IsDefined,
+  IsEmail,
+  IsIn,
+  IsOptional,
+  IsString,
+  IsUrl,
+  Length,
+  Matches,
+  MaxLength,
+  ValidateIf,
+} from 'class-validator';
 import { type DomainError, type Result } from '@commerce/kernel';
-import { RequirePermissions, StaffAuth } from '../../../../shared/infrastructure/auth/staff-auth';
+import { type AuthenticatedStaff } from '../../../../shared/application/auth';
+import {
+  CurrentStaff,
+  RequirePermissions,
+  StaffAuth,
+} from '../../../../shared/infrastructure/auth/staff-auth';
 import { unwrapOrThrow } from '../../../../shared/infrastructure/http/problem-details';
 import { GetCompanyQuery, UpdateCompanyCommand } from '../../application/company';
+import {
+  CreateSettingVersionCommand,
+  type EcommerceSyncResult,
+  PublishEcommerceSettingsCommand,
+} from '../../application/setting-versions';
 import { type CompanyProfile } from '../../domain/company';
 import {
   GetEffectiveSettingQuery,
@@ -100,10 +127,40 @@ class CompanyDto {
   website?: string | null;
 }
 
+class SettingVersionDto {
+  @ApiProperty({
+    description:
+      'Parámetro tributario: número ≥ 0 (o texto decimal "0.18") u objeto JSON. Política: cualquier JSON.',
+    example: 0.18,
+  })
+  @IsDefined()
+  value!: unknown;
+
+  @ApiProperty({ example: '2027-01-01', description: 'Desde cuándo rige (fecha de Lima, hoy o después)' })
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'validFrom debe tener el formato YYYY-MM-DD' })
+  validFrom!: string;
+
+  @ApiPropertyOptional({ nullable: true, type: String, description: 'Último día de vigencia (inclusivo)' })
+  @IsOptional()
+  @ValidateIf((_, v) => v !== null)
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'validTo debe tener el formato YYYY-MM-DD' })
+  validTo?: string | null;
+
+  @ApiProperty({ description: 'Motivo del cambio (queda en la auditoría)', maxLength: 500 })
+  @IsString()
+  @Length(3, 500)
+  notes!: string;
+}
+
+class EcommerceSyncResponseDto {
+  @ApiProperty({ type: [String], example: ['igv_rate', 'return_window_days'] }) keys!: string[];
+  @ApiProperty({ description: 'Si se enviaron los datos de la empresa' }) company!: boolean;
+}
+
 /**
  * Lectura de parámetros vigentes y de los datos de la empresa: cualquier persona del personal
- * autenticada. Los datos de la empresa los edita `erp:settings.manage`; la escritura de
- * parámetros (con aprobación) llega en una próxima iteración.
+ * autenticada. Los datos de la empresa y las versiones de parámetros los edita
+ * `erp:settings.manage`, con auditoría; lo que usa la tienda se le envía por eventos.
  */
 @ApiTags('settings')
 @StaffAuth()
@@ -125,19 +182,60 @@ export class SettingsController {
   @Put('company')
   @RequirePermissions('erp:settings.manage')
   @ApiOkResponse({ type: CompanyDto })
-  async updateCompany(@Body() body: CompanyDto): Promise<CompanyProfile> {
+  async updateCompany(
+    @Body() body: CompanyDto,
+    @CurrentStaff() staff: AuthenticatedStaff,
+  ): Promise<CompanyProfile> {
     const result: Result<CompanyProfile, DomainError> = await this.commandBus.execute(
-      new UpdateCompanyCommand({
-        ruc: body.ruc,
-        legalName: body.legalName,
-        tradeName: body.tradeName ?? null,
-        fiscalAddress: body.fiscalAddress,
-        email: body.email ?? null,
-        phone: body.phone ?? null,
-        website: body.website ?? null,
-      }),
+      new UpdateCompanyCommand(
+        {
+          ruc: body.ruc,
+          legalName: body.legalName,
+          tradeName: body.tradeName ?? null,
+          fiscalAddress: body.fiscalAddress,
+          email: body.email ?? null,
+          phone: body.phone ?? null,
+          website: body.website ?? null,
+        },
+        staff.userId,
+      ),
     );
     return unwrapOrThrow(result);
+  }
+
+  @Post('ecommerce-sync')
+  @HttpCode(200)
+  @RequirePermissions('erp:settings.manage')
+  @ApiOkResponse({
+    type: EcommerceSyncResponseDto,
+    description: 'Reenvía a la tienda sus parámetros y la empresa',
+  })
+  ecommerceSync(): Promise<EcommerceSyncResult> {
+    return this.commandBus.execute(new PublishEcommerceSettingsCommand());
+  }
+
+  @Post(':kind/:key/versions')
+  @RequirePermissions('erp:settings.manage')
+  @ApiCreatedResponse({ type: SettingResponseDto, description: 'Versión programada' })
+  async createVersion(
+    @Param() params: SettingParamsDto,
+    @Body() body: SettingVersionDto,
+    @CurrentStaff() staff: AuthenticatedStaff,
+  ): Promise<SettingResponseDto> {
+    const result: Result<Setting, DomainError> = await this.commandBus.execute(
+      new CreateSettingVersionCommand(
+        {
+          kind: params.kind,
+          key: params.key,
+          value: body.value,
+          validFrom: body.validFrom,
+          validTo: body.validTo ?? null,
+          notes: body.notes,
+        },
+        staff.userId,
+      ),
+    );
+    return SettingResponseDto.from(unwrapOrThrow(result));
   }
 
   @Get('effective')

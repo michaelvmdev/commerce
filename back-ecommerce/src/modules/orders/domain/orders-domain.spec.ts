@@ -199,6 +199,12 @@ function input(overrides: Partial<PlaceOrderInput> = {}): PlaceOrderInput {
 }
 
 describe('Order.place', () => {
+  it('vence según el plazo de pago vigente (política del ERP)', () => {
+    const order = value(Order.place(input({ paymentWindowMinutes: 45 })));
+    expect(order.expiresAt).toEqual(new Date(NOW.getTime() + 45 * 60_000));
+    expect(order.placedAt).toEqual(NOW);
+  });
+
   it('congela líneas, descuentos prorrateados, IGV por línea, envío y canjes', () => {
     const order = value(Order.place(input()));
     const props = order.snapshot();

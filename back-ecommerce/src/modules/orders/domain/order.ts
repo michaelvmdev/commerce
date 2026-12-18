@@ -244,6 +244,8 @@ export interface PlaceOrderInput {
   readonly customerNote: string | null;
   readonly client: ClientContext;
   readonly now: Date;
+  /** Minutos para pagar (política del ERP vigente); por defecto `PAYMENT_WINDOW_MINUTES`. */
+  readonly paymentWindowMinutes?: number;
   /** Ids para las líneas, ajustes y eventos. */
   readonly nextId: () => string;
 }
@@ -432,7 +434,9 @@ export class Order extends AggregateRoot {
       customerNote: note.length === 0 ? null : note,
       client: input.client,
       placedAt: input.now,
-      expiresAt: new Date(input.now.getTime() + PAYMENT_WINDOW_MINUTES * 60_000),
+      expiresAt: new Date(
+        input.now.getTime() + (input.paymentWindowMinutes ?? PAYMENT_WINDOW_MINUTES) * 60_000,
+      ),
       paidAt: null,
       cancelledAt: null,
       cancelReason: null,
@@ -445,6 +449,10 @@ export class Order extends AggregateRoot {
   }
 
   // ─── Lectura ────────────────────────────────────────────────────────────────
+
+  get placedAt(): Date {
+    return this.props.placedAt;
+  }
 
   get number(): number {
     return this.props.number;

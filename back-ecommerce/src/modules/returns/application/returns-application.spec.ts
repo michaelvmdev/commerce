@@ -269,6 +269,7 @@ function setup() {
   const orderRepo = orders as unknown as OrderRepository;
   const shipmentStore = shipments as unknown as OrderShipmentStore;
   const resolution = new ReturnResolution(returns, ids);
+  const policies = { returnWindowDays: async () => 30, paymentWindowMinutes: async () => 30 };
   return {
     orders,
     shipments,
@@ -276,7 +277,7 @@ function setup() {
     refunds,
     notifier,
     resolution,
-    options: new GetReturnOptionsHandler(orderRepo, guests, shipmentStore, returns, reasons, clock),
+    options: new GetReturnOptionsHandler(orderRepo, guests, shipmentStore, returns, reasons, policies, clock),
     request: new RequestReturnHandler(
       orderRepo,
       guests,
@@ -284,6 +285,7 @@ function setup() {
       returns,
       reasons,
       notifications,
+      policies,
       ids,
       clock,
     ),

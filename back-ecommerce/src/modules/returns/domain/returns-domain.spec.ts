@@ -76,6 +76,7 @@ const order: ReturnableOrder = {
   ],
   shippingNetCents: 1000,
   shippingTaxCents: 153,
+  windowDays: 30,
 };
 
 const delivered: DeliveredShipment[] = [
@@ -163,6 +164,13 @@ describe('Qué se puede devolver', () => {
     expect(
       returnableLines(order, delivered, [], new Date('2027-01-10T04:00:00Z'))[0]?.notReturnableReason,
     ).toBe(null);
+  });
+
+  it('el plazo es el del pedido (política vigente al comprarlo)', () => {
+    const short = { ...order, windowDays: 7 };
+    // Entregado el 10/12: con 7 días, el 20/12 ya venció; con 30 sigue en plazo.
+    expect(returnableLines(short, delivered, [], NOW)[0]?.notReturnableReason).toBe('window_expired');
+    expect(returnableLines(order, delivered, [], NOW)[0]?.notReturnableReason).toBe(null);
   });
 
   it('lo que está todo en devoluciones vigentes ya no se devuelve; lo rechazado o cancelado se libera', () => {

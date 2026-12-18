@@ -30,9 +30,9 @@ import {
 } from '../../orders/application/ports';
 import { type Order } from '../../orders/domain/order';
 import { ReturnRefundSucceeded } from '../../payments/application/settlement';
+import { STORE_POLICIES, type StorePolicies } from '../../../shared/application/store-policies';
 import {
   type DeliveredShipment,
-  RETURN_WINDOW_DAYS,
   type ReturnableLine,
   returnableLines,
   type ReturnableOrder,
@@ -64,7 +64,7 @@ const versionMismatch = (currentVersion: number) =>
   );
 
 /** Lo que una devolución necesita del pedido (contrato congelado: precios, IGV, envío). */
-export function returnableOrder(order: Order): ReturnableOrder {
+export function returnableOrder(order: Order, windowDays: number): ReturnableOrder {
   const s = order.snapshot();
   const linesTax = s.lines.reduce((sum, line) => sum + line.taxCents, 0);
   return {
@@ -88,6 +88,7 @@ export function returnableOrder(order: Order): ReturnableOrder {
     })),
     shippingNetCents: Math.max(s.shippingLine.priceCents - s.shippingLine.discountCents, 0),
     shippingTaxCents: Math.max(s.totals.taxCents - linesTax, 0),
+    windowDays,
   };
 }
 
@@ -128,13 +129,14 @@ export class GetReturnOptionsHandler implements IQueryHandler<
     @Inject(ORDER_SHIPMENT_STORE) private readonly shipments: OrderShipmentStore,
     @Inject(RETURN_REPOSITORY) private readonly returns: ReturnRepository,
     @Inject(RETURN_REASONS) private readonly reasons: ReturnReasons,
+    @Inject(STORE_POLICIES) private readonly policies: StorePolicies,
     @Inject(CLOCK) private readonly clock: Clock,
   ) {}
 
   async execute({ orderId, requester }: GetReturnOptionsQuery): Promise<Result<ReturnOptions, DomainError>> {
     const order = await loadOrderFor(this.orders, this.guests, orderId, requester);
     if (!order.ok) return order;
-    const source = returnableOrder(order.value);
+    const source = returnableOrder(order.value, await this.policies.returnWindowDays(order.value.placedAt));
     const lines = source.paid
       ? returnableLines(
           source,
@@ -146,7 +148,7 @@ export class GetReturnOptionsHandler implements IQueryHandler<
     return ok({
       orderId,
       orderNumber: source.number,
-      windowDays: RETURN_WINDOW_DAYS,
+      windowDays: source.windowDays,
       lines,
       reasons: await this.reasons.list(),
     });
@@ -184,6 +186,7 @@ export class RequestReturnHandler implements ICommandHandler<
     @Inject(RETURN_REPOSITORY) private readonly returns: ReturnRepository,
     @Inject(RETURN_REASONS) private readonly reasons: ReturnReasons,
     private readonly notifications: ReturnNotifications,
+    @Inject(STORE_POLICIES) private readonly policies: StorePolicies,
     @Inject(ID_GENERATOR) private readonly ids: IdGenerator,
     @Inject(CLOCK) private readonly clock: Clock,
   ) {}
@@ -196,6 +199,7 @@ export class RequestReturnHandler implements ICommandHandler<
       return err(DomainError.validation('returns.reason_not_found', 'Elige un motivo de la lista'));
     }
     const shipments = await deliveredShipments(this.shipments, cmd.orderId);
+    const source = returnableOrder(order.value, await this.policies.returnWindowDays(order.value.placedAt));
     const now = this.clock.now();
     const created = await this.returns.create(
       cmd.orderId,
@@ -203,7 +207,7 @@ export class RequestReturnHandler implements ICommandHandler<
         ReturnRequest.request({
           id: this.ids.next(),
           number,
-          order: returnableOrder(order.value),
+          order: source,
           shipments,
           previous,
           reason,

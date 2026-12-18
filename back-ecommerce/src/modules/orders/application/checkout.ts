@@ -3,6 +3,7 @@ import { CommandHandler, type ICommandHandler } from '@nestjs/cqrs';
 import { type Clock, DomainError, err, type IdGenerator, ok, type Result } from '@commerce/kernel';
 
 import { UBIGEO_DIRECTORY, type UbigeoDirectory } from '../../../shared/application/geography';
+import { STORE_POLICIES, type StorePolicies } from '../../../shared/application/store-policies';
 import { CLOCK, ID_GENERATOR } from '../../../shared/application/tokens';
 import { type CartIdentity, type CartView } from '../../cart/application/cart-access';
 import { type AddressInput, validateAddress } from '../../customers/domain/address-book';
@@ -74,6 +75,7 @@ export class PlaceOrderHandler implements ICommandHandler<
     @Inject(CHECKOUT_DIRECTORY) private readonly directory: CheckoutDirectory,
     @Inject(ORDER_REPOSITORY) private readonly orders: OrderRepository,
     @Inject(UBIGEO_DIRECTORY) private readonly ubigeos: UbigeoDirectory,
+    @Inject(STORE_POLICIES) private readonly policies: StorePolicies,
     @Inject(CLOCK) private readonly clock: Clock,
     @Inject(ID_GENERATOR) private readonly ids: IdGenerator,
   ) {}
@@ -155,9 +157,10 @@ export class PlaceOrderHandler implements ICommandHandler<
     }
 
     // 4. Textos legales aceptados (versión vigente) y número del pedido.
-    const [termsVersionId, privacyVersionId, number] = await Promise.all([
+    const [termsVersionId, privacyVersionId, paymentWindowMinutes, number] = await Promise.all([
       this.directory.currentLegalVersion('terms', now),
       this.directory.currentLegalVersion('privacy', now),
+      this.policies.paymentWindowMinutes(now),
       this.orders.nextNumber(),
     ]);
 
@@ -192,6 +195,7 @@ export class PlaceOrderHandler implements ICommandHandler<
       customerNote: request.customerNote,
       client,
       now,
+      paymentWindowMinutes,
       nextId: () => this.ids.next(),
     });
     if (!placed.ok) return placed;

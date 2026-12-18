@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { ConcurrencyConflictError } from '@commerce/kernel';
 import { Prisma } from '../../../../generated/prisma/client';
+import { SYNCED_COMPANY_PROFILE_KEY } from '../../../../shared/application/store-policies';
 import { PrismaService } from '../../../../shared/infrastructure/prisma/prisma.service';
 import { LegalDocument, type LegalVersionProps } from '../../domain/legal-document';
 import { Page, type PageBlock } from '../../domain/page';
@@ -272,5 +273,9 @@ export class PrismaStoreSettingsRepository implements StoreSettingsRepository {
       create: { key, value: json, updatedByStaffId: staffId },
       update: { value: json, updatedByStaffId: staffId },
     });
+  }
+
+  async legalIdentitySyncedFromErp(): Promise<boolean> {
+    return (await this.prisma.syncedParameter.count({ where: { key: SYNCED_COMPANY_PROFILE_KEY } })) > 0;
   }
 }

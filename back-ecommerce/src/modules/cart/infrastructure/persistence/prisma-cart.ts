@@ -1,9 +1,10 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { ConcurrencyConflictError } from '@commerce/kernel';
-import { limaDate, rateToBasisPoints } from '@commerce/peru';
+import { rateToBasisPoints } from '@commerce/peru';
 import { Prisma } from '../../../../generated/prisma/client';
 import { PrismaService } from '../../../../shared/infrastructure/prisma/prisma.service';
+import { effectiveSyncedValue } from '../../../../shared/infrastructure/prisma/prisma-store-policies';
 import {
   DEFAULT_PRICE_LIST,
   isCurrentPrice,
@@ -204,20 +205,16 @@ export class PrismaCartCatalog implements CartCatalog {
 
 /**
  * IGV vigente desde `synced_parameters` (`igv_rate`, lo envía el ERP con `SettingsChanged`;
- * la semilla deja el 18 % desde 2011). La vigencia es por fecha de Lima.
+ * la semilla deja el 18 % desde 2011). La vigencia es por fecha de Lima, con ambas fechas inclusivas.
  */
 @Injectable()
 export class PrismaTaxRates implements TaxRates {
   constructor(private readonly prisma: PrismaService) {}
 
   async igvBasisPoints(at: Date): Promise<number> {
-    const day = new Date(`${limaDate(at)}T00:00:00Z`);
-    const row = await this.prisma.syncedParameter.findFirst({
-      where: { key: 'igv_rate', validFrom: { lte: day }, OR: [{ validTo: null }, { validTo: { gt: day } }] },
-      orderBy: { validFrom: 'desc' },
-    });
-    if (row === null) throw new Error('Falta el parámetro igv_rate vigente en synced_parameters');
-    return rateToBasisPoints(String(row.value));
+    const value = await effectiveSyncedValue(this.prisma, 'igv_rate', at);
+    if (value === undefined) throw new Error('Falta el parámetro igv_rate vigente en synced_parameters');
+    return rateToBasisPoints(String(value));
   }
 }
 

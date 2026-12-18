@@ -132,7 +132,11 @@ function setup() {
     replaceItems: async (_code, items) => void menuItems.splice(0, menuItems.length, ...items),
   };
   const settings: Record<string, unknown> = {};
-  const settingsRepo: StoreSettingsRepository = { save: async (key, value) => void (settings[key] = value) };
+  const sync = { legalIdentityFromErp: false };
+  const settingsRepo: StoreSettingsRepository = {
+    save: async (key, value) => void (settings[key] = value),
+    legalIdentitySyncedFromErp: async () => sync.legalIdentityFromErp,
+  };
   return {
     clock,
     legal,
@@ -140,6 +144,7 @@ function setup() {
     banners,
     menuItems,
     settings,
+    sync,
     createLegal: new CreateLegalDocumentHandler(legal, ids),
     createDraft: new CreateLegalDraftHandler(legal, clock, ids),
     updateDraft: new UpdateLegalDraftHandler(legal, clock),
@@ -318,6 +323,28 @@ describe('banners, menús, ajustes e imágenes', () => {
     expect(
       await app.saveSetting.execute(new SaveStoreSettingCommand('store_profile', {}, 's')),
     ).toMatchObject({ ok: false });
+  });
+
+  it('la identidad legal se edita a mano solo hasta que llega del ERP', async () => {
+    const app = setup();
+    const identity = {
+      legalName: 'Comercio Perú S.A.C.',
+      ruc: '20100070970',
+      fiscalAddress: 'Av. Larco 123',
+    };
+    expect(
+      (await app.saveSetting.execute(new SaveStoreSettingCommand('legal_identity', identity, 's'))).ok,
+    ).toBe(true);
+    app.sync.legalIdentityFromErp = true;
+    const locked = await app.saveSetting.execute(
+      new SaveStoreSettingCommand('legal_identity', identity, 's'),
+    );
+    expect(locked.ok ? null : locked.error.code).toBe('content.legal_identity_synced');
+    // Los demás datos de la tienda siguen editándose aquí.
+    expect(
+      (await app.saveSetting.execute(new SaveStoreSettingCommand('store_profile', { name: 'Tienda' }, 's')))
+        .ok,
+    ).toBe(true);
   });
 
   it('sube imágenes públicas y rechaza otros tipos', async () => {

@@ -1,5 +1,6 @@
 import { DomainError, err, ok, type Result } from '@commerce/kernel';
 import { Ruc } from '@commerce/peru';
+import { type OutboxMessage, type SettingsAudit } from './settings.repository';
 
 /**
  * Datos de la empresa (una sola, un RUC): son el **emisor** de los comprobantes electrónicos.
@@ -43,7 +44,8 @@ export function validateCompany(input: CompanyProfile): Result<CompanyProfile, D
 
 export interface CompanyRepository {
   get(): Promise<CompanyProfile | null>;
-  save(profile: CompanyProfile): Promise<void>;
+  /** Guarda los datos, la auditoría (antes y después) y los eventos en una transacción. */
+  save(profile: CompanyProfile, audit: SettingsAudit, outbox: readonly OutboxMessage[]): Promise<void>;
 }
 
 export const COMPANY_REPOSITORY = Symbol('CompanyRepository');

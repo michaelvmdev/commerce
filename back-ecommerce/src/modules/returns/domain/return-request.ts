@@ -23,9 +23,6 @@ export type ReturnStatus =
   | 'resolved';
 export type ItemCondition = 'resellable' | 'damaged' | 'defective';
 
-/** Días calendario desde la entrega para pedir la devolución (doc 12 §6, decisión 5). */
-export const RETURN_WINDOW_DAYS = 30;
-
 export const RETURN_LIMITS = { items: 50, comment: 1000, rejectionReason: 250 } as const;
 
 /** Estados que ya no ocupan unidades del pedido (se pueden volver a pedir). */
@@ -111,6 +108,8 @@ export interface ReturnableOrder {
   /** Envío cobrado (precio − descuento) y su IGV. */
   readonly shippingNetCents: number;
   readonly shippingTaxCents: number;
+  /** Plazo de devolución de este pedido: el vigente al comprarlo (política del ERP). */
+  readonly windowDays: number;
 }
 
 /** Despacho entregado (proyección de `ShipmentDelivered`). */
@@ -173,7 +172,7 @@ export function returnableLines(
     }
     delivered = Math.min(delivered, line.quantity);
     const returned = committed.get(line.id) ?? 0;
-    const deadline = lastDelivery === null ? null : addDays(limaDate(lastDelivery), RETURN_WINDOW_DAYS);
+    const deadline = lastDelivery === null ? null : addDays(limaDate(lastDelivery), order.windowDays);
     const reason: NotReturnableReason | null = line.isGift
       ? 'gift'
       : delivered === 0 || deadline === null

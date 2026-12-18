@@ -15,6 +15,9 @@ import {
   returnRequestedV1,
   reserveStockResponseSchema,
   settingsChangedV1,
+  companyProfileChangedV1,
+  ECOMMERCE_SETTING_KEYS,
+  isEcommerceSettingKey,
   shipmentDeliveredV1,
   shipmentDispatchedV1,
   stockUpdatedV1,
@@ -471,6 +474,34 @@ describe('parseIntegrationEvent', () => {
       ],
     });
     expect(parseIntegrationEvent(event).ok).toBe(true);
+  });
+
+  it('lista las claves de configuración que la tienda copia', () => {
+    expect(isEcommerceSettingKey('igv_rate')).toBe(true);
+    expect(isEcommerceSettingKey('uit')).toBe(false);
+    expect(ECOMMERCE_SETTING_KEYS).toContain('return_window_days');
+  });
+
+  it('valida CompanyProfileChanged con RUC de 11 dígitos y versión', () => {
+    const payload = {
+      ruc: '20131312956',
+      legalName: 'Comercial Andina S.A.C.',
+      tradeName: null,
+      fiscalAddress: 'Av. Arequipa 123, Lima',
+      email: 'contacto@andina.pe',
+      phone: null,
+      website: null,
+      version: 1_766_000_000_000,
+    };
+    expect(parseIntegrationEvent(createIntegrationEvent(companyProfileChangedV1, meta, payload)).ok).toBe(
+      true,
+    );
+    expect(
+      parseIntegrationEvent({
+        ...createIntegrationEvent(companyProfileChangedV1, meta, payload),
+        payload: { ...payload, ruc: '123' },
+      }).ok,
+    ).toBe(false);
   });
 });
 

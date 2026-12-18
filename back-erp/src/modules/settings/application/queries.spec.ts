@@ -18,6 +18,14 @@ class InMemorySettingsRepository implements SettingsRepository {
         (filter.key === undefined || s.key === filter.key),
     );
   }
+
+  addVersion(): Promise<boolean> {
+    return Promise.reject(new Error('solo lectura'));
+  }
+
+  publish(): Promise<void> {
+    return Promise.reject(new Error('solo lectura'));
+  }
 }
 
 const settings: Setting[] = [

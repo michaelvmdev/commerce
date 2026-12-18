@@ -23,6 +23,10 @@ import {
 import { DeleteFile, GetFileContent, UploadFile } from '@commerce/files';
 import { type DomainError, type Result, UUID_PATTERN, unwrap } from '@commerce/kernel';
 import { limaDate } from '@commerce/peru';
+import {
+  SETTINGS_REPOSITORY,
+  type SettingsRepository,
+} from '../src/modules/settings/domain/settings.repository';
 import { configureApp } from '../src/app.setup';
 import { ELECTRONIC_INVOICING } from '../src/modules/billing/application/ports';
 import { type FakeElectronicInvoicing } from '../src/modules/billing/infrastructure/pse/fake-electronic-invoicing';
@@ -400,6 +404,133 @@ describe('ERP API (e2e con PostgreSQL real)', () => {
         .get('/api/v1/settings/otro_tipo/uit')
         .set('Authorization', `Bearer ${adminToken}`)
         .expect(422);
+    });
+
+    describe('versiones con vigencia y sincronización con la tienda (doc 17 §3.6)', () => {
+      const admin = () => ({ Authorization: `Bearer ${adminToken}` });
+      const sales = () => ({ Authorization: `Bearer ${salesToken}` });
+      const dayFrom = (days: number) => limaDate(new Date(Date.now() + days * 86_400_000));
+      const settingsEvents = () =>
+        app.get(PrismaService).outboxEvent.findMany({
+          where: { eventType: 'SettingsChanged' },
+          orderBy: { occurredAt: 'asc' },
+        });
+      const RETURNS = '/api/v1/settings/business_policy/return_window_days/versions';
+
+      it('programa versiones futuras, auditadas, y publica la foto de la clave a la tienda', async () => {
+        const future = dayFrom(40);
+        const version = { value: 15, validFrom: future, notes: 'Plazo de campaña' };
+        await http().post(RETURNS).send(version).expect(401);
+        await http().post(RETURNS).set(sales()).send(version).expect(403);
+        const code = async (body: object, path = RETURNS) =>
+          (await http().post(path).set(admin()).send(body).expect(422)).body.code;
+        expect(await code({ ...version, validFrom: dayFrom(-1) })).toBe('settings.retroactive_change');
+        expect(await code({ ...version, value: 0 })).toBe('settings.invalid_value');
+        expect(await code(version, '/api/v1/settings/tax_parameter/return_window_days/versions')).toBe(
+          'settings.wrong_kind',
+        );
+        await http()
+          .post(RETURNS)
+          .set(admin())
+          .send({ ...version, notes: 'x' })
+          .expect(422);
+
+        const before = (await settingsEvents()).length;
+        const created = await http().post(RETURNS).set(admin()).send(version).expect(201);
+        expect(created.body).toMatchObject({
+          kind: 'business_policy',
+          key: 'return_window_days',
+          value: 15,
+          validFrom: future,
+          validTo: null,
+        });
+        const again = await http().post(RETURNS).set(admin()).send(version).expect(409);
+        expect(again.body.code).toBe('settings.version_exists');
+
+        const events = await settingsEvents();
+        expect(events).toHaveLength(before + 1);
+        expect(events.at(-1)!.payload).toEqual({
+          changes: [
+            {
+              kind: 'business_policy',
+              key: 'return_window_days',
+              value: 30,
+              validFrom: '2026-01-01',
+              validTo: null,
+            },
+            {
+              kind: 'business_policy',
+              key: 'return_window_days',
+              value: 15,
+              validFrom: future,
+              validTo: null,
+            },
+          ],
+        });
+        const audit = await app.get(PrismaService).auditLog.findFirstOrThrow({
+          where: { action: 'settings.version_created' },
+          orderBy: { occurredAt: 'desc' },
+        });
+        expect(audit).toMatchObject({ actorType: 'user', entityType: 'business_policy' });
+
+        const effective = await http()
+          .get(`/api/v1/settings/business_policy/return_window_days?date=${future}`)
+          .set(admin())
+          .expect(200);
+        expect(effective.body.value).toBe(15);
+
+        // Una clave que la tienda no usa se versiona sin avisarle.
+        await http()
+          .post('/api/v1/settings/tax_parameter/uit/versions')
+          .set(admin())
+          .send({ value: '5600', validFrom: dayFrom(400), notes: 'UIT del próximo año' })
+          .expect(201);
+        expect(await settingsEvents()).toHaveLength(before + 1);
+
+        // Valor estructurado con fecha de fin (inclusiva).
+        const rates = await http()
+          .post('/api/v1/settings/tax_parameter/detraction_rates/versions')
+          .set(admin())
+          .send({
+            value: { '037': 0.12 },
+            validFrom: dayFrom(10),
+            validTo: dayFrom(20),
+            notes: 'Tasas temporales',
+          })
+          .expect(201);
+        expect(rates.body).toMatchObject({ value: { '037': 0.12 }, validTo: dayFrom(20) });
+        const lastDay = await http()
+          .get(`/api/v1/settings/tax_parameter/detraction_rates?date=${dayFrom(20)}`)
+          .set(admin())
+          .expect(200);
+        expect(lastDay.body.value).toEqual({ '037': 0.12 });
+
+        // Dos administradores a la vez: el índice único decide y el segundo no escribe nada.
+        const repository = app.get<SettingsRepository>(SETTINGS_REPOSITORY);
+        const [existing] = await repository.findAll({ kind: 'business_policy', key: 'return_window_days' });
+        const raced = await repository.addVersion(
+          { ...existing!, validFrom: future, notes: 'En carrera' },
+          { actorId: (await app.get(PrismaService).user.findFirstOrThrow()).id, at: new Date() },
+          [],
+        );
+        expect(raced).toBe(false);
+      });
+
+      it('reenvía a la tienda la foto completa de sus parámetros', async () => {
+        await http().post('/api/v1/settings/ecommerce-sync').set(sales()).expect(403);
+        const before = (await settingsEvents()).length;
+        const res = await http().post('/api/v1/settings/ecommerce-sync').set(admin()).expect(200);
+        expect(res.body).toEqual({
+          keys: ['igv_rate', 'pending_payment_expiry_minutes', 'return_window_days'],
+          company: false,
+        });
+        const events = await settingsEvents();
+        expect(events).toHaveLength(before + 1);
+        const keys = (events.at(-1)!.payload as { changes: { key: string }[] }).changes.map((c) => c.key);
+        expect(new Set(keys)).toEqual(
+          new Set(['igv_rate', 'pending_payment_expiry_minutes', 'return_window_days']),
+        );
+      });
     });
   });
 
@@ -2293,6 +2424,8 @@ describe('ERP API (e2e con PostgreSQL real)', () => {
         tradeName: 'Comercio',
         fiscalAddress: 'Av. Larco 123, Miraflores, Lima',
         email: 'ventas@comercio.pe',
+        phone: '01 444 5555',
+        website: 'https://comercio.pe',
       };
       await http().get('/api/v1/settings/company').set(sales()).expect(404);
       await http().put('/api/v1/settings/company').set(sales()).send(company).expect(403);
@@ -2305,8 +2438,15 @@ describe('ERP API (e2e con PostgreSQL real)', () => {
       await http().put('/api/v1/settings/company').set(admin()).send(company).expect(200);
       expect((await http().get('/api/v1/settings/company').set(sales()).expect(200)).body).toMatchObject({
         ruc: '20100070970',
-        phone: null,
+        phone: '01 444 5555',
+        website: 'https://comercio.pe',
       });
+      // La tienda recibe la empresa (identidad legal) y el cambio queda auditado.
+      const profileEvent = await prisma().outboxEvent.findFirstOrThrow({
+        where: { eventType: 'CompanyProfileChanged' },
+      });
+      expect(profileEvent.payload).toMatchObject({ ruc: '20100070970', legalName: 'Comercio Perú S.A.C.' });
+      expect(await prisma().auditLog.count({ where: { action: 'settings.company_updated' } })).toBe(1);
 
       // Reintento manual: la factura sale ya; luego su nota (que esperaba a la factura).
       await http().post(`/api/v1/billing/invoices/${factura.id}/retry`).set(sales()).expect(200);

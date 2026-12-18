@@ -155,6 +155,14 @@ export class SaveStoreSettingHandler implements ICommandHandler<
   async execute(cmd: SaveStoreSettingCommand): Promise<Result<unknown, DomainError>> {
     const value = validStoreSetting(cmd.key, cmd.value);
     if (!value.ok) return value;
+    if (cmd.key === 'legal_identity' && (await this.settings.legalIdentitySyncedFromErp())) {
+      return err(
+        DomainError.conflict(
+          'content.legal_identity_synced',
+          'La razón social, el RUC y el domicilio fiscal vienen del ERP: cámbialos en sus datos de la empresa',
+        ),
+      );
+    }
     await this.settings.save(cmd.key, value.value, cmd.staffId);
     return value;
   }

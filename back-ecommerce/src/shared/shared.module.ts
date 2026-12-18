@@ -7,6 +7,7 @@ import { ACCESS_TOKEN_VERIFIER } from './application/auth';
 import { EMAIL_SENDER, type EmailSender } from './application/email';
 import { HOLIDAY_CALENDAR, UBIGEO_DIRECTORY } from './application/geography';
 import { IDEMPOTENCY_STORE } from './application/idempotency';
+import { STORE_POLICIES } from './application/store-policies';
 import { CLOCK, ID_GENERATOR } from './application/tokens';
 import { RemoteJwksStaffTokenVerifier } from './infrastructure/auth/remote-jwks-staff-token.verifier';
 import { StaffAuthGuard } from './infrastructure/auth/staff-auth';
@@ -15,6 +16,7 @@ import { IdempotentRequests } from './infrastructure/idempotency/idempotent-requ
 import { PrismaIdempotencyStore } from './infrastructure/idempotency/prisma-idempotency.store';
 import { PrismaHolidayCalendar, PrismaUbigeoDirectory } from './infrastructure/prisma/prisma-geography';
 import { PrismaService } from './infrastructure/prisma/prisma.service';
+import { PrismaStorePolicies } from './infrastructure/prisma/prisma-store-policies';
 
 /**
  * Infraestructura compartida por todos los módulos: configuración, reloj, ids, Prisma, correo,
@@ -45,6 +47,8 @@ import { PrismaService } from './infrastructure/prisma/prisma.service';
     // Datos de referencia de Perú: Ubigeos del INEI y feriados nacionales.
     { provide: UBIGEO_DIRECTORY, useClass: PrismaUbigeoDirectory },
     { provide: HOLIDAY_CALENDAR, useClass: PrismaHolidayCalendar },
+    // Políticas que vienen del ERP (plazo de devolución y de pago).
+    { provide: STORE_POLICIES, useClass: PrismaStorePolicies },
     // Idempotency-Key de la API (checkout y pagos).
     { provide: IDEMPOTENCY_STORE, useClass: PrismaIdempotencyStore },
     IdempotentRequests,
@@ -86,6 +90,7 @@ import { PrismaService } from './infrastructure/prisma/prisma.service';
     EMAIL_SENDER,
     UBIGEO_DIRECTORY,
     HOLIDAY_CALENDAR,
+    STORE_POLICIES,
     IDEMPOTENCY_STORE,
     IdempotentRequests,
   ],

@@ -36,6 +36,8 @@ export interface MenuRepository {
 
 export interface StoreSettingsRepository {
   save<K extends StoreSettingKey>(key: K, value: StoreSettings[K], staffId: string): Promise<void>;
+  /** true si la identidad legal ya llegó del ERP (`CompanyProfileChanged`): deja de editarse aquí. */
+  legalIdentitySyncedFromErp(): Promise<boolean>;
 }
 
 export const LEGAL_DOCUMENT_REPOSITORY = Symbol('LegalDocumentRepository');

@@ -42,7 +42,7 @@ Revisión de toda la documentación (`CLAUDE.md` de las 5 carpetas y docs 01–1
 | `accounting` | 16 | ✅ |
 | `complaints` (gestión) | 06 | ✅ — la respuesta se da en el backoffice del e-commerce (dueño de la hoja); el ERP lleva la bandeja con semáforo, el responsable y el historial de acciones (`complaint_cases`, `complaint_actions`) y proyecta el estado con `ComplaintUpdated` |
 | `reports` | 11 | ✅ |
-| **`settings`** (empresa, parámetros tributarios con vigencia, políticas) | — | ❌ **Falta** (§3.6) |
+| **`settings`** (empresa, parámetros tributarios con vigencia, políticas) | — | 🟡 Implementado en `back-erp` (§3.6): empresa emisora, parámetros y políticas con vigencia versionados y auditados, `SettingsChanged` y `CompanyProfileChanged` proyectados en la tienda; faltan establecimientos, logo, régimen y flags tributarios |
 | **`approvals`** (motor común de aprobaciones) | — | ✅ Implementado en `back-erp` (§3.7): políticas, solicitudes por niveles y decisiones; lo usan las promociones del e-commerce |
 | **`files`** (adjuntos) | — | ⚠️ Disperso (§3.8) |
 | **`imports`** (carga inicial y masiva) | — | 🟡 Productos y **stock inicial valorizado** implementados en `back-erp`; faltan proveedores, clientes y saldos de apertura (§3.9) |
@@ -137,6 +137,8 @@ Muchos documentos dicen "configuración con vigencia" (IGV, UIT, umbral de banca
 - `business_policies` (clave, valor, vigencia): días de devolución, minutos de reserva, tolerancias de match, montos de aprobación.
 - El e-commerce recibe lo que necesita por evento `SettingsChanged` y tiene su propia `store_settings` (nombre de la tienda, redes, contacto, envío gratis por defecto…).
 - Todo cambio auditado.
+
+> **Implementado (2026-12-17):** en el ERP, `POST /settings/:kind/:key/versions` programa una versión **sin efecto retroactivo** (desde hoy o una fecha futura, fechas de Lima inclusivas, motivo obligatorio); una versión ya vigente no se edita: se corrige con otra. Reglas por clave conocida (`igv_rate` 0–1, `return_window_days` 1–365, `pending_payment_expiry_minutes` 5–1440). Cada versión y cada cambio de la empresa quedan en `audit_logs`. Para la tienda solo viajan las claves de `ECOMMERCE_SETTING_KEYS` (`packages/contracts`): `SettingsChanged@1` lleva la **foto completa** de cada clave cambiada (versiones vigentes y futuras) y la tienda reemplaza las de esa clave si el evento es más nuevo (`occurredAt`); `CompanyProfileChanged@1` lleva la empresa y fija `store_settings.legal_identity`, que desde entonces no se edita en el backoffice de la tienda. `POST /settings/ecommerce-sync` reenvía todo (para un entorno nuevo). En la tienda, el IGV, el plazo de devolución (el vigente **al comprar**) y el de pago (el vigente al crear el pedido) se leen de `synced_parameters`.
 
 ### 3.7 Motor común de aprobaciones
 Hay aprobaciones en compras (OC), ventas (descuentos, crédito), pagos (lotes), tesorería (cuentas bancarias), contabilidad (asientos manuales), promociones (descuentos altos, doc 03 §9) e inventario (ajustes por conteo). Cada documento las define por separado.

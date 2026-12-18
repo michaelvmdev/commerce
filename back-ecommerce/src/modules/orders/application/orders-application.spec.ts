@@ -279,13 +279,14 @@ function setup() {
     },
   };
   const notifications = new OrderNotifications(notifier, { storefrontUrl: 'https://tienda.pe' });
+  const policies = { returnWindowDays: async () => 30, paymentWindowMinutes: async () => 30 };
   return {
     carts,
     directory,
     orders,
     clock,
     queries,
-    checkout: new PlaceOrderHandler(carts, directory, orders, ubigeos, clock, ids),
+    checkout: new PlaceOrderHandler(carts, directory, orders, ubigeos, policies, clock, ids),
     get: new GetOrderHandler(orders, guests),
     list: new ListOrdersHandler(queries),
     notified,

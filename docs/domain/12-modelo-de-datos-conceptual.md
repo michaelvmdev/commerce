@@ -131,7 +131,8 @@ erDiagram
 | Evento | Emisor → receptor | Datos clave |
 |--------|-------------------|-------------|
 | `ProductCreated`, `ProductUpdated`, `PriceChanged` | ERP → e-commerce | SKU, precio con IGV, `compareAtPrice`, categoría tributaria, vendible/archivado, `version` (el e-commerce crea la ficha en `draft`) |
-| `SettingsChanged` | ERP → e-commerce | Parámetros que la tienda necesita (IGV vigente, políticas) |
+| `SettingsChanged` | ERP → e-commerce | Parámetros que la tienda necesita. ✅ Implementado: foto completa por clave (versiones vigentes y futuras) de `igv_rate`, `return_window_days` y `pending_payment_expiry_minutes`; la tienda la guarda en `synced_parameters` si es más nueva |
+| `CompanyProfileChanged` | ERP → e-commerce | ✅ Implementado: RUC, razón social, nombre comercial, domicilio fiscal y contacto con `version`; la tienda fija con ellos su identidad legal (`store_settings.legal_identity`) |
 | `CustomerAnonymized` | e-commerce → ERP | Solicitud, cliente y pedidos **pagados** del titular; el ERP conserva lo fiscal y anonimiza lo demás. ✅ Implementado (`CustomerAnonymized@1`; si falta un pedido, 409 y la tienda reintenta) |
 | `StockUpdated` | ERP → e-commerce | SKU, disponible, `version`. ✅ Implementado: lotes de hasta 200 variantes con disponible online, estado (`in_stock`/`low_stock`/`out_of_stock`) y `version` del resumen; el e-commerce lo proyecta en `variant_availability` |
 | ~~`OrderPlaced`~~ | — | **No se usa**: la reserva de stock es síncrona antes de cobrar (doc 17 §3.4) y el ERP solo necesita el pedido una vez pagado, así que `OrderPaid@1` lleva el pedido completo |

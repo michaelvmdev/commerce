@@ -71,6 +71,27 @@ export const stockUpdatedV1 = defineEvent(
 
 // ─── ERP → e-commerce: configuración (fase 0) ───────────────────────────────
 
+/**
+ * Parámetros y políticas del ERP que la tienda necesita (doc 17 §3.6). El ERP publica
+ * `SettingsChanged` solo con estas claves; la tienda guarda la copia en `synced_parameters`.
+ */
+export const ECOMMERCE_SETTING_KEYS = [
+  'igv_rate',
+  'return_window_days',
+  'pending_payment_expiry_minutes',
+] as const;
+export type EcommerceSettingKey = (typeof ECOMMERCE_SETTING_KEYS)[number];
+
+export function isEcommerceSettingKey(key: string): key is EcommerceSettingKey {
+  return (ECOMMERCE_SETTING_KEYS as readonly string[]).includes(key);
+}
+
+/**
+ * Cambio de parámetros con vigencia. Por cada clave trae la **foto completa** de sus versiones
+ * vigentes y futuras (`validTo` nulo o desde hoy; ambas fechas inclusivas, en fecha de Lima): la
+ * tienda reemplaza todas las versiones de esa clave si el evento es más nuevo (`occurredAt`) que
+ * lo que tiene. Los decimales exactos (p. ej. `igv_rate`) van como texto (`"0.18"`).
+ */
 export const settingsChangedV1 = defineEvent(
   'SettingsChanged',
   1,
@@ -87,6 +108,27 @@ export const settingsChangedV1 = defineEvent(
         }),
       )
       .min(1),
+  }),
+);
+
+/**
+ * Datos de la empresa (emisor de los comprobantes; una sola, un RUC). La tienda los muestra como
+ * su identidad legal (Código del Consumidor) y deja de editarlos a mano. `version` = epoch ms del
+ * cambio: una foto con `version` menor o igual a la guardada se descarta.
+ */
+export const companyProfileChangedV1 = defineEvent(
+  'CompanyProfileChanged',
+  1,
+  'erp',
+  z.object({
+    ruc: z.string().regex(/^\d{11}$/),
+    legalName: z.string().min(1).max(200),
+    tradeName: z.string().max(200).nullable(),
+    fiscalAddress: z.string().min(1).max(250),
+    email: z.email().nullable(),
+    phone: z.string().max(20).nullable(),
+    website: z.string().max(500).nullable(),
+    version: z.int().positive(),
   }),
 );
 
@@ -595,6 +637,7 @@ export const integrationEventSchemas = {
   'PriceChanged@1': priceChangedV1,
   'StockUpdated@1': stockUpdatedV1,
   'SettingsChanged@1': settingsChangedV1,
+  'CompanyProfileChanged@1': companyProfileChangedV1,
   'ComplaintFiled@1': complaintFiledV1,
   'ComplaintUpdated@1': complaintUpdatedV1,
   'CustomerAnonymized@1': customerAnonymizedV1,

@@ -46,6 +46,13 @@ INSERT INTO synced_parameters (key, valid_from, value) VALUES
   ('igv_rate', '2011-03-01', '0.18'::jsonb)
 ON CONFLICT (key, valid_from) DO NOTHING;
 
+-- Plazos de la tienda: copia de la semilla del ERP hasta el primer SettingsChanged que los traiga
+-- (source_version 0 = semilla; doc 17 §3.6). Sin fila, rigen los mismos valores por defecto.
+INSERT INTO synced_parameters (key, valid_from, value) VALUES
+  ('return_window_days', '2000-01-01', '30'::jsonb),
+  ('pending_payment_expiry_minutes', '2000-01-01', '30'::jsonb)
+ON CONFLICT (key, valid_from) DO NOTHING;
+
 -- Políticas de aprobación de promociones: copia de la semilla del ERP (02_iam_approvals.sql) hasta
 -- que llegue el primer ApprovalPoliciesChanged (source_version 0 = semilla; doc 17 §3.7).
 INSERT INTO synced_parameters (key, valid_from, value) VALUES

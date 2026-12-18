@@ -1,3 +1,4 @@
+import { DomainError, err, ok, type Result } from '@commerce/kernel';
 import { type IsoDate } from '@commerce/peru';
 
 export type SettingKind = 'tax_parameter' | 'business_policy';
@@ -39,4 +40,149 @@ export function selectEffective(settings: readonly Setting[], date: IsoDate): Se
 /** Valor "natural" para exponer: número exacto como texto, o el JSON tal cual. */
 export function valueOf(setting: Setting): unknown {
   return setting.decimalValue ?? setting.jsonValue;
+}
+
+// ─── Nuevas versiones (doc 17 §3.6: todo cambio con motivo y auditado) ─────────
+
+export interface NewSettingVersion {
+  readonly kind: SettingKind;
+  readonly key: string;
+  readonly value: unknown;
+  readonly validFrom: IsoDate;
+  readonly validTo: IsoDate | null;
+  readonly notes: string;
+}
+
+const KEY_PATTERN = /^[a-z][a-z0-9_.]{1,59}$/;
+const DECIMAL_PATTERN = /^\d{1,14}(\.\d{1,6})?$/;
+
+const invalid = (code: string, message: string) => err(DomainError.validation(`settings.${code}`, message));
+
+/** Decimal exacto como texto sin ceros sobrantes ("0.180" → "0.18"), o null si no es un decimal ≥ 0. */
+function asDecimal(value: unknown): string | null {
+  const text = typeof value === 'number' && Number.isFinite(value) ? String(value) : value;
+  if (typeof text !== 'string' || !DECIMAL_PATTERN.test(text)) return null;
+  return text.includes('.') ? text.replace(/\.?0+$/, '') : text;
+}
+
+const isInteger = (value: unknown, min: number, max: number): boolean =>
+  typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max;
+
+/**
+ * Reglas de las claves que usa la tienda (se copian con `SettingsChanged`): tipo y rango.
+ * El resto de claves solo exige un valor del tipo de su tabla.
+ */
+const KNOWN_KEYS: Record<string, { kind: SettingKind; valid: (s: Setting) => boolean; hint: string }> = {
+  igv_rate: {
+    kind: 'tax_parameter',
+    valid: (s) => s.decimalValue !== null && Number(s.decimalValue) > 0 && Number(s.decimalValue) < 1,
+    hint: 'una tasa decimal entre 0 y 1 (p. ej. 0.18)',
+  },
+  return_window_days: {
+    kind: 'business_policy',
+    valid: (s) => isInteger(s.jsonValue, 1, 365),
+    hint: 'un número entero de días entre 1 y 365',
+  },
+  pending_payment_expiry_minutes: {
+    kind: 'business_policy',
+    valid: (s) => isInteger(s.jsonValue, 5, 1440),
+    hint: 'un número entero de minutos entre 5 y 1 440',
+  },
+};
+
+/**
+ * Valida una nueva versión de un parámetro. Nunca rige antes de hoy (fecha de Lima): los cambios
+ * se programan, no se aplican hacia atrás, porque ya hay comprobantes y pedidos calculados con
+ * el valor anterior. Las versiones no se editan: un cambio es una versión nueva, y la vigente en
+ * una fecha es la de `validFrom` más reciente (`selectEffective`).
+ */
+export function prepareSettingVersion(
+  input: NewSettingVersion,
+  today: IsoDate,
+): Result<Setting, DomainError> {
+  const key = input.key.trim();
+  if (!KEY_PATTERN.test(key)) {
+    return invalid('invalid_key', 'La clave va en minúsculas, con letras, números, «_» o «.» (2 a 60)');
+  }
+  if (input.validFrom < today) {
+    return invalid(
+      'retroactive_change',
+      `Un parámetro no puede regir antes de hoy (${today}): programa el cambio`,
+    );
+  }
+  if (input.validTo !== null && input.validTo < input.validFrom) {
+    return invalid('invalid_validity', 'El fin de la vigencia no puede ser anterior a su inicio');
+  }
+  const notes = input.notes.trim();
+  if (notes.length < 3 || notes.length > 500) {
+    return invalid('reason_required', 'Indica el motivo del cambio (de 3 a 500 caracteres)');
+  }
+
+  let decimalValue: string | null = null;
+  let jsonValue: unknown = null;
+  if (input.kind === 'tax_parameter') {
+    decimalValue = asDecimal(input.value);
+    if (decimalValue === null) {
+      if (input.value === null || typeof input.value !== 'object') {
+        return invalid('invalid_value', 'Un parámetro tributario es un número ≥ 0 o un objeto JSON');
+      }
+      jsonValue = input.value;
+    }
+  } else {
+    if (input.value === null || input.value === undefined) {
+      return invalid('invalid_value', 'La política necesita un valor');
+    }
+    jsonValue = input.value;
+  }
+
+  const setting: Setting = {
+    kind: input.kind,
+    key,
+    decimalValue,
+    jsonValue,
+    validFrom: input.validFrom,
+    validTo: input.validTo,
+    notes,
+  };
+  const known = KNOWN_KEYS[key];
+  if (known !== undefined && known.kind !== input.kind) {
+    return invalid(
+      'wrong_kind',
+      `«${key}» es un ${known.kind === 'tax_parameter' ? 'parámetro tributario' : 'política de negocio'}`,
+    );
+  }
+  if (known !== undefined && !known.valid(setting)) {
+    return invalid('invalid_value', `«${key}» debe ser ${known.hint}`);
+  }
+  return ok(setting);
+}
+
+export interface SettingChange {
+  readonly kind: SettingKind;
+  readonly key: string;
+  readonly value: unknown;
+  readonly validFrom: IsoDate;
+  readonly validTo: IsoDate | null;
+}
+
+/**
+ * Foto que se envía a la tienda (`SettingsChanged`): por cada clave pedida, todas sus versiones
+ * vigentes o futuras (`validTo` nulo o desde hoy), en orden de inicio. Las claves sin ninguna
+ * versión vigente o futura no se envían (la tienda conserva lo que tenga).
+ */
+export function settingsSnapshot(
+  settings: readonly Setting[],
+  keys: readonly string[],
+  today: IsoDate,
+): SettingChange[] {
+  return settings
+    .filter((s) => keys.includes(s.key) && (s.validTo === null || s.validTo >= today))
+    .sort((a, b) => a.key.localeCompare(b.key) || a.validFrom.localeCompare(b.validFrom))
+    .map((s) => ({
+      kind: s.kind,
+      key: s.key,
+      value: valueOf(s),
+      validFrom: s.validFrom,
+      validTo: s.validTo,
+    }));
 }

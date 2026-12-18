@@ -37,7 +37,7 @@ requested ──► approved ──► awaiting_shipment ──► in_transit �
 6. **Cierre** con comunicación al cliente.
 
 ### 3.2 Motivos (catálogo)
-Política decidida: **30 días desde la entrega** (doc 12 §6).
+Política decidida: **30 días desde la entrega** (doc 12 §6). Es la política `return_window_days` del ERP (`settings`, con vigencia): rige la que estaba vigente **cuando el cliente compró**, aunque luego cambie (doc 17 §3.6).
 
 | Motivo | ¿Quién paga el envío de retorno? | ¿Vuelve a stock? |
 |--------|----------------------------------|------------------|

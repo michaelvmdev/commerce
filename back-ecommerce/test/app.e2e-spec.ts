@@ -7,10 +7,13 @@ import request from 'supertest';
 import {
   approvalDecidedV1,
   approvalPoliciesChangedV1,
+  approvalWithdrawnV1,
+  companyProfileChangedV1,
   createIntegrationEvent,
   integrationWebhookHeaders,
   invoiceIssuedV1,
   returnInspectedV1,
+  settingsChangedV1,
   shipmentDeliveredV1,
   shipmentDispatchedV1,
   parseIntegrationEvent,
@@ -18,6 +21,7 @@ import {
 } from '@commerce/contracts';
 import { DeleteFile, GetFileContent, UploadFile } from '@commerce/files';
 import { UUID_PATTERN, unwrap } from '@commerce/kernel';
+import { limaDate } from '@commerce/peru';
 import { configureApp } from '../src/app.setup';
 import {
   type ChargeLookup,
@@ -28,6 +32,7 @@ import {
   type RefundResult,
 } from '../src/modules/payments/application/ports';
 import { EMAIL_SENDER, type EmailMessage } from '../src/shared/application/email';
+import { STORE_POLICIES, type StorePolicies } from '../src/shared/application/store-policies';
 import { signSvix } from '../src/modules/notifications/infrastructure/http/resend-webhook';
 import { PrismaService } from '../src/shared/infrastructure/prisma/prisma.service';
 import { startTestDatabase, type TestDatabase } from './support/database';
@@ -39,7 +44,6 @@ import {
   priceChanged,
   productCreated,
   productUpdated,
-  settingsChanged,
   stockUpdated,
 } from './support/erp-events';
 import { startEventReceiver } from './support/event-receiver';
@@ -1164,10 +1168,138 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
     });
 
     it('rechaza eventos sin consumidor o que no cumplen el contrato (422)', async () => {
-      const unsupported = await deliver(settingsChanged(), 422);
+      // Un evento que produce la tienda no tiene consumidor aquí.
+      const foreign = createIntegrationEvent(
+        approvalWithdrawnV1,
+        { eventId: nextEventId(), occurredAt: new Date() },
+        {
+          requestId: nextEventId(),
+          documentType: 'ecommerce_promotion',
+          documentId: 'promo-1',
+          withdrawnBy: { userId: nextEventId(), name: 'Ana' },
+          reason: null,
+          withdrawnAt: new Date().toISOString(),
+        },
+      );
+      const unsupported = await deliver(foreign, 422);
       expect(unsupported.body.code).toBe('integration.unsupported_event');
       const invalid = await deliver({ ...productCreated(), payload: { productId: 'x' } }, 422);
       expect(invalid.body.code).toBe('integration.invalid_event');
+    });
+
+    describe('configuración del ERP (SettingsChanged y CompanyProfileChanged; doc 17 §3.6)', () => {
+      const policies = () => app.get<StorePolicies>(STORE_POLICIES);
+      const settingsAt = (
+        occurredAt: Date,
+        changes: { key: string; value: unknown; validFrom: string; validTo?: string | null }[],
+      ) =>
+        createIntegrationEvent(
+          settingsChangedV1,
+          { eventId: nextEventId(), occurredAt },
+          {
+            changes: changes.map((c) => ({
+              kind:
+                c.key === 'igv_rate' || c.key === 'uit'
+                  ? ('tax_parameter' as const)
+                  : ('business_policy' as const),
+              key: c.key,
+              value: c.value as never,
+              validFrom: c.validFrom,
+              validTo: c.validTo ?? null,
+            })),
+          },
+        );
+      const rows = (key: string) =>
+        prisma().syncedParameter.findMany({ where: { key }, orderBy: { validFrom: 'asc' } });
+
+      it('reemplaza cada clave por versión, con vigencias inclusivas, e ignora las que no usa', async () => {
+        const today = limaDate(new Date());
+        const tomorrow = new Date(Date.parse(`${today}T12:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
+        const t1 = new Date(Date.now() - 60_000);
+        const first = settingsAt(t1, [
+          { key: 'igv_rate', value: '0.18', validFrom: '2011-03-01' },
+          { key: 'return_window_days', value: 7, validFrom: '2000-01-01', validTo: today },
+          { key: 'return_window_days', value: 14, validFrom: tomorrow },
+          { key: 'pending_payment_expiry_minutes', value: 45, validFrom: '2000-01-01' },
+          { key: 'uit', value: '5500', validFrom: '2026-01-01' },
+        ]);
+        expect((await deliver(first, 200)).body.outcome).toBe('applied');
+        expect((await deliver(first, 200)).body.outcome).toBe('duplicate');
+        expect((await rows('return_window_days')).map((r) => [r.value, r.sourceVersion])).toEqual([
+          [7, BigInt(t1.getTime())],
+          [14, BigInt(t1.getTime())],
+        ]);
+        expect(await rows('uit')).toEqual([]);
+        // El último día de una versión todavía rige (validTo inclusivo); al día siguiente, la nueva.
+        expect(await policies().returnWindowDays(new Date())).toBe(7);
+        expect(await policies().returnWindowDays(new Date(`${tomorrow}T17:00:00Z`))).toBe(14);
+        expect(await policies().paymentWindowMinutes(new Date())).toBe(45);
+
+        // Una foto más vieja no pisa la actual; un valor inválido se rechaza sin tocar nada.
+        const older = settingsAt(new Date(t1.getTime() - 60_000), [
+          { key: 'return_window_days', value: 60, validFrom: '2000-01-01' },
+        ]);
+        expect((await deliver(older, 200)).body.outcome).toBe('stale');
+        const invalid = await deliver(
+          settingsAt(new Date(), [{ key: 'igv_rate', value: '1.18', validFrom: '2030-01-01' }]),
+          422,
+        );
+        expect(invalid.body.code).toBe('settings.invalid_synced_value');
+        expect(await rows('igv_rate')).toHaveLength(1);
+
+        // Vuelve a la configuración de la semilla para el resto de las pruebas.
+        const restore = settingsAt(new Date(), [
+          { key: 'return_window_days', value: 30, validFrom: '2000-01-01' },
+          { key: 'pending_payment_expiry_minutes', value: 30, validFrom: '2000-01-01' },
+        ]);
+        expect((await deliver(restore, 200)).body.outcome).toBe('applied');
+        expect(await policies().returnWindowDays(new Date())).toBe(30);
+        expect(await policies().paymentWindowMinutes(new Date())).toBe(30);
+      });
+
+      it('CompanyProfileChanged fija la identidad legal de la tienda y deja de editarse a mano', async () => {
+        const profile = {
+          ruc: '20131312955',
+          legalName: 'Comercial Andina S.A.C.',
+          tradeName: 'Andina',
+          fiscalAddress: 'Av. Arequipa 123, Lima',
+          email: 'facturas@andina.pe',
+          phone: null,
+          website: null,
+        };
+        const company = (version: number, overrides: Partial<typeof profile> = {}) =>
+          createIntegrationEvent(
+            companyProfileChangedV1,
+            { eventId: nextEventId(), occurredAt: new Date() },
+            { ...profile, ...overrides, version },
+          );
+        const invalid = await deliver(company(1, { ruc: '20131312956' }), 422);
+        expect(invalid.body.code).toBe('settings.invalid_synced_value');
+
+        const event = company(Date.now());
+        expect((await deliver(event, 200)).body.outcome).toBe('applied');
+        expect((await deliver(event, 200)).body.outcome).toBe('duplicate');
+        expect((await deliver(company(1, { legalName: 'Vieja S.A.C.' }), 200)).body.outcome).toBe('stale');
+
+        const settings = await http().get('/api/v1/store/settings').expect(200);
+        expect(settings.body.legal_identity).toEqual({
+          legalName: 'Comercial Andina S.A.C.',
+          ruc: '20131312955',
+          fiscalAddress: 'Av. Arequipa 123, Lima',
+        });
+        const row = await prisma().storeSetting.findUniqueOrThrow({ where: { key: 'legal_identity' } });
+        expect(row.updatedByStaffId).toBeNull();
+
+        const publisher = await issuer.sign({
+          permissions: ['ecommerce:content.write', 'ecommerce:legal.publish'],
+        });
+        const locked = await http()
+          .put('/api/v1/backoffice/content/settings/legal_identity')
+          .set({ Authorization: `Bearer ${publisher}` })
+          .send({ value: settings.body.legal_identity })
+          .expect(409);
+        expect(locked.body.code).toBe('content.legal_identity_synced');
+      });
     });
 
     it('otro producto con el mismo nombre recibe un slug distinto', async () => {
