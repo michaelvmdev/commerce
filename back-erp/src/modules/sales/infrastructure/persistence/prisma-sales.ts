@@ -177,6 +177,11 @@ export class PrismaSalesOrderRepository implements SalesOrderRepository {
           },
           select: { id: true },
         });
+        // Un cliente anonimizado (ARCO) que vuelve a comprar vuelve a estar activo.
+        await tx.customer.updateMany({
+          where: { id: customer.id, status: 'anonymized' },
+          data: { status: 'active', anonymizedAt: null },
+        });
         await tx.salesOrder.create({
           data: {
             id: s.id,

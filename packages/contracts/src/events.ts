@@ -153,6 +153,27 @@ export const complaintUpdatedV1 = defineEvent(
   }),
 );
 
+// ─── e-commerce → ERP: datos personales (Ley 29733) ──────────────────────────
+
+/**
+ * Se atendió una solicitud de **cancelación** (derechos ARCO, doc 08 §2.2): la tienda anonimizó
+ * la cuenta y sus pedidos. El ERP conserva lo fiscal (documento y nombre de los comprobantes) y
+ * anonimiza lo demás de esos pedidos (contacto, dirección de entrega, quién recibió). `orderIds`
+ * son los pedidos que **llegaron a pagarse** (los únicos que conoce el ERP); sin cuenta
+ * (`customerId` null) son pedidos de invitado con el mismo correo.
+ */
+export const customerAnonymizedV1 = defineEvent(
+  'CustomerAnonymized',
+  1,
+  'ecommerce',
+  z.object({
+    requestId: z.uuid(),
+    customerId: z.uuid().nullable(),
+    orderIds: z.array(z.uuid()).max(10_000),
+    anonymizedAt: z.iso.datetime({ offset: true }),
+  }),
+);
+
 // ─── e-commerce → ERP: pedidos (fase 3) ─────────────────────────────────────
 
 const orderNumberSchema = z.int().positive();
@@ -576,6 +597,7 @@ export const integrationEventSchemas = {
   'SettingsChanged@1': settingsChangedV1,
   'ComplaintFiled@1': complaintFiledV1,
   'ComplaintUpdated@1': complaintUpdatedV1,
+  'CustomerAnonymized@1': customerAnonymizedV1,
   'OrderPaid@1': orderPaidV1,
   'OrderCancelled@1': orderCancelledV1,
   'InvoiceIssued@1': invoiceIssuedV1,
@@ -599,6 +621,7 @@ export type StockUpdatedV1 = z.infer<typeof stockUpdatedV1>;
 export type SettingsChangedV1 = z.infer<typeof settingsChangedV1>;
 export type ComplaintFiledV1 = z.infer<typeof complaintFiledV1>;
 export type ComplaintUpdatedV1 = z.infer<typeof complaintUpdatedV1>;
+export type CustomerAnonymizedV1 = z.infer<typeof customerAnonymizedV1>;
 export type OrderPaidV1 = z.infer<typeof orderPaidV1>;
 export type OrderCancelledV1 = z.infer<typeof orderCancelledV1>;
 export type InvoiceIssuedV1 = z.infer<typeof invoiceIssuedV1>;

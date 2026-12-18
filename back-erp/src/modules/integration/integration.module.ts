@@ -29,6 +29,7 @@ import { EcommerceApprovalEvents } from '../approvals/application/ecommerce-appr
 import { InventoryModule } from '../inventory/inventory.module';
 import { InventoryOrderEvents } from '../inventory/application/reservation-commands';
 import { SalesModule } from '../sales/sales.module';
+import { CustomerPrivacyEvents } from '../sales/application/customer-privacy';
 import { SalesOrderEvents } from '../sales/application/sales-commands';
 import { ReceivableEvents } from '../receivables/application/receivables-commands';
 import { ReceivablesModule } from '../receivables/receivables.module';
@@ -69,13 +70,14 @@ const vercelBackgroundTasks: BackgroundTasks = { run: (task) => void waitUntil(t
         ReturnRequestedEvents,
         ReceivableEvents,
         ComplaintEvents,
+        CustomerPrivacyEvents,
       ],
       // Orden de reparto: ventas antes que inventario (la cancelación de algo despachado se
       // rechaza sin liberar stock; el pago crea el pedido y asigna almacén, y luego inventario
       // confirma lo que quedó como reserva de red) y facturación al final (necesita el pedido de
       // venta; si falla, lo anterior ya quedó hecho y el reintento lo ve como repetido). Cobros
-      // (cuenta por cobrar a Culqi) usa el pedido de venta para enlazar el cargo. Reclamos no
-      // comparte eventos con los demás.
+      // (cuenta por cobrar a Culqi) usa el pedido de venta para enlazar el cargo. Reclamos y la
+      // anonimización de clientes (`CustomerAnonymized`) no comparten eventos con los demás.
       useFactory: (
         approvals: EcommerceApprovalEvents,
         sales: SalesOrderEvents,
@@ -84,8 +86,18 @@ const vercelBackgroundTasks: BackgroundTasks = { run: (task) => void waitUntil(t
         returns: ReturnRequestedEvents,
         receivables: ReceivableEvents,
         complaints: ComplaintEvents,
+        privacy: CustomerPrivacyEvents,
       ) =>
-        new ReceiveEcommerceEvent([approvals, sales, inventory, billing, returns, receivables, complaints]),
+        new ReceiveEcommerceEvent([
+          approvals,
+          sales,
+          inventory,
+          billing,
+          returns,
+          receivables,
+          complaints,
+          privacy,
+        ]),
     },
     { provide: OUTBOX_STORE, useClass: PrismaOutboxStore },
     { provide: BACKGROUND_TASKS, useValue: vercelBackgroundTasks },

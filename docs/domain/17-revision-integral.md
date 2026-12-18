@@ -187,6 +187,8 @@ No hay política de cuánto tiempo se guarda cada dato.
 
 Jobs programados de purga (Vercel Cron) con registro de lo purgado. Además, el evento **`CustomerAnonymized`** debe propagarse al ERP: el ERP conserva lo fiscal (documento y nombre en comprobantes emitidos) y anonimiza lo demás.
 
+✅ **Implementado (2026-12-17):** derechos ARCO y anonimización en el e-commerce (doc 08 §2.2) y `CustomerAnonymized@1` consumido por `sales` del ERP. Pendiente: los jobs de purga de esta tabla (incluidos los payloads ya publicados del outbox, que conservan datos personales).
+
 ### 3.11 Atención al cliente
 Hoy: email/WhatsApp + notas en el pedido (doc 06 §9). Falta decidir si se construye un módulo de tickets o se integra un helpdesk externo.
 

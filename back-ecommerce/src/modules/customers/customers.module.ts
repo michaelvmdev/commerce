@@ -28,6 +28,22 @@ import {
   PASSWORD_HASHER,
   SECURE_RANDOM,
 } from './application/ports';
+import {
+  CancelMyAccountHandler,
+  CompleteDataSubjectRequestHandler,
+  ExportDataSubjectRequestHandler,
+  ExportMyDataHandler,
+  GetDataSubjectRequestHandler,
+  ListDataSubjectRequestsHandler,
+  RegisterDataSubjectRequestHandler,
+  RejectDataSubjectRequestHandler,
+  StartDataSubjectRequestHandler,
+} from './application/privacy';
+import {
+  DATA_SUBJECT_REQUEST_QUERIES,
+  DATA_SUBJECT_REQUEST_REPOSITORY,
+  PERSONAL_DATA_VAULT,
+} from './application/privacy-ports';
 import { AccountLinks, CustomerSessions } from './application/session.service';
 import { DEFAULT_LOCKOUT_POLICY } from './domain/customer';
 import {
@@ -58,6 +74,15 @@ import {
 } from './infrastructure/persistence/prisma-customers.repositories';
 import { PrismaAddressBookRepository } from './infrastructure/persistence/prisma-address-book';
 import {
+  PrismaDataSubjectRequestQueries,
+  PrismaDataSubjectRequestRepository,
+  PrismaPersonalDataVault,
+} from './infrastructure/persistence/prisma-privacy';
+import {
+  CustomerPrivacyController,
+  DataRequestsBackofficeController,
+} from './infrastructure/http/privacy.controllers';
+import {
   Argon2PasswordHasher,
   HmacCustomerTokens,
   NodeSecureRandom,
@@ -66,11 +91,17 @@ import {
 /**
  * Clientes de la tienda (doc 08): identidad propia (registro, login, refresh rotado,
  * verificación de correo, recuperación de contraseña), perfil, libreta de direcciones con Ubigeo
- * y consentimientos (Ley 29733).
+ * consentimientos y derechos ARCO con anonimización (Ley 29733).
  */
 @Module({
   imports: [CqrsModule],
-  controllers: [CustomerAuthController, CustomerAccountController, CustomerAddressesController],
+  controllers: [
+    CustomerAuthController,
+    CustomerAccountController,
+    CustomerAddressesController,
+    CustomerPrivacyController,
+    DataRequestsBackofficeController,
+  ],
   providers: [
     { provide: CUSTOMER_REPOSITORY, useClass: PrismaCustomerRepository },
     { provide: REFRESH_TOKEN_REPOSITORY, useClass: PrismaCustomerRefreshTokenRepository },
@@ -78,6 +109,9 @@ import {
     { provide: CONSENT_REPOSITORY, useClass: PrismaConsentRepository },
     { provide: LOGIN_ATTEMPT_LOG, useClass: PrismaLoginAttemptLog },
     { provide: ADDRESS_BOOK_REPOSITORY, useClass: PrismaAddressBookRepository },
+    { provide: DATA_SUBJECT_REQUEST_REPOSITORY, useClass: PrismaDataSubjectRequestRepository },
+    { provide: DATA_SUBJECT_REQUEST_QUERIES, useClass: PrismaDataSubjectRequestQueries },
+    { provide: PERSONAL_DATA_VAULT, useClass: PrismaPersonalDataVault },
     { provide: PASSWORD_HASHER, useClass: Argon2PasswordHasher },
     { provide: SECURE_RANDOM, useClass: NodeSecureRandom },
     {
@@ -128,6 +162,15 @@ import {
     GetProfileHandler,
     ListAddressesHandler,
     ChangeAddressBookHandler,
+    ExportMyDataHandler,
+    CancelMyAccountHandler,
+    RegisterDataSubjectRequestHandler,
+    StartDataSubjectRequestHandler,
+    CompleteDataSubjectRequestHandler,
+    RejectDataSubjectRequestHandler,
+    ListDataSubjectRequestsHandler,
+    GetDataSubjectRequestHandler,
+    ExportDataSubjectRequestHandler,
   ],
   // El carrito (y luego el checkout) identifica al cliente con el mismo JWT.
   exports: [CUSTOMER_TOKENS, CustomerAuthGuard, OptionalCustomerAuthGuard],

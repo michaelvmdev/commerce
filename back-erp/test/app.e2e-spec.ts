@@ -12,6 +12,7 @@ import {
   complaintFiledV1,
   complaintUpdatedV1,
   createIntegrationEvent,
+  customerAnonymizedV1,
   orderCancelledV1,
   integrationWebhookHeaders,
   refundCompletedV1,
@@ -2989,6 +2990,100 @@ describe('ERP API (e2e con PostgreSQL real)', () => {
       const disputed = await http().get(`/api/v1/receivables/${receivableId}`).set(sales()).expect(200);
       expect(disputed.body).toMatchObject({ creditedCents: 1_500, paidCents: 990, balanceCents: 0 });
       expect(disputed.body.credits.map((c: { kind: string }) => c.kind)).toEqual(['refund', 'chargeback']);
+    });
+
+    it('CustomerAnonymized anonimiza lo no fiscal de los pedidos y del cliente B2C (ARCO)', async () => {
+      const db = app.get(PrismaService);
+      const ordered = '0193a1b2-c3d4-7e5f-8a6b-0000000f0003';
+      const anonymized = (eventId: string, orderIds: string[]) =>
+        createIntegrationEvent(
+          customerAnonymizedV1,
+          { eventId, occurredAt: new Date() },
+          {
+            requestId: '0193a1b2-c3d4-7e5f-8a6b-0000000aa001',
+            customerId: null,
+            orderIds,
+            anonymizedAt: '2026-12-17T15:00:00.000Z',
+          },
+        );
+      // Un pedido que el ERP no recibió todavía: la tienda reintenta.
+      const early = anonymized('0193a1b2-c3d4-7e5f-8a6b-0000000aa101', [
+        ordered,
+        '0193a1b2-c3d4-7e5f-8a6b-0000000aa999',
+      ]);
+      expect((await deliver(early, 409)).body).toMatchObject({
+        code: 'sales.orders_not_received',
+        details: { missing: ['0193a1b2-c3d4-7e5f-8a6b-0000000aa999'] },
+      });
+
+      const event = anonymized('0193a1b2-c3d4-7e5f-8a6b-0000000aa102', [ordered]);
+      expect((await deliver(event)).body.outcome).toBe('applied');
+      expect((await deliver(event)).body.outcome).toBe('duplicate');
+
+      const order = await db.salesOrder.findFirstOrThrow({
+        where: { externalReference: ordered },
+        include: { customer: true, shipments: true, invoices: true },
+      });
+      expect(order.shipToAddress).toMatchObject({
+        recipientName: 'Anonimizado',
+        phone: '',
+        addressLine1: 'Anonimizado',
+        reference: null,
+        ubigeoCode: '150122',
+        district: 'MIRAFLORES',
+      });
+      expect(order.invoiceData).toMatchObject({
+        documentNumber: '45678912',
+        name: 'Ana Torres',
+        email: '',
+        phone: '',
+        ecommerceCustomerId: null,
+      });
+      expect(order.customer).toMatchObject({
+        documentNumber: '45678912',
+        name: 'Ana Torres',
+        email: null,
+        phone: null,
+        status: 'anonymized',
+        anonymizedAt: new Date('2026-12-17T15:00:00.000Z'),
+      });
+      expect(
+        order.shipments.map((s) => (s.deliveryProof as { receivedBy?: unknown } | null)?.receivedBy ?? null),
+      ).toEqual(order.shipments.map(() => null));
+      const notes = await db.shipmentEvent.findMany({
+        where: { shipment: { salesOrderId: order.id }, description: { startsWith: 'Recibió ' } },
+      });
+      expect(notes).toHaveLength(0);
+      // El comprobante emitido conserva sus datos fiscales; solo pierde el correo.
+      for (const invoice of order.invoices) {
+        expect(invoice).toMatchObject({ customerDocNumber: '45678912', customerEmail: null });
+      }
+
+      // Si vuelve a comprar, el cliente vuelve a estar activo con sus nuevos datos.
+      expect(
+        (
+          await deliver(
+            orderPaid({
+              eventId: '0193a1b2-c3d4-7e5f-8a6b-0000000aa103',
+              orderId: '0193a1b2-c3d4-7e5f-8a6b-0000000aa003',
+              orderNumber: 1099,
+              lines: [
+                {
+                  orderLineId: '0193a1b2-c3d4-7e5f-8a6b-0000000aa031',
+                  variantId,
+                  sku: 'TAZA-INV-1',
+                  quantity: 1,
+                },
+              ],
+            }),
+          )
+        ).body.outcome,
+      ).toBe('applied');
+      expect(await db.customer.findUniqueOrThrow({ where: { id: order.customerId! } })).toMatchObject({
+        status: 'active',
+        anonymizedAt: null,
+        email: 'ana@example.com',
+      });
     });
   });
 

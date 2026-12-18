@@ -4162,4 +4162,201 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
       });
     });
   });
+
+  describe('derechos ARCO: exportación, eliminación de la cuenta y bandeja', () => {
+    const prisma = () => app.get(PrismaService);
+    const PASSWORD = 'neblina sobre el malecon';
+    const EMAIL = 'arco.titular@correo.pe';
+    const BASE = '/api/v1/backoffice/data-requests';
+    let accessToken: string;
+    let customerId: string;
+    let officer: string;
+    const as = (token: string) => ({ Authorization: `Bearer ${token}` });
+    const order = (data: {
+      customerId: string | null;
+      email: string;
+      fulfillment: 'shipped' | 'delivered';
+    }) =>
+      prisma().order.create({
+        data: {
+          customerId: data.customerId,
+          email: data.email,
+          phone: '+51987654321',
+          customerName: 'Titular ARCO',
+          status: 'confirmed',
+          paymentStatus: 'paid',
+          fulfillmentStatus: data.fulfillment,
+          itemsSubtotalCents: 2_490n,
+          totalCents: 2_490n,
+          paidAt: new Date(),
+          ip: '190.0.0.9',
+          invoiceData: {
+            create: {
+              kind: 'boleta',
+              documentType: 'dni',
+              documentNumber: '45678912',
+              name: 'Titular ARCO',
+              email: data.email,
+            },
+          },
+        },
+      });
+
+    beforeAll(async () => {
+      const res = await http()
+        .post('/api/v1/customers/auth/register')
+        .send({
+          email: EMAIL,
+          password: PASSWORD,
+          firstName: 'Titular',
+          lastName: 'ARCO',
+          acceptTerms: true,
+          acceptPrivacy: true,
+        })
+        .expect(201);
+      ({ accessToken, customerId } = res.body);
+      officer = await issuer.sign({ permissions: ['ecommerce:customers.data_requests'] });
+    });
+
+    it('el titular descarga sus datos y la descarga queda registrada', async () => {
+      const res = await http().get('/api/v1/customers/me/data-export').set(as(accessToken)).expect(200);
+      expect(res.headers['content-disposition']).toBe('attachment; filename="mis-datos.json"');
+      expect(res.body).toMatchObject({
+        subject: { customerId, email: EMAIL },
+        profile: { email: EMAIL, firstName: 'Titular', lastName: 'ARCO', status: 'active' },
+        orders: [],
+      });
+      expect(res.body.consents.length).toBeGreaterThanOrEqual(2);
+      expect(await prisma().dataSubjectRequest.findFirstOrThrow({ where: { customerId } })).toMatchObject({
+        type: 'access',
+        channel: 'self_service',
+        status: 'completed',
+      });
+    });
+
+    it('eliminar la cuenta pide la contraseña y espera a que terminen los pedidos', async () => {
+      const shipped = await order({ customerId, email: EMAIL, fulfillment: 'shipped' });
+      const del = (password: string, status: number) =>
+        http().post('/api/v1/customers/me/deletion').set(as(accessToken)).send({ password }).expect(status);
+      expect((await del('otra clave', 422)).body.code).toBe('customers.wrong_password');
+      expect((await del(PASSWORD, 409)).body).toMatchObject({
+        code: 'customers.cancellation_blocked',
+        details: { ordersInProgress: [Number(shipped.number)] },
+      });
+
+      await prisma().order.update({ where: { id: shipped.id }, data: { fulfillmentStatus: 'delivered' } });
+      // Un pedido de invitado con el mismo correo también es del titular.
+      const guest = await order({ customerId: null, email: EMAIL.toUpperCase(), fulfillment: 'delivered' });
+      const done = await http()
+        .post('/api/v1/customers/me/deletion')
+        .set(as(accessToken))
+        .send({ password: PASSWORD, reason: 'Ya no compro' })
+        .expect(200);
+      expect(done.headers['set-cookie']).toEqual(
+        expect.arrayContaining([
+          expect.stringMatching(/^shop_refresh=;/),
+          expect.stringMatching(/^shop_csrf=;/),
+        ]),
+      );
+      const replacement = `anonimizado+${customerId}@anonimizado.invalid`;
+      expect(await prisma().customer.findUniqueOrThrow({ where: { id: customerId } })).toMatchObject({
+        email: replacement,
+        firstName: 'Anonimizado',
+        phone: null,
+        status: 'anonymized',
+      });
+      expect(await prisma().customerCredential.count({ where: { customerId } })).toBe(0);
+      for (const id of [shipped.id, guest.id]) {
+        const row = await prisma().order.findUniqueOrThrow({ where: { id }, include: { invoiceData: true } });
+        expect(row).toMatchObject({ email: replacement, phone: null, customerName: 'Anonimizado', ip: null });
+        expect(row.invoiceData).toMatchObject({
+          documentNumber: '45678912',
+          name: 'Titular ARCO',
+          email: null,
+        });
+      }
+      const event = await prisma().outboxEvent.findFirstOrThrow({
+        where: { eventType: 'CustomerAnonymized' },
+      });
+      expect(event.payload).toMatchObject({ customerId, orderIds: [shipped.id, guest.id] });
+      expect(
+        await prisma().dataSubjectRequest.findUniqueOrThrow({ where: { id: done.body.requestId } }),
+      ).toMatchObject({ type: 'cancellation', status: 'completed', email: EMAIL, details: 'Ya no compro' });
+
+      await http()
+        .post('/api/v1/customers/auth/login')
+        .send({ email: EMAIL, password: PASSWORD })
+        .expect(401);
+      await http().get('/api/v1/customers/me').set(as(accessToken)).expect(404);
+    });
+
+    it('el personal registra, atiende y deniega solicitudes de otros canales', async () => {
+      await http()
+        .get(BASE)
+        .set(as(await issuer.sign({ permissions: [] })))
+        .expect(403);
+      const registered = await http()
+        .post(BASE)
+        .set(as(officer))
+        .send({ type: 'access', email: 'Otra.Persona@correo.pe', details: 'Pidió sus datos por correo' })
+        .expect(201);
+      expect(registered.body).toMatchObject({ status: 'received', version: 0, customerId: null });
+      const id = registered.body.id as string;
+
+      const list = await http().get(`${BASE}?type=access&q=otra`).set(as(officer)).expect(200);
+      expect(list.body).toMatchObject({
+        total: 1,
+        items: [{ id, email: 'otra.persona@correo.pe', overdue: false }],
+      });
+      expect((await http().get(`${BASE}?overdue=true`).set(as(officer)).expect(200)).body.total).toBe(0);
+      expect((await http().get(`${BASE}/${id}`).set(as(officer)).expect(200)).body).toMatchObject({
+        channel: 'staff',
+        details: 'Pidió sus datos por correo',
+        version: 0,
+      });
+      expect((await http().get(`${BASE}/${id}/export`).set(as(officer)).expect(200)).body).toMatchObject({
+        subject: { customerId: null, email: 'otra.persona@correo.pe' },
+        profile: null,
+      });
+
+      expect(
+        (await http().post(`${BASE}/${id}/start`).set(as(officer)).send({ version: 3 }).expect(409)).body
+          .code,
+      ).toBe('customers.request_version_mismatch');
+      await http().post(`${BASE}/${id}/start`).set(as(officer)).send({ version: 0 }).expect(200);
+      expect(
+        (
+          await http()
+            .post(`${BASE}/${id}/complete`)
+            .set(as(officer))
+            .send({ version: 1, response: 'Le enviamos sus datos por correo' })
+            .expect(200)
+        ).body,
+      ).toMatchObject({ status: 'completed', version: 2 });
+      expect(
+        (
+          await http()
+            .post(`${BASE}/${id}/reject`)
+            .set(as(officer))
+            .send({ version: 2, response: 'No procede' })
+            .expect(409)
+        ).body.code,
+      ).toBe('customers.request_not_open');
+
+      // Cancelación de alguien sin cuenta ni pedidos pagados: se atiende sin evento al ERP.
+      const before = await prisma().outboxEvent.count({ where: { eventType: 'CustomerAnonymized' } });
+      const cancellation = await http()
+        .post(BASE)
+        .set(as(officer))
+        .send({ type: 'cancellation', email: 'sin.pedidos@correo.pe' })
+        .expect(201);
+      await http()
+        .post(`${BASE}/${cancellation.body.id}/complete`)
+        .set(as(officer))
+        .send({ version: 0, response: 'No había datos que anonimizar' })
+        .expect(200);
+      expect(await prisma().outboxEvent.count({ where: { eventType: 'CustomerAnonymized' } })).toBe(before);
+      await http().get(`${BASE}/0193a1b2-c3d4-7e5f-8a6b-0000000aa999`).set(as(officer)).expect(404);
+    });
+  });
 });

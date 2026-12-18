@@ -198,6 +198,8 @@ model DataSubjectRequest {
   customerId       String?                  @map("customer_id") @db.Uuid
   email            String                   @db.VarChar(254)
   type             DataSubjectRequestType
+  /// self_service (el titular desde su cuenta) | staff (llegó por otro canal)
+  channel          String                   @default("staff") @db.VarChar(20)
   status           DataSubjectRequestStatus @default(received)
   details          String?
   dueAt            DateTime                 @map("due_at") @db.Date
@@ -206,10 +208,12 @@ model DataSubjectRequest {
   completedAt      DateTime?                @map("completed_at") @db.Timestamptz(6)
   createdAt        DateTime                 @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt        DateTime                 @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  version          Int                      @default(0)
 
   customer Customer? @relation(fields: [customerId], references: [id])
 
   @@index([status, dueAt])
+  @@index([customerId])
   @@map("data_subject_requests")
 }
 

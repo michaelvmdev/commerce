@@ -424,6 +424,56 @@ const cases: Case[] = [
           '00000000-0000-7000-8000-000000000021', 1, 5000);`);
     },
   },
+  {
+    name: 'ARCO: solicitud atendida con respuesta y fecha → ok',
+    expect: 'ok',
+    run: async (db) => {
+      await db.exec(`${CUSTOMER}
+        INSERT INTO data_subject_requests (id, customer_id, email, type, channel, status, due_at, response, completed_at)
+        VALUES ('00000000-0000-7000-8000-0000000000a0', '00000000-0000-7000-8000-000000000001', 'ana@example.com',
+          'access', 'self_service', 'completed', '2027-01-14', 'Descarga de sus datos', now());`);
+    },
+  },
+  {
+    name: 'ARCO: solicitud atendida sin respuesta → rechazado',
+    expect: /ck_data_subject_requests_closed/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO data_subject_requests (id, email, type, status, due_at, completed_at)
+        VALUES ('00000000-0000-7000-8000-0000000000a0', 'ana@example.com', 'cancellation', 'completed', '2027-01-14', now());`);
+    },
+  },
+  {
+    name: 'ARCO: solicitud abierta con respuesta → rechazado',
+    expect: /ck_data_subject_requests_closed/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO data_subject_requests (id, email, type, status, due_at, response)
+        VALUES ('00000000-0000-7000-8000-0000000000a0', 'ana@example.com', 'access', 'in_progress', '2027-01-14', 'Ya va');`);
+    },
+  },
+  {
+    name: 'ARCO: correo con mayúsculas o canal desconocido → rechazado',
+    expect: /ck_data_subject_requests_values/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO data_subject_requests (id, email, type, channel, due_at)
+        VALUES ('00000000-0000-7000-8000-0000000000a0', 'Ana@Example.com', 'access', 'web', '2027-01-14');`);
+    },
+  },
+  {
+    name: 'ARCO: solicitud desde la cuenta sin cliente → rechazado',
+    expect: /ck_data_subject_requests_self_service/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO data_subject_requests (id, email, type, channel, due_at)
+        VALUES ('00000000-0000-7000-8000-0000000000a0', 'ana@example.com', 'access', 'self_service', '2027-01-14');`);
+    },
+  },
+  {
+    name: 'ARCO: cliente anonimizado sin fecha → rechazado',
+    expect: /ck_customers_anonymized/,
+    run: async (db) => {
+      await db.exec(`${CUSTOMER} UPDATE customers SET status = 'anonymized'
+        WHERE id = '00000000-0000-7000-8000-000000000001';`);
+    },
+  },
 ];
 
 async function main(): Promise<void> {

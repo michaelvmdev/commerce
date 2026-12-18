@@ -1,6 +1,7 @@
 import {
   complaintFiledV1,
   complaintUpdatedV1,
+  customerAnonymizedV1,
   invoiceIssuedV1,
   orderCancelledV1,
   orderPaidV1,
@@ -178,6 +179,26 @@ describe('parseIntegrationEvent', () => {
       { ...answered.payload, response: '' },
     ]) {
       expect(parseIntegrationEvent({ ...answered, payload })).toMatchObject({ ok: false, reason: 'invalid' });
+    }
+  });
+
+  it('valida CustomerAnonymized: solicitud, cliente opcional y pedidos pagados', () => {
+    const anonymized = createIntegrationEvent(customerAnonymizedV1, meta, {
+      requestId: '01890a5d-ac96-774b-bcce-b302099a8057',
+      customerId: null,
+      orderIds: [EVENT_ID],
+      anonymizedAt: '2026-12-17T15:00:00.000Z',
+    });
+    expect(parseIntegrationEvent(anonymized)).toMatchObject({ ok: true });
+    for (const payload of [
+      { ...anonymized.payload, orderIds: ['10001'] },
+      { ...anonymized.payload, customerId: 'cliente' },
+      { ...anonymized.payload, anonymizedAt: 'ayer' },
+    ]) {
+      expect(parseIntegrationEvent({ ...anonymized, payload })).toMatchObject({
+        ok: false,
+        reason: 'invalid',
+      });
     }
   });
 
