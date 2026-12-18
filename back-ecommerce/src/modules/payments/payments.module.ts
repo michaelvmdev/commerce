@@ -23,12 +23,20 @@ import {
 import {
   DISPUTE_QUERIES,
   PAYMENT_GATEWAY,
+  PAYMENT_RECONCILIATIONS,
   PAYMENT_REPOSITORY,
   type PaymentGateway,
+  RECONCILIATION_SOURCE,
   STOCK_RESERVATIONS,
   type StockReservations,
   WEBHOOK_INBOX,
 } from './application/ports';
+import {
+  GetPaymentReconciliationHandler,
+  ListPaymentReconciliationsHandler,
+  ReviewPaymentReconciliationHandler,
+  RunPaymentReconciliationHandler,
+} from './application/reconciliation-commands';
 import { PaymentSettlement } from './application/settlement';
 import { CulqiPaymentGateway, DisabledPaymentGateway } from './infrastructure/culqi/culqi-payment-gateway';
 import { ErpStockReservations, SkippedStockReservations } from './infrastructure/erp/erp-stock-reservations';
@@ -38,7 +46,15 @@ import {
   StoreOrderPaymentsController,
   StorePaymentsController,
 } from './infrastructure/http/payments.controllers';
+import {
+  BackofficePaymentReconciliationsController,
+  PaymentsMaintenanceController,
+} from './infrastructure/http/reconciliation.controllers';
 import { PrismaDisputeQueries } from './infrastructure/persistence/prisma-dispute-queries';
+import {
+  PrismaPaymentReconciliations,
+  PrismaReconciliationSource,
+} from './infrastructure/persistence/prisma-reconciliations';
 import { PrismaPaymentRepository, PrismaWebhookInbox } from './infrastructure/persistence/prisma-payments';
 
 /**
@@ -52,6 +68,8 @@ import { PrismaPaymentRepository, PrismaWebhookInbox } from './infrastructure/pe
     StoreOrderPaymentsController,
     CulqiWebhookController,
     BackofficePaymentsController,
+    BackofficePaymentReconciliationsController,
+    PaymentsMaintenanceController,
   ],
   providers: [
     {
@@ -73,6 +91,8 @@ import { PrismaPaymentRepository, PrismaWebhookInbox } from './infrastructure/pe
     { provide: PAYMENT_REPOSITORY, useClass: PrismaPaymentRepository },
     { provide: WEBHOOK_INBOX, useClass: PrismaWebhookInbox },
     { provide: DISPUTE_QUERIES, useClass: PrismaDisputeQueries },
+    { provide: RECONCILIATION_SOURCE, useClass: PrismaReconciliationSource },
+    { provide: PAYMENT_RECONCILIATIONS, useClass: PrismaPaymentReconciliations },
     PaymentSettlement,
     GetPaymentSettingsHandler,
     PayOrderHandler,
@@ -84,6 +104,10 @@ import { PrismaPaymentRepository, PrismaWebhookInbox } from './infrastructure/pe
     SubmitDisputeEvidenceHandler,
     ResolveDisputeHandler,
     ListDisputesHandler,
+    RunPaymentReconciliationHandler,
+    ReviewPaymentReconciliationHandler,
+    ListPaymentReconciliationsHandler,
+    GetPaymentReconciliationHandler,
   ],
   // `returns` consulta los reembolsos de cada devolución.
   exports: [PAYMENT_REPOSITORY],

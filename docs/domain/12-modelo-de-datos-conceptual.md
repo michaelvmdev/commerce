@@ -52,7 +52,7 @@ audit_log         (actor, action, entity, entity_id, before jsonb, after jsonb, 
 | `promotions` | `campaigns`, `promotions`, `promotion_conditions`, `promotion_actions`, `promotion_targets`, `promotion_eligibility`, `promotion_combinations`, (T&C → `legal_document_versions`), `promotion_gifts`, `promotion_usage`, `coupons`, `coupon_batches`, `coupon_codes`, `redemptions` | 03 |
 | `shipping` (cotización) | `shipping_zones`, `shipping_zone_ubigeos`, `shipping_methods`, `shipping_rates`, `pickup_points` | 05 |
 | `orders` | `orders`, `order_lines`, `order_line_adjustments`, `order_adjustments`, `order_addresses`, `order_invoice_data`, `order_shipping_lines`, `order_events`, `order_shipments` (proyección), `order_documents` (proyección de comprobantes) | 05 |
-| `payments` | `payments`, `payment_attempts`, `refunds`, `payment_webhook_events`, `disputes` (las liquidaciones de Culqi se concilian en el ERP, doc 15) | 04 |
+| `payments` | `payments`, `payment_attempts`, `refunds`, `payment_webhook_events`, `disputes`, `payment_reconciliations` (conciliación operativa diaria con Culqi; las liquidaciones de Culqi se concilian en el ERP, doc 15) | 04 |
 | `returns` | `return_requests`, `return_request_items`, `return_media` | 06 |
 | `complaints` | `complaints`, `complaint_counters` | 06 |
 | `reviews` | `reviews`, `review_aspect_ratings`, `review_media`, `review_votes`, `review_reports`, `review_responses`, `product_rating_summary`, `rating_settings`, `product_questions`, `product_answers` | 07 |

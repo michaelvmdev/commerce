@@ -175,6 +175,12 @@ class FakeGateway implements PaymentGateway {
       this.refundResults.shift() ?? { kind: 'succeeded', refundId: `ref_test_${this.refunds.length}` },
     );
   }
+  listCharges(): Promise<never[]> {
+    return Promise.resolve([]);
+  }
+  listRefunds(): Promise<never[]> {
+    return Promise.resolve([]);
+  }
 }
 
 class FakeInbox implements WebhookInbox {

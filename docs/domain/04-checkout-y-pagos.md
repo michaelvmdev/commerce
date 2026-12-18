@@ -118,7 +118,22 @@ Dos niveles con dueños distintos:
 
 Discrepancias → alerta y bandeja de revisión en el ERP.
 
-> **Hoy (fase 3):** la financiera está implementada en el ERP (`receivables`, doc 15 §8.3.1 y §10.1): cuenta por cobrar por cargo, reembolsos con `RefundCompleted` (todos, con o sin devolución), liquidaciones cruzadas fila por fila, depósito y cierre diario con excepciones. Los contracargos también: se registran en el backoffice de la tienda y viajan con `ChargeDisputed`/`DisputeResolved` (ver §5.2). La operativa del e-commerce (job diario Culqi ↔ BD) sigue pendiente.
+> **Hoy (fase 3):** la financiera está implementada en el ERP (`receivables`, doc 15 §8.3.1 y §10.1): cuenta por cobrar por cargo, reembolsos con `RefundCompleted` (todos, con o sin devolución), liquidaciones cruzadas fila por fila, depósito y cierre diario con excepciones. Los contracargos también: se registran en el backoffice de la tienda y viajan con `ChargeDisputed`/`DisputeResolved` (ver §5.2).
+
+> **Operativa implementada (2026-12-18):** cada mañana (Vercel Cron, 05:00 de Lima) la tienda lista en Culqi los cargos y devoluciones del día anterior (`GET /v2/charges` y `GET /v2/refunds` filtrados por fecha de creación) y los cruza con sus pagos y devoluciones en `payment_reconciliations` (un reporte por fecha de Lima). Diferencias que detecta:
+>
+> | Control | Qué significa | Qué hacer |
+> |---|---|---|
+> | `charge_not_recorded` | Cargo aprobado en Culqi sin pago en la tienda (webhook perdido o cobro sin pedido) | Sincronizar el pago si la metadata lo identifica; si no, devolverlo en Culqi |
+> | `charge_not_applied` | Culqi lo aprobó y el pago sigue pendiente o fallido | Sincronizar el pago |
+> | `charge_amount_mismatch` | Montos distintos | Revisar el cargo |
+> | `charge_missing_in_gateway` | Pago cobrado en la tienda que Culqi no lista (o no aprobó) | Revisar con Culqi |
+> | `refund_not_recorded` / `refund_missing_in_gateway` | Devolución en un lado y no en el otro | Sincronizar el pago o revisar con Culqi |
+> | `refund_amount_mismatch` / `refund_status_mismatch` | Monto distinto o Culqi la completó y la tienda no | Sincronizar el pago |
+> | `refund_stuck` | Devolución sin confirmar hace más de 1 h | Sincronizar el pago |
+> | `refund_failed` | Devolución fallida (también las automáticas de cobros duplicados o tardíos) | Devolver a mano |
+>
+> El reporte se vuelve a calcular cada vez que corre (tras sincronizar, la diferencia desaparece) hasta que tesorería lo **revisa**; con diferencias, revisar exige explicar qué se hizo. Revisado, ya no cambia. ⚠️ Validar con las llaves de prueba que los filtros de fecha de Culqi van en segundos.
 
 ## 7. Fraude
 
@@ -139,6 +154,7 @@ Discrepancias → alerta y bandeja de revisión en el ERP.
 - `payment_attempts` (cada intento: request/response resumidos, código de error, IP, antifraude).
 - `refunds` (pago, monto, motivo, estado, id externo, devolución asociada).
 - `payment_webhook_events` (id de evento externo **único**, payload, procesado en, resultado).
+- `payment_reconciliations` (fecha de Lima, estado `clean`/`exceptions`/`reviewed`, resumen, diferencias, corridas, quién revisó y la explicación).
 - `idempotency_keys` (clave, endpoint, hash, respuesta, expiración).
 - Las liquidaciones de Culqi (`psp_settlements`) viven en el **ERP** (`treasury`, doc 15 §15).
 - `consents` (ver doc 08) con versión de T&C aceptada en el pedido.

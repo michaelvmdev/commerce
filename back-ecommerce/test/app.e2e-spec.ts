@@ -31,6 +31,7 @@ import {
   type PaymentGateway,
   type RefundResult,
 } from '../src/modules/payments/application/ports';
+import { type GatewayCharge, type GatewayRefund } from '../src/modules/payments/domain/reconciliation';
 import { EMAIL_SENDER, type EmailMessage } from '../src/shared/application/email';
 import { STORE_POLICIES, type StorePolicies } from '../src/shared/application/store-policies';
 import { signSvix } from '../src/modules/notifications/infrastructure/http/resend-webhook';
@@ -75,6 +76,20 @@ class ScriptedCulqi implements PaymentGateway {
   refund(input: { chargeId: string; amountCents: number; reason: string }): Promise<RefundResult> {
     this.refunds.push(input);
     return Promise.resolve({ kind: 'succeeded', refundId: `ref_test_${this.refunds.length}` });
+  }
+
+  /** Lo que Culqi listaría para la conciliación diaria (`null` = Culqi caído). */
+  listedCharges: GatewayCharge[] | null = [];
+  listedRefunds: GatewayRefund[] = [];
+
+  listCharges(): Promise<GatewayCharge[]> {
+    return this.listedCharges === null
+      ? Promise.reject(new Error('Culqi caído'))
+      : Promise.resolve(this.listedCharges);
+  }
+
+  listRefunds(): Promise<GatewayRefund[]> {
+    return Promise.resolve(this.listedRefunds);
   }
 }
 
@@ -3958,6 +3973,133 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
             .set('X-Cart-Token', token)
             .expect(200);
           expect(afterReturn.body.paymentStatus).toBe('partially_refunded');
+        });
+
+        it('conciliación diaria: cruza los cargos y devoluciones de Culqi con la tienda', async () => {
+          const treasury = await issuer.sign({ permissions: ['ecommerce:payments.refund'] });
+          const reader = await issuer.sign({ permissions: ['ecommerce:orders.read'] });
+          const base = '/api/v1/backoffice/payment-reconciliations';
+          const today = limaDate(new Date());
+          const yesterday = new Date(Date.parse(`${today}T00:00:00Z`) - 86_400_000)
+            .toISOString()
+            .slice(0, 10);
+
+          // Culqi lista lo mismo que la tienda cobró y devolvió, más un cargo que la tienda no conoce.
+          const paid = await prisma().payment.findMany({
+            where: { provider: 'culqi', paidAt: { not: null }, providerChargeId: { not: null } },
+          });
+          const refunded = await prisma().refund.findMany({
+            where: { status: 'succeeded', providerRefundId: { not: null }, payment: { provider: 'culqi' } },
+          });
+          const mirrored = paid.map((payment) => ({
+            chargeId: payment.providerChargeId!,
+            amountCents: Number(payment.amountCents),
+            approved: true,
+            createdAt: payment.paidAt!,
+            paymentId: payment.id,
+            orderNumber: null,
+          }));
+          culqi.listedCharges = [
+            ...mirrored,
+            {
+              chargeId: 'chr_test_e2eOrphan',
+              amountCents: 5_000,
+              approved: true,
+              createdAt: new Date(),
+              paymentId: null,
+              orderNumber: null,
+            },
+          ];
+          culqi.listedRefunds = refunded.map((refund) => ({
+            refundId: refund.providerRefundId!,
+            chargeId:
+              paid.find((payment) => payment.id === refund.paymentId)?.providerChargeId ?? 'chr_unknown',
+            amountCents: Number(refund.amountCents),
+            status: 'completed' as const,
+            createdAt: refund.processedAt ?? refund.createdAt,
+          }));
+
+          await http().post(base).set(as(reader)).send({ date: today }).expect(403);
+          expect(
+            (await http().post(base).set(as(treasury)).send({ date: '2999-01-01' }).expect(422)).body.code,
+          ).toBe('payments.invalid_reconciliation_date');
+          const first = await http().post(base).set(as(treasury)).send({ date: today }).expect(200);
+          expect(first.body).toMatchObject({ date: today, status: 'exceptions', runs: 1, version: 0 });
+          expect(first.body.summary.gatewayCharges).toBe(mirrored.length + 1);
+          const checksOf = (body: { exceptions: { check: string }[] }) => body.exceptions.map((e) => e.check);
+          expect(
+            (first.body.exceptions as { check: string }[]).filter((e) => e.check.startsWith('charge')),
+          ).toEqual([
+            expect.objectContaining({
+              check: 'charge_not_recorded',
+              reference: 'chr_test_e2eOrphan',
+              amountCents: 5_000,
+              paymentId: null,
+            }),
+          ]);
+          expect(checksOf(first.body)).not.toEqual(
+            expect.arrayContaining([
+              'refund_not_recorded',
+              'refund_amount_mismatch',
+              'refund_missing_in_gateway',
+            ]),
+          );
+
+          // Resuelto en Culqi (el cargo ajeno se devolvió allá): correr de nuevo quita la diferencia.
+          culqi.listedCharges = mirrored;
+          const second = await http().post(base).set(as(treasury)).send({ date: today }).expect(200);
+          expect(second.body).toMatchObject({ runs: 2, version: 1 });
+          expect(checksOf(second.body).filter((check) => check.startsWith('charge'))).toEqual([]);
+          const notOver = await http()
+            .post(`${base}/${today}/review`)
+            .set(as(treasury))
+            .send({ version: 1, notes: 'Revisado hoy mismo' })
+            .expect(422);
+          expect(notOver.body.code).toBe('payments.reconciliation_day_not_over');
+
+          // El Cron concilia ayer (sin movimientos en Culqi ni en la tienda).
+          culqi.listedCharges = [];
+          culqi.listedRefunds = [];
+          await http().get('/api/v1/internal/payments/reconcile').expect(401);
+          const cron = await http()
+            .get('/api/v1/internal/payments/reconcile')
+            .set('Authorization', `Bearer ${CRON_SECRET}`)
+            .expect(200);
+          expect(cron.body).toMatchObject({ date: yesterday, status: 'clean', exceptions: [] });
+          await http().post(`${base}/${yesterday}/review`).set(as(treasury)).send({ version: 5 }).expect(409);
+          const reviewed = await http()
+            .post(`${base}/${yesterday}/review`)
+            .set(as(treasury))
+            .send({ version: 0 })
+            .expect(200);
+          expect(reviewed.body).toMatchObject({ status: 'reviewed', version: 1, review: { notes: null } });
+          expect((await http().post(base).set(as(treasury)).send({}).expect(409)).body.code).toBe(
+            'payments.reconciliation_reviewed',
+          );
+
+          // Culqi caído: no se guarda nada y se puede reintentar.
+          culqi.listedCharges = null;
+          expect(
+            (await http().post(base).set(as(treasury)).send({ date: today }).expect(409)).body.code,
+          ).toBe('payments.reconciliation_gateway_unavailable');
+          culqi.listedCharges = [];
+
+          const list = await http().get(base).set(as(treasury)).query({ from: yesterday }).expect(200);
+          expect(
+            list.body.items.map((item: { date: string; status: string }) => [item.date, item.status]),
+          ).toEqual([
+            [today, second.body.status],
+            [yesterday, 'reviewed'],
+          ]);
+          const reviewedOnly = await http()
+            .get(base)
+            .set(as(treasury))
+            .query({ status: 'reviewed', to: yesterday })
+            .expect(200);
+          expect(reviewedOnly.body.total).toBe(1);
+          expect((await http().get(`${base}/${today}`).set(as(treasury)).expect(200)).body.runs).toBe(2);
+          await http().get(`${base}/2020-01-01`).set(as(treasury)).expect(404);
+          await http().get(`${base}/ayer`).set(as(treasury)).expect(422);
         });
       });
     });

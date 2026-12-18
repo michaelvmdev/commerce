@@ -322,5 +322,123 @@ describe('DisabledPaymentGateway', () => {
     expect(await disabled.charge()).toMatchObject({ kind: 'unavailable' });
     expect(await disabled.refund()).toMatchObject({ kind: 'unavailable' });
     await expect(disabled.getCharge()).rejects.toThrow('Pasarela no configurada');
+    await expect(disabled.listCharges()).rejects.toThrow('Pasarela no configurada');
+    await expect(disabled.listRefunds()).rejects.toThrow('Pasarela no configurada');
+  });
+});
+
+describe('CulqiPaymentGateway: listados para la conciliación', () => {
+  const window = {
+    from: new Date('2026-12-17T05:00:00.000Z'),
+    to: new Date('2026-12-18T05:00:00.000Z'),
+  };
+  const charge = (id: string, extra: Record<string, unknown> = {}) => ({
+    ...CHARGE,
+    id,
+    creation_date: '1766000000',
+    metadata: { payment_id: `pay-${id}`, order_number: '10001' },
+    ...extra,
+  });
+
+  it('pide los cargos del día en segundos y pagina con el último id', async () => {
+    const firstPage = Array.from({ length: 100 }, (_, index) => charge(`chr_${index}`));
+    const { gateway: culqi, calls } = gateway([
+      json(200, { data: firstPage, paging: { remaining_items: 1 } }),
+      json(200, {
+        data: [
+          charge('chr_last', {
+            outcome: { type: 'venta_rechazada', code: 'DEN0001' },
+            creation_date: 1766000000123,
+          }),
+          { id: null },
+        ],
+        paging: { remaining_items: 0 },
+      }),
+    ]);
+    const charges = await culqi.listCharges(window);
+    expect(charges).toHaveLength(101);
+    expect(charges[0]).toEqual({
+      chargeId: 'chr_0',
+      amountCents: 10_000,
+      approved: true,
+      createdAt: new Date(1766000000 * 1000),
+      paymentId: 'pay-chr_0',
+      orderNumber: '10001',
+    });
+    expect(charges[100]).toMatchObject({
+      chargeId: 'chr_last',
+      approved: false,
+      createdAt: new Date(1766000000123),
+    });
+    const first = new URL(calls[0]!.url);
+    expect(first.pathname).toBe('/v2/charges');
+    expect(first.searchParams.get('creation_date_from')).toBe(String(window.from.getTime() / 1000));
+    expect(first.searchParams.get('creation_date_to')).toBe(String(window.to.getTime() / 1000 - 1));
+    expect(first.searchParams.get('limit')).toBe('100');
+    expect(first.searchParams.has('before')).toBe(false);
+    expect(new URL(calls[1]!.url).searchParams.get('before')).toBe('chr_99');
+    expect(calls[0]!.headers.Authorization).toBe('Bearer sk_test_secret');
+  });
+
+  it('una página sin metadata da cargos sin pago ni pedido', async () => {
+    const { gateway: culqi } = gateway([json(200, { data: [charge('chr_x', { metadata: undefined })] })]);
+    expect(await culqi.listCharges(window)).toEqual([
+      expect.objectContaining({ chargeId: 'chr_x', paymentId: null, orderNumber: null }),
+    ]);
+  });
+
+  it('traduce el estado de las devoluciones y descarta las incompletas', async () => {
+    const { gateway: culqi, calls } = gateway([
+      json(200, {
+        data: [
+          { id: 'ref_1', charge_id: 'chr_1', amount: 500, status: 'completa', creation_date: 1766000000000 },
+          { id: 'ref_2', charge_id: 'chr_2', amount: 700, status: 'Pendiente', creation_date: 1766000000 },
+          { id: 'ref_3', charge_id: 'chr_3', amount: 900, status: 'rechazado', creation_date: 1766000000 },
+          { id: 'ref_4', charge_id: null, amount: 900, status: 'completa', creation_date: 1766000000 },
+          { id: 'ref_5', charge_id: 'chr_5', amount: 900, status: 'completa', creation_date: 0 },
+          'texto',
+        ],
+      }),
+    ]);
+    expect(await culqi.listRefunds(window)).toEqual([
+      {
+        refundId: 'ref_1',
+        chargeId: 'chr_1',
+        amountCents: 500,
+        status: 'completed',
+        createdAt: new Date(1766000000000),
+      },
+      {
+        refundId: 'ref_2',
+        chargeId: 'chr_2',
+        amountCents: 700,
+        status: 'pending',
+        createdAt: new Date(1766000000000),
+      },
+      {
+        refundId: 'ref_3',
+        chargeId: 'chr_3',
+        amountCents: 900,
+        status: 'rejected',
+        createdAt: new Date(1766000000000),
+      },
+    ]);
+    expect(new URL(calls[0]!.url).pathname).toBe('/v2/refunds');
+  });
+
+  it('falla si Culqi no responde, responde con error o lista demasiado', async () => {
+    await expect(gateway([new Error('timeout')]).gateway.listCharges(window)).rejects.toThrow(
+      'Culqi no respondió: timeout',
+    );
+    await expect(gateway([json(500, {})]).gateway.listRefunds(window)).rejects.toThrow(
+      'Culqi respondió 500 al listar /v2/refunds',
+    );
+    const full = Array.from({ length: 100 }, (_, index) => charge(`chr_${index}`));
+    const pages = Array.from({ length: 50 }, () => json(200, { data: full }));
+    await expect(gateway(pages).gateway.listCharges(window)).rejects.toThrow('Culqi listó más de 5000');
+  });
+
+  it('una respuesta sin datos es un día vacío', async () => {
+    expect(await gateway([json(200, {})]).gateway.listCharges(window)).toEqual([]);
   });
 });

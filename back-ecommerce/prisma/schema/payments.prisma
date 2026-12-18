@@ -178,3 +178,21 @@ model Dispute {
   @@index([status])
   @@map("disputes")
 }
+
+/// Conciliación operativa diaria con Culqi (doc 04 §6): un reporte por fecha de Lima.
+model PaymentReconciliation {
+  date              DateTime  @id @db.Date
+  /// clean | exceptions | reviewed
+  status            String    @db.VarChar(12)
+  summary           Json      @default("{}")
+  exceptions        Json      @default("[]")
+  runs              Int       @default(1)
+  lastRunAt         DateTime  @map("last_run_at") @db.Timestamptz(6)
+  reviewedByStaffId String?   @map("reviewed_by_staff_id") @db.Uuid
+  reviewedAt        DateTime? @map("reviewed_at") @db.Timestamptz(6)
+  reviewNotes       String?   @map("review_notes")
+  version           Int       @default(0)
+
+  @@index([status])
+  @@map("payment_reconciliations")
+}

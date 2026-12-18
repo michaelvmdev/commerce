@@ -474,6 +474,56 @@ const cases: Case[] = [
         WHERE id = '00000000-0000-7000-8000-000000000001';`);
     },
   },
+  {
+    name: 'conciliación de pagos: revisada con quién y cuándo → ok',
+    expect: 'ok',
+    run: async (db) => {
+      await db.exec(`INSERT INTO payment_reconciliations (date, status, exceptions, last_run_at)
+          VALUES ('2026-12-17', 'exceptions', '[{"check":"charge_not_recorded"}]', '2026-12-18T11:00:00Z');
+        UPDATE payment_reconciliations SET status = 'reviewed', reviewed_at = '2026-12-18T12:00:00Z',
+          reviewed_by_staff_id = '00000000-0000-7000-8000-0000000000b1', review_notes = 'Pago sincronizado'
+          WHERE date = '2026-12-17';`);
+    },
+  },
+  {
+    name: 'conciliación de pagos: limpia con diferencias → rechazado',
+    expect: /ck_payment_reconciliations_review/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO payment_reconciliations (date, status, exceptions, last_run_at)
+        VALUES ('2026-12-17', 'clean', '[{"check":"refund_failed"}]', '2026-12-18T11:00:00Z');`);
+    },
+  },
+  {
+    name: 'conciliación de pagos: revisada sin quién → rechazado',
+    expect: /ck_payment_reconciliations_review/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO payment_reconciliations (date, status, last_run_at, reviewed_at)
+        VALUES ('2026-12-17', 'reviewed', '2026-12-18T11:00:00Z', '2026-12-18T12:00:00Z');`);
+    },
+  },
+  {
+    name: 'conciliación de pagos: revisada no se modifica ni se borra → rechazado',
+    expect: /ya se revisó/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO payment_reconciliations (date, status, last_run_at, reviewed_at, reviewed_by_staff_id)
+          VALUES ('2026-12-17', 'reviewed', '2026-12-18T11:00:00Z', '2026-12-18T12:00:00Z',
+            '00000000-0000-7000-8000-0000000000b1');
+        DELETE FROM payment_reconciliations WHERE date = '2026-12-17';`);
+    },
+  },
+  {
+    name: 'conciliación de pagos: sin revisar se recalcula y se borra → ok',
+    expect: 'ok',
+    run: async (db) => {
+      await db.exec(`INSERT INTO payment_reconciliations (date, status, last_run_at)
+          VALUES ('2026-12-17', 'clean', '2026-12-18T11:00:00Z');
+        UPDATE payment_reconciliations SET runs = 2, version = 1 WHERE date = '2026-12-17';
+        DELETE FROM payment_reconciliations WHERE date = '2026-12-17';
+        DO $$ BEGIN
+          IF EXISTS (SELECT 1 FROM payment_reconciliations) THEN RAISE EXCEPTION 'no se borró'; END IF;
+        END $$;`);
+    },
+  },
 ];
 
 async function main(): Promise<void> {

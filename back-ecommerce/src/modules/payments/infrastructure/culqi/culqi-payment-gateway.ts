@@ -1,6 +1,7 @@
 import { Logger } from '@nestjs/common';
 
 import { type ChargeDetails } from '../../domain/payment';
+import { type DayWindow, type GatewayCharge, type GatewayRefund } from '../../domain/reconciliation';
 import {
   type ChargeLookup,
   type ChargeRequest,
@@ -50,6 +51,17 @@ function isApproved(charge: Json): boolean {
     APPROVED_OUTCOMES.has(asString(outcome.type) ?? '') || APPROVED_CODES.has(asString(outcome.code) ?? '')
   );
 }
+
+/** Culqi da fechas Unix en segundos o en milisegundos según el recurso. */
+function instantOf(value: unknown): Date | null {
+  const number = asInteger(value);
+  if (number === null || number <= 0) return null;
+  return new Date(number > 1e12 ? number : number * 1000);
+}
+
+/** Páginas de 100; más de 50 páginas en un día no se concilia en una corrida (se avisa). */
+const LIST_PAGE_SIZE = 100;
+const LIST_MAX_PAGES = 50;
 
 /** Traduce el objeto `charge` de Culqi a lo que guarda el pago (nunca el número de tarjeta). */
 export function chargeDetailsOf(charge: Json): ChargeDetails {
@@ -194,6 +206,78 @@ export class CulqiPaymentGateway implements PaymentGateway {
     };
   }
 
+  async listCharges(window: DayWindow): Promise<GatewayCharge[]> {
+    const items = await this.list('/v2/charges', window);
+    return items.flatMap((charge): GatewayCharge[] => {
+      const chargeId = asString(charge.id);
+      const createdAt = instantOf(charge.creation_date);
+      if (chargeId === null || createdAt === null) return [];
+      const metadata = metadataOf(charge);
+      return [
+        {
+          chargeId,
+          amountCents: asInteger(charge.amount) ?? 0,
+          approved: isApproved(charge),
+          createdAt,
+          paymentId: metadata.payment_id ?? null,
+          orderNumber: metadata.order_number ?? null,
+        },
+      ];
+    });
+  }
+
+  async listRefunds(window: DayWindow): Promise<GatewayRefund[]> {
+    const items = await this.list('/v2/refunds', window);
+    return items.flatMap((refund): GatewayRefund[] => {
+      const refundId = asString(refund.id);
+      const chargeId = asString(refund.charge_id);
+      const createdAt = instantOf(refund.creation_date);
+      if (refundId === null || chargeId === null || createdAt === null) return [];
+      const status = (asString(refund.status) ?? '').toLowerCase();
+      return [
+        {
+          refundId,
+          chargeId,
+          amountCents: asInteger(refund.amount) ?? 0,
+          status: status.startsWith('rechazad')
+            ? 'rejected'
+            : status.startsWith('pendiente')
+              ? 'pending'
+              : 'completed',
+          createdAt,
+        },
+      ];
+    });
+  }
+
+  /**
+   * Recorre un listado de Culqi (del más reciente al más antiguo) filtrado por fecha de creación,
+   * pidiendo con `before` = el último id de cada página. ⚠️ Validar con las llaves de prueba que
+   * los filtros van en segundos.
+   */
+  private async list(path: string, window: DayWindow): Promise<Json[]> {
+    const items: Json[] = [];
+    let before: string | null = null;
+    for (let page = 0; page < LIST_MAX_PAGES; page += 1) {
+      const query = new URLSearchParams({
+        creation_date_from: String(Math.floor(window.from.getTime() / 1000)),
+        creation_date_to: String(Math.floor((window.to.getTime() - 1) / 1000)),
+        limit: String(LIST_PAGE_SIZE),
+      });
+      if (before !== null) query.set('before', before);
+      const reply = await this.call('GET', `${path}?${query.toString()}`);
+      if (reply.status === 'network') throw new Error(`Culqi no respondió: ${reply.message}`);
+      if (reply.status !== 200) throw new Error(`Culqi respondió ${reply.status} al listar ${path}`);
+      const data = Array.isArray(reply.body.data) ? reply.body.data.map(asObject) : [];
+      items.push(...data);
+      const remaining = asInteger(asObject(reply.body.paging).remaining_items);
+      const last = data.length === 0 ? null : asString(data[data.length - 1]!.id);
+      if (data.length < LIST_PAGE_SIZE || remaining === 0 || last === null) return items;
+      before = last;
+    }
+    throw new Error(`Culqi listó más de ${LIST_PAGE_SIZE * LIST_MAX_PAGES} registros en ${path} para un día`);
+  }
+
   private async call(method: 'GET' | 'POST', path: string, body?: Json): Promise<HttpReply> {
     try {
       const response = await this.fetchFn(new URL(path, this.settings.apiUrl), {
@@ -232,5 +316,11 @@ export class DisabledPaymentGateway implements PaymentGateway {
   }
   refund(): Promise<RefundResult> {
     return Promise.resolve({ kind: 'unavailable', message: 'Pasarela no configurada' });
+  }
+  listCharges(): Promise<GatewayCharge[]> {
+    return Promise.reject(new Error('Pasarela no configurada'));
+  }
+  listRefunds(): Promise<GatewayRefund[]> {
+    return Promise.reject(new Error('Pasarela no configurada'));
   }
 }

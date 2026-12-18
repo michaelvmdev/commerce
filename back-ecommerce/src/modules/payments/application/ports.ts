@@ -1,5 +1,17 @@
 import { type Order } from '../../orders/domain/order';
+import { type IsoDate } from '@commerce/peru';
+
 import { type ChargeDetails, type DisputeStatus, type Payment, type PaymentProps } from '../domain/payment';
+import {
+  type DayWindow,
+  type GatewayCharge,
+  type GatewayRefund,
+  type LocalCharge,
+  type LocalRefund,
+  type PaymentReconciliation,
+  type PaymentReconciliationProps,
+  type ReconciliationStatus,
+} from '../domain/reconciliation';
 
 // ─── Pasarela (Culqi) ─────────────────────────────────────────────────────────
 
@@ -86,6 +98,13 @@ export interface PaymentGateway {
   charge(request: ChargeRequest): Promise<ChargeResult>;
   getCharge(chargeId: string): Promise<ChargeLookup>;
   refund(input: { chargeId: string; amountCents: number; reason: RefundReasonCode }): Promise<RefundResult>;
+  /**
+   * Cargos creados en la ventana (aprobados o no), para la conciliación diaria. Lanza si la pasarela
+   * no responde o si hay más de lo que se puede listar en una corrida.
+   */
+  listCharges(window: DayWindow): Promise<GatewayCharge[]>;
+  /** Devoluciones creadas en la ventana. Lanza igual que `listCharges`. */
+  listRefunds(window: DayWindow): Promise<GatewayRefund[]>;
 }
 
 // ─── Persistencia ─────────────────────────────────────────────────────────────
@@ -178,7 +197,39 @@ export interface StockReservations {
   reserve(request: StockReservationRequest): Promise<StockReservationResult>;
 }
 
+// ─── Conciliación diaria (doc 04 §6) ──────────────────────────────────────────
+
+export interface ReconciliationSource {
+  /**
+   * Pagos de Culqi cobrados en la ventana o con alguno de esos cargos, y devoluciones creadas o
+   * confirmadas en la ventana o con alguno de esos ids de Culqi.
+   */
+  localFacts(input: {
+    readonly window: DayWindow;
+    readonly chargeIds: readonly string[];
+    readonly providerRefundIds: readonly string[];
+  }): Promise<{ localCharges: LocalCharge[]; localRefunds: LocalRefund[] }>;
+}
+
+export interface ReconciliationListFilter {
+  readonly from: IsoDate | null;
+  readonly to: IsoDate | null;
+  readonly status: ReconciliationStatus | null;
+  readonly page: number;
+  readonly pageSize: number;
+}
+
+export interface PaymentReconciliationRepository {
+  find(date: IsoDate): Promise<PaymentReconciliation | null>;
+  /** `expectedVersion` null = nuevo. Otra versión (o el mismo día creado a la vez) → `ConcurrencyConflictError`. */
+  save(reconciliation: PaymentReconciliation, expectedVersion: number | null): Promise<void>;
+  /** Las más recientes primero. */
+  list(filter: ReconciliationListFilter): Promise<{ items: PaymentReconciliationProps[]; total: number }>;
+}
+
 export const PAYMENT_GATEWAY = Symbol('PAYMENT_GATEWAY');
+export const RECONCILIATION_SOURCE = Symbol('RECONCILIATION_SOURCE');
+export const PAYMENT_RECONCILIATIONS = Symbol('PAYMENT_RECONCILIATIONS');
 export const STOCK_RESERVATIONS = Symbol('STOCK_RESERVATIONS');
 export const PAYMENT_REPOSITORY = Symbol('PAYMENT_REPOSITORY');
 export const WEBHOOK_INBOX = Symbol('WEBHOOK_INBOX');
