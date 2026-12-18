@@ -132,7 +132,7 @@ UPDATE promotions SET reserved_count = reserved_count + 1 WHERE id = $1;  -- fal
 
 | Dato | Cómo cargarlo |
 |------|---------------|
-| **Ubigeo INEI** (≈1 900 distritos) | Descargar el listado oficial e importarlo (`imports` del ERP / script). **Requerido** por las direcciones de clientes, los selectores de la tienda y la cotización de envío (sin él solo existen los distritos que se carguen a mano) |
+| ~~Ubigeo INEI~~ ✅ | Cargado con la semilla `02_ubigeo.sql` (tienda) y `03_ubigeo.sql` (ERP), generadas con `node scripts/ubigeo/build-ubigeo-seed.mjs <ubigeo_distrito.csv> [<commit>]` desde el CSV de [ubigeo-peru-aumentado](https://github.com/jmcastagnetto/ubigeo-peru-aumentado) (MIT, datos de 2021): 1 892 distritos, 196 provincias y 25 departamentos, nombres en mayúsculas como el INEI. ⚠️ Contrastar con el listado vigente del INEI: faltaría San Antonio (Mariscal Nieto, Moquegua), que venía sin código INEI, y cualquier distrito creado después de 2021; Santa María de Huachipa viene como `150144`. Para actualizarlo: bajar un CSV con las columnas `inei`, `departamento`, `provincia`, `distrito`, correr el script (valida antes de escribir) y `pnpm db:seed` (idempotente: actualiza los nombres) |
 | **PCGE completo** y subcuentas imputables | Con el contador, vía `imports`. Hoy solo están las cuentas de 2 dígitos |
 | **Empresa** (RUC, razón social, régimen) | Al configurar el ERP |
 | **Tipos de detracción** | Los mantiene el contador (`detraction_types`) |

@@ -524,6 +524,20 @@ const cases: Case[] = [
         END $$;`);
     },
   },
+  {
+    name: 'semilla: Ubigeo INEI completo (1892 distritos, 196 provincias, 25 departamentos) → ok',
+    expect: 'ok',
+    run: async (db) => {
+      await db.exec(`DO $$ BEGIN
+        IF (SELECT count(*) FROM ubigeos) <> 1892
+          OR (SELECT count(DISTINCT province_code) FROM ubigeos) <> 196
+          OR (SELECT count(DISTINCT department_code) FROM ubigeos) <> 25
+          OR EXISTS (SELECT 1 FROM ubigeos WHERE left(code, 2) <> department_code OR left(code, 4) <> province_code)
+          OR NOT EXISTS (SELECT 1 FROM ubigeos WHERE code = '150122' AND district = 'MIRAFLORES')
+        THEN RAISE EXCEPTION 'Ubigeo incompleto'; END IF;
+      END $$;`);
+    },
+  },
 ];
 
 async function main(): Promise<void> {

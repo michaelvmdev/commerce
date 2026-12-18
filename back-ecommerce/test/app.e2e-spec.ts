@@ -2528,38 +2528,30 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
         writer = await issuer.sign({
           permissions: ['ecommerce:shipping_rates.write', 'ecommerce:promotions.write'],
         });
-        // El catálogo completo del INEI llega con su semilla; aquí solo los distritos de la prueba.
-        await prisma().ubigeo.createMany({
-          data: [
-            ['150101', 'LIMA', 'LIMA', 'LIMA'],
-            ['150122', 'LIMA', 'LIMA', 'MIRAFLORES'],
-            ['040101', 'AREQUIPA', 'AREQUIPA', 'AREQUIPA'],
-          ].map(([code, department, province, district]) => ({
-            code: code!,
-            departmentCode: code!.slice(0, 2),
-            provinceCode: code!.slice(0, 4),
-            department: department!,
-            province: province!,
-            district: district!,
-          })),
-          skipDuplicates: true,
-        });
       });
 
       it('la tienda arma los selectores encadenados de Ubigeo', async () => {
         const departments = await http().get('/api/v1/store/ubigeos/departments').expect(200);
         expect(departments.headers['cache-control']).toContain('s-maxage=86400');
-        expect(departments.body).toEqual([
-          { code: '04', name: 'AREQUIPA' },
-          { code: '15', name: 'LIMA' },
-        ]);
+        // El catálogo completo del INEI viene en la semilla (25 departamentos, 196 provincias).
+        expect(departments.body).toHaveLength(25);
+        expect(departments.body).toEqual(
+          expect.arrayContaining([
+            { code: '04', name: 'AREQUIPA' },
+            { code: '07', name: 'CALLAO' },
+            { code: '15', name: 'LIMA' },
+          ]),
+        );
         const provinces = await http().get('/api/v1/store/ubigeos/departments/15/provinces').expect(200);
-        expect(provinces.body).toEqual([{ code: '1501', name: 'LIMA' }]);
+        expect(provinces.body).toHaveLength(10);
+        expect(provinces.body).toEqual(expect.arrayContaining([{ code: '1501', name: 'LIMA' }]));
         const districts = await http().get('/api/v1/store/ubigeos/provinces/1501/districts').expect(200);
-        expect(districts.body).toEqual([
-          { code: '150101', name: 'LIMA' },
-          { code: '150122', name: 'MIRAFLORES' },
-        ]);
+        expect(districts.body).toEqual(
+          expect.arrayContaining([
+            { code: '150101', name: 'LIMA' },
+            { code: '150122', name: 'MIRAFLORES' },
+          ]),
+        );
         await http().get('/api/v1/store/ubigeos/provinces/15/districts').expect(422);
       });
 

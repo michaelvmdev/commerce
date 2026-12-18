@@ -200,6 +200,7 @@ Base de datos (desde esta carpeta):
 - `pnpm db:validate` · `pnpm db:format` · `pnpm db:generate` (cliente en `src/generated/prisma`)
 - `pnpm db:migrate` (crea migración; requiere Docker) · `pnpm db:deploy` · `pnpm db:seed`
 - `pnpm db:verify` — aplica migraciones y semillas en PostgreSQL WASM (PGlite) y prueba las reglas de integridad, **sin Docker**
+- Semilla del **Ubigeo INEI** (`prisma/seed/03_ubigeo.sql`, 1 892 distritos): la genera `node ../scripts/ubigeo/build-ubigeo-seed.mjs`, igual que la de la tienda; no editarla a mano (ver `../docs/database.md` §6)
 - Campos nuevos en camelCase → `node ../scripts/prisma-snake-case.mjs prisma/schema`; reglas CHECK/trigger en una **nueva** migración SQL
 - Asientos: crear en `draft` → insertar líneas → `status = 'posted'` (el trigger valida partida doble y periodo abierto)
 
