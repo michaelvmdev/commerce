@@ -24,6 +24,7 @@ model OutboxEvent {
 
   @@index([nextAttemptAt, occurredAt], where: raw("published_at IS NULL"), map: "outbox_events_pending_idx")
   @@index([aggregateType, aggregateId])
+  @@index([publishedAt], where: raw("published_at IS NOT NULL"), map: "outbox_events_published_at_idx")
   @@map("outbox_events")
 }
 
@@ -35,6 +36,7 @@ model ProcessedEvent {
   processedAt DateTime @default(now()) @map("processed_at") @db.Timestamptz(6)
 
   @@id([eventId, consumer])
+  @@index([processedAt])
   @@map("processed_events")
 }
 

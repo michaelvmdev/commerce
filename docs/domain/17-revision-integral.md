@@ -59,7 +59,7 @@ Revisión de toda la documentación (`CLAUDE.md` de las 5 carpetas y docs 01–1
 | Eventos de integración (doc 12 §4) | ✅ |
 | Infraestructura de BD (outbox, inbox, idempotencia, auditoría) | ✅ |
 | Datos de referencia Perú (Ubigeo, feriados, catálogos SUNAT) | ✅ |
-| Retención y purga de datos | ❌ **Falta** (§3.10) |
+| Retención y purga de datos | ✅ Implementado: ARCO y purga diaria por Vercel Cron (§3.10) |
 | Roadmap por fases | ⚠️ **Desactualizado** (§3.13) |
 
 ---
@@ -187,7 +187,39 @@ No hay política de cuánto tiempo se guarda cada dato.
 
 Jobs programados de purga (Vercel Cron) con registro de lo purgado. Además, el evento **`CustomerAnonymized`** debe propagarse al ERP: el ERP conserva lo fiscal (documento y nombre en comprobantes emitidos) y anonimiza lo demás.
 
-✅ **Implementado (2026-12-17):** derechos ARCO y anonimización en el e-commerce (doc 08 §2.2) y `CustomerAnonymized@1` consumido por `sales` del ERP. Pendiente: los jobs de purga de esta tabla (incluidos los payloads ya publicados del outbox, que conservan datos personales).
+✅ **Implementado (2026-12-17):** derechos ARCO y anonimización en el e-commerce (doc 08 §2.2) y `CustomerAnonymized@1` consumido por `sales` del ERP.
+
+✅ **Purga implementada (2026-12-17):** módulo `retention` en ambos backends. Las reglas viven en `domain/retention-policy.ts` de cada uno; ⚠️ los plazos están **pendientes de validar con el abogado y el contador**. Funciona así:
+
+- Un **Vercel Cron diario** llama a `GET /api/v1/internal/retention/purge` con `Bearer $CRON_SECRET` (04:00 de Lima).
+- Cada regla corre **por lotes** de 1 000 filas, hasta 20 lotes por regla en cada corrida. Lo que quede pasa a la corrida siguiente.
+- Cada corrida queda en `audit_logs`, que es de solo inserción: actor `system`, acción `retention.purge` y, en `after`, lo afectado por regla, con el corte y si terminó. Así queda el **registro de lo purgado**.
+
+| Regla | Dato | Plazo | Acción |
+|---|---|---|---|
+| `outbox_published` (ambos) | Eventos ya entregados (sus datos llevan datos personales) | 30 días desde la entrega | Borrar (los no entregados o estacionados se conservan) |
+| `processed_events` (ambos) | Ids de eventos recibidos (deduplicación) | 90 días | Borrar |
+| `payment_webhook_events` (tienda) | Webhooks de Culqi | 90 días | Borrar |
+| `customer_login_attempts` / `user_login_attempts` | Intentos de inicio de sesión | 1 año | Borrar |
+| `customer_refresh_tokens` / `user_refresh_tokens` | Sesiones | 30 días desde su vencimiento | Borrar |
+| `email_verifications`, `password_resets` (tienda) | Enlaces de un solo uso | 30 días desde su vencimiento | Borrar |
+| `payment_attempt_network`, `order_network` (tienda) | IP y navegador de intentos de pago y pedidos | 1 año | **Limpiar**: el registro se conserva |
+| `notification_variables` (tienda) | Variables de los correos enviados | 90 días (sin reintento pendiente) | Limpiar: ya no se reenvían |
+| `notification_log` (tienda) | Registro de correos | 2 años (sin reintento pendiente) | Borrar |
+| `idempotency_keys` (ERP) | Claves de idempotencia | Al vencer | Borrar |
+
+Siguen como estaban:
+
+- Los carritos de invitados, que borra el Cron de `cart` a los 30 días.
+- Las claves de idempotencia de la tienda, que borra el Cron de vencimiento de pedidos.
+
+Se conservan, sin purgar:
+
+- Pedidos, comprobantes, ledger y cuentas por cobrar.
+- Las hojas del Libro de Reclamaciones y sus correos (claves `complaint_…`).
+- Consentimientos, solicitudes ARCO y la auditoría.
+
+Migraciones `20261225000000_retention_indexes`, con índices por la fecha de cada regla.
 
 ### 3.11 Atención al cliente
 Hoy: email/WhatsApp + notas en el pedido (doc 06 §9). Falta decidir si se construye un módulo de tickets o se integra un helpdesk externo.

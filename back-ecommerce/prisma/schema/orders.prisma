@@ -113,6 +113,7 @@ model Order {
   @@index([email])
   @@index([status, placedAt])
   @@index([expiresAt], where: raw("status = 'pending_payment'"), map: "orders_pending_expiry_idx")
+  @@index([placedAt])
   @@map("orders")
 }
 

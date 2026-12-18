@@ -94,6 +94,7 @@ model PaymentAttempt {
   payment Payment @relation(fields: [paymentId], references: [id])
 
   @@unique([paymentId, idempotencyKey])
+  @@index([createdAt])
   @@map("payment_attempts")
 }
 
@@ -146,6 +147,7 @@ model PaymentWebhookEvent {
 
   @@unique([provider, externalEventId])
   @@index([processedAt])
+  @@index([receivedAt])
   @@map("payment_webhook_events")
 }
 

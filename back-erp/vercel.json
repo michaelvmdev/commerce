@@ -4,6 +4,7 @@
     { "path": "/api/v1/internal/outbox/relay", "schedule": "*/5 * * * *" },
     { "path": "/api/v1/internal/stock-reservations/expire", "schedule": "*/5 * * * *" },
     { "path": "/api/v1/internal/billing/submit", "schedule": "*/5 * * * *" },
-    { "path": "/api/v1/internal/receivables/daily-closing", "schedule": "0 11 * * *" }
+    { "path": "/api/v1/internal/receivables/daily-closing", "schedule": "0 11 * * *" },
+    { "path": "/api/v1/internal/retention/purge", "schedule": "0 9 * * *" }
   ]
 }

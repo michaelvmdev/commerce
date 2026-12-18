@@ -117,6 +117,7 @@ model NotificationLog {
   @@index([status, queuedAt])
   @@index([providerMessageId])
   @@index([nextAttemptAt], where: raw("next_attempt_at IS NOT NULL"), map: "notification_log_retry_idx")
+  @@index([queuedAt])
   @@map("notification_log")
 }
 

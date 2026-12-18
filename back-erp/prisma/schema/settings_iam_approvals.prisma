@@ -196,6 +196,7 @@ model UserRefreshToken {
 
   @@index([familyId])
   @@index([userId])
+  @@index([expiresAt])
   @@map("user_refresh_tokens")
 }
 
@@ -210,6 +211,7 @@ model UserLoginAttempt {
   attemptedAt DateTime @default(now()) @map("attempted_at") @db.Timestamptz(6)
 
   @@index([email, attemptedAt])
+  @@index([attemptedAt])
   @@map("user_login_attempts")
 }
 

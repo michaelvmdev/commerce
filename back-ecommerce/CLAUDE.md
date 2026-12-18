@@ -2,7 +2,7 @@
 
 API REST en **NestJS + TypeScript** que da servicio a `front-ecommerce` (a través de su BFF). Arquitectura **hexagonal + DDD**. Stack, reglas comunes, despliegue en Vercel y requisitos de Perú en `../CLAUDE.md` (se carga automáticamente).
 
-**Estado:** capa de base de datos (`prisma/`: 119 tablas, migraciones, semillas, verificación) y **aplicación NestJS base** (fase 0): módulos `health` (`GET /api/v1/health`, público), `files` (casos de uso cableados; `GET /api/v1/files/:id` público solo para archivos `public`) y `backoffice` (`GET /api/v1/backoffice/me`). **Fase 1:** verificación de los JWT del personal lista (ver «Auth»), recepción de eventos del ERP y proyección del catálogo (ver «Integración con el ERP»), ficha editable, publicación y catálogo de la tienda (ver «Catálogo: ficha y tienda»), cuentas de clientes con sesión, perfil y consentimientos (ver «Clientes: cuenta y sesión») y contenido de la tienda (ver «Contenido»). **Fase 2 en curso:** carrito (ver «Carrito»), núcleo de promociones y cupones (ver «Promociones»), cotización de envío con direcciones de clientes (ver «Envíos»), checkout con pedidos (ver «Checkout y pedidos»), cobro con Culqi, webhook y devoluciones (ver «Pagos»), Libro de Reclamaciones virtual (ver «Libro de Reclamaciones»), correos transaccionales con registro, rebotes y reintentos (ver «Notificaciones») derechos ARCO con anonimización (ver «Derechos ARCO») y aprobación de promociones con descuento alto por el ERP, con el **relay del outbox** hacia el ERP (ver «Integración con el ERP» y «Promociones»). Guía de BD en `../docs/database.md`.
+**Estado:** capa de base de datos (`prisma/`: 119 tablas, migraciones, semillas, verificación) y **aplicación NestJS base** (fase 0): módulos `health` (`GET /api/v1/health`, público), `files` (casos de uso cableados; `GET /api/v1/files/:id` público solo para archivos `public`) y `backoffice` (`GET /api/v1/backoffice/me`). **Fase 1:** verificación de los JWT del personal lista (ver «Auth»), recepción de eventos del ERP y proyección del catálogo (ver «Integración con el ERP»), ficha editable, publicación y catálogo de la tienda (ver «Catálogo: ficha y tienda»), cuentas de clientes con sesión, perfil y consentimientos (ver «Clientes: cuenta y sesión») y contenido de la tienda (ver «Contenido»). **Fase 2 en curso:** carrito (ver «Carrito»), núcleo de promociones y cupones (ver «Promociones»), cotización de envío con direcciones de clientes (ver «Envíos»), checkout con pedidos (ver «Checkout y pedidos»), cobro con Culqi, webhook y devoluciones (ver «Pagos»), Libro de Reclamaciones virtual (ver «Libro de Reclamaciones»), correos transaccionales con registro, rebotes y reintentos (ver «Notificaciones»), derechos ARCO con anonimización (ver «Derechos ARCO»), purga diaria por retención (ver «Retención») y aprobación de promociones con descuento alto por el ERP, con el **relay del outbox** hacia el ERP (ver «Integración con el ERP» y «Promociones»). Guía de BD en `../docs/database.md`.
 
 ## Datos de ejecución
 
@@ -79,7 +79,28 @@ Agregados clave: `Customer`, `Product`, `Cart`, `Promotion`, `Order`, `Payment`,
 - **Desde la cuenta** (`@CustomerAuth()`): `GET /api/v1/customers/me/data-export` (`no-store`, descarga `mis-datos.json`: perfil, direcciones, empresas, consentimientos, pedidos con líneas, devoluciones, hojas de reclamación y solicitudes; queda registrada como acceso atendido) y `POST /api/v1/customers/me/deletion` (`{password, reason?}`; 422 `customers.wrong_password`, 409 `customers.cancellation_blocked` con `unpaidOrders`, `ordersInProgress` y `returnsInProgress`; borra las cookies de sesión y responde `{requestId}`).
 - **Backoffice** `/api/v1/backoffice/data-requests` (`ecommerce:customers.data_requests`, roles `customer_service` y `admin`): `GET` (`status`, `type`, `overdue`, `q` = correo, paginado; abiertas primero por vencimiento), `POST` (201, `{type, email, details?}`; la vincula a la cuenta por correo), `GET :requestId` (con `overdue`), `GET :requestId/export` (lo mismo que descarga el titular, para responder un acceso), `POST :requestId/start` (`{version}`), `POST :requestId/complete` y `POST :requestId/reject` (`{version, response}`). Atender una **cancelación** anonimiza. Errores: 409 `customers.request_version_mismatch` (con `currentVersion`), `request_not_open`, `cancellation_blocked`; 404 `customers.request_not_found`.
 - **Anonimizar** (`PrismaPersonalDataVault.anonymize`, una transacción con la solicitud): bloquea si hay pedidos sin pagar, pagados y no entregados o devoluciones abiertas (`PersonalDataVault.obligations`). Alcance: la cuenta **y** los pedidos de invitado con el mismo correo. Reemplaza correo (`anonimizado+<cliente o solicitud>@anonimizado.invalid`, así el correo real puede registrarse de nuevo), nombres (`Anonimizado`), teléfono, documento, nota, IP, user agent y dirección exacta de pedidos (queda el Ubigeo); quita el correo de carritos, canjes y datos del comprobante (quedan documento, nombre y domicilio fiscal); cancela los correos pendientes y vacía variables y destinatario del registro (salvo los del Libro de Reclamaciones); borra credencial, sesiones, verificaciones, direcciones, empresas, preferencias, bandeja, segmentos, notas, listas de deseos, suscripciones e intentos de login. **Se conservan** consentimientos (evidencia), hojas de reclamación, la solicitud y la lista de supresión. Si había pedidos **pagados**, `CustomerAnonymized@1` (`requestId`, `customerId`, `orderIds`, `anonymizedAt`) va al outbox en la misma transacción.
-- ⚠️ Deuda: los eventos ya publicados del outbox conservan datos personales hasta que exista la purga (doc 17 §3.10); el JWT de acceso vigente dura hasta 15 min (el perfil ya responde 404); reseñas, fidelización y marketing se anonimizarán al implementarlos.
+- ⚠️ Deuda: los eventos ya publicados del outbox conservan datos personales hasta que la purga los borra, a los 30 días de entregados (ver «Retención»); el JWT de acceso vigente dura hasta 15 min (el perfil ya responde 404); reseñas, fidelización y marketing se anonimizarán al implementarlos.
+
+## Retención
+
+- Módulo `retention` (doc 17 §3.10, Ley 29733). Las reglas están en `retention/domain/retention-policy.ts` (`ECOMMERCE_RETENTION_RULES`); ⚠️ los plazos están pendientes de validar con el abogado y el contador.
+- **Se borran:**
+  - eventos del outbox **ya entregados** hace más de 30 días;
+  - `processed_events` y `payment_webhook_events` de más de 90 días;
+  - intentos de login de más de 1 año;
+  - sesiones, verificaciones de correo y cambios de contraseña vencidos hace más de 30 días;
+  - el registro de correos de más de 2 años.
+- **Se limpian:**
+  - IP y navegador de intentos de pago y pedidos de más de 1 año;
+  - las variables de los correos de más de 90 días.
+- **Nunca** se tocan los correos del Libro de Reclamaciones (clave `complaint_…`) ni los que esperan reintento.
+- Los carritos de invitados y las claves de idempotencia los purgan los Cron de `cart` y `orders`.
+- **Vercel Cron** diario (04:00 de Lima): `GET /api/v1/internal/retention/purge` con `Authorization: Bearer $CRON_SECRET` (sin secreto, 401).
+- Cada regla corre por lotes de 1 000 filas, hasta 20 lotes por corrida; el resto queda para la siguiente.
+- La respuesta trae, por regla, el corte, lo afectado y si terminó.
+- Cada corrida queda en `audit_logs` (actor `system`, acción `retention.purge`, entidad `retention_run`).
+- Adaptador `PrismaRetentionStore`: una sentencia SQL por regla. Índices de apoyo en la migración `20261225000000_retention_indexes`.
+- Regla nueva = entrada en la tabla del dominio + su sentencia en `STATEMENTS`. El tipo exige las dos.
 
 ## Contenido
 

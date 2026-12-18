@@ -2,7 +2,7 @@
 
 API REST en **NestJS + TypeScript** que da servicio a `front-erp` (a través de su BFF). ERP **pequeño** para gestionar la operación del e-commerce en Perú. Arquitectura **hexagonal + DDD**. Stack, reglas comunes, despliegue en Vercel y requisitos de Perú en `../CLAUDE.md` (se carga automáticamente).
 
-**Estado:** capa de base de datos (`prisma/`: 143 tablas, migraciones con CHECK y triggers — partida doble, ledger inmutable, comprobantes inmutables, separación de funciones —, semillas, verificación) y **aplicación NestJS base** (fase 0): módulos `health` (`GET /api/v1/health`, público), `settings` (`GET /api/v1/settings/effective`, `GET /api/v1/settings/:kind/:key`, parámetros con vigencia) y `files` (casos de uso cableados, sin endpoints aún). **Fase 1 completa:** `iam` (ver «Auth»), `products` (ver «Productos y precios»), `integration` (relay del outbox, ver «Integración con el e-commerce») e `imports` de productos (ver «Importaciones»; en la fase 3, también el stock inicial). **Fase 2:** `approvals`, motor común de aprobaciones (ver «Aprobaciones»), y recepción de eventos del e-commerce. **Fase 3 en curso:** `inventory` (ver «Inventario»): almacenes, ledger valorizado, ajustes aprobados, `StockUpdated` y la reserva síncrona que pide el e-commerce antes de cobrar; `sales` (ver «Ventas»): pedidos de venta del e-commerce con asignación a almacén, despacho con courier y entrega publicados a la tienda; `billing` (ver «Facturación»): boleta/factura al pagar, nota de crédito al cancelar, nota parcial por devolución y por monto en los reembolsos manuales, con un PSE falso hasta elegir el proveedor; `returns` (ver «Devoluciones»): recepción e inspección con reingreso al stock; `receivables` (ver «Cobros de Culqi»): cuenta por cobrar a Culqi por cargo, liquidaciones cruzadas, depósito y cierre diario de ventas; y `complaints` (ver «Libro de Reclamaciones»): gestión interna de las hojas de la tienda; `sales` además anonimiza con `CustomerAnonymized` (ARCO). Guía de BD en `../docs/database.md`.
+**Estado:** capa de base de datos (`prisma/`: 143 tablas, migraciones con CHECK y triggers — partida doble, ledger inmutable, comprobantes inmutables, separación de funciones —, semillas, verificación) y **aplicación NestJS base** (fase 0): módulos `health` (`GET /api/v1/health`, público), `settings` (`GET /api/v1/settings/effective`, `GET /api/v1/settings/:kind/:key`, parámetros con vigencia) y `files` (casos de uso cableados, sin endpoints aún). **Fase 1 completa:** `iam` (ver «Auth»), `products` (ver «Productos y precios»), `integration` (relay del outbox, ver «Integración con el e-commerce») e `imports` de productos (ver «Importaciones»; en la fase 3, también el stock inicial). **Fase 2:** `approvals`, motor común de aprobaciones (ver «Aprobaciones»), y recepción de eventos del e-commerce. **Fase 3 en curso:** `inventory` (ver «Inventario»): almacenes, ledger valorizado, ajustes aprobados, `StockUpdated` y la reserva síncrona que pide el e-commerce antes de cobrar; `sales` (ver «Ventas»): pedidos de venta del e-commerce con asignación a almacén, despacho con courier y entrega publicados a la tienda; `billing` (ver «Facturación»): boleta/factura al pagar, nota de crédito al cancelar, nota parcial por devolución y por monto en los reembolsos manuales, con un PSE falso hasta elegir el proveedor; `returns` (ver «Devoluciones»): recepción e inspección con reingreso al stock; `receivables` (ver «Cobros de Culqi»): cuenta por cobrar a Culqi por cargo, liquidaciones cruzadas, depósito y cierre diario de ventas; y `complaints` (ver «Libro de Reclamaciones»): gestión interna de las hojas de la tienda; `sales` además anonimiza con `CustomerAnonymized` (ARCO); y `retention` (ver «Retención»), la purga diaria de datos vencidos. Guía de BD en `../docs/database.md`.
 
 ## Datos de ejecución
 
@@ -146,6 +146,21 @@ Invariantes importantes:
 - **Endpoints** `/api/v1/complaints` (`erp:complaints.manage`: roles `customer_service` y `admin`): `GET /` (`status`, `kind`, `assignee=me|unassigned|<id>`, `deadline=overdue|due_soon` —solo sin responder—, `q` = correlativo, nombre, correo, documento o pedido; sin responder primero por vencimiento), `GET /:id` (hoja, respuesta, responsable, plazo e historial), `POST /:id/assignment` (`{version, userId|null}`: usuario activo con el permiso, si no 422 `complaints.invalid_assignee`; cerrada → 409 `complaints.case_closed`; otra versión → 409 `complaints.version_mismatch`), `POST /:id/actions` (201, `{kind: note|contact|remedy, note}` de 3 a 2 000 caracteres; sin versión: solo se agrega).
 - Migración `20261224000000_complaint_cases`: datos completos de la hoja, CHECK de valores y de coherencia (respondida ⇔ respuesta, cerrada ⇔ fecha, responsable ⇔ fecha), acciones sin autor solo de tipo `status` y **historial inmutable** (trigger `trg_complaint_actions_append_only`).
 - Pendiente: aviso al responsable de hojas por vencer (`notifications` internas), iniciar RMA, reembolso o cupón desde la hoja. La hoja **no se anonimiza** con `CustomerAnonymized` (obligación legal de conservarla).
+
+## Retención (módulo `retention`)
+
+- Doc 17 §3.10. Las reglas están en `retention/domain/retention-policy.ts` (`ERP_RETENTION_RULES`); ⚠️ los plazos están pendientes de validar con el abogado y el contador.
+- **Se borran:**
+  - eventos del outbox **ya entregados** hace más de 30 días (los estacionados se conservan);
+  - `processed_events` de más de 90 días;
+  - `user_login_attempts` de más de 1 año;
+  - `user_refresh_tokens` vencidos hace más de 30 días;
+  - `idempotency_keys` vencidas.
+- **Se conserva** todo lo fiscal y contable: pedidos, comprobantes, ledger, cuentas por cobrar, reclamos, aprobaciones y auditoría.
+- **Vercel Cron** diario (04:00 de Lima): `GET /api/v1/internal/retention/purge` con `Bearer $CRON_SECRET`.
+- Cada regla corre por lotes de 1 000 filas, hasta 20 lotes por corrida.
+- Cada corrida queda en `audit_logs` (actor `system`, acción `retention.purge`, entidad `retention_run`, lo afectado por regla en `after`).
+- Migración `20261225000000_retention_indexes`.
 
 ## Integración con el e-commerce
 

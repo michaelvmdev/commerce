@@ -37,6 +37,7 @@ model CustomerRefreshToken {
 
   @@index([familyId])
   @@index([customerId])
+  @@index([expiresAt])
   @@map("customer_refresh_tokens")
 }
 
@@ -51,6 +52,7 @@ model EmailVerification {
 
   customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
 
+  @@index([expiresAt])
   @@map("email_verifications")
 }
 
@@ -65,6 +67,7 @@ model PasswordReset {
 
   customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
 
+  @@index([expiresAt])
   @@map("password_resets")
 }
 
@@ -81,5 +84,6 @@ model CustomerLoginAttempt {
 
   @@index([email, attemptedAt])
   @@index([ip, attemptedAt])
+  @@index([attemptedAt])
   @@map("customer_login_attempts")
 }

@@ -22,6 +22,7 @@ import {
 } from '@commerce/contracts';
 import { DeleteFile, GetFileContent, UploadFile } from '@commerce/files';
 import { type DomainError, type Result, UUID_PATTERN, unwrap } from '@commerce/kernel';
+import { limaDate } from '@commerce/peru';
 import { configureApp } from '../src/app.setup';
 import { ELECTRONIC_INVOICING } from '../src/modules/billing/application/ports';
 import { type FakeElectronicInvoicing } from '../src/modules/billing/infrastructure/pse/fake-electronic-invoicing';
@@ -3112,7 +3113,8 @@ describe('ERP API (e2e con PostgreSQL real)', () => {
         .expect(status);
     }
 
-    const dueOn = new Date(Date.now() - 2 * 86_400_000).toISOString().slice(0, 10);
+    // Fecha de Lima, como el semáforo (con la fecha UTC falla de 19:00 a 24:00 de Lima).
+    const dueOn = limaDate(new Date(Date.now() - 2 * 86_400_000));
     const filed = createIntegrationEvent(
       complaintFiledV1,
       { eventId: '0193a1b2-c3d4-7e5f-8a6b-0000000c0101', occurredAt: new Date() },
@@ -3327,6 +3329,106 @@ describe('ERP API (e2e con PostgreSQL real)', () => {
       expect(read.file.owner).toBeNull();
       const result = await app.get(DeleteFile).execute(file.id);
       expect(result.ok ? null : result.error.code).toBe('file.retention_active');
+    });
+  });
+
+  describe('retención: purga diaria de datos (doc 17 §3.10)', () => {
+    const DAY = 86_400_000;
+    const ago = (days: number) => new Date(Date.now() - days * DAY);
+    const PURGE = '/api/v1/internal/retention/purge';
+
+    it('borra lo vencido, conserva lo vigente y registra la corrida', async () => {
+      const db = app.get(PrismaService);
+      const oldPublished = '0193a1b2-c3d4-7e5f-8a6b-0000000ff001';
+      const recentPublished = '0193a1b2-c3d4-7e5f-8a6b-0000000ff002';
+      const oldPending = '0193a1b2-c3d4-7e5f-8a6b-0000000ff003';
+      const outbox = (id: string, publishedAt: Date | null) => ({
+        id,
+        aggregateType: 'retention_test',
+        aggregateId: id,
+        eventType: 'RetentionTest',
+        payload: { email: 'persona@correo.pe' },
+        occurredAt: ago(60),
+        publishedAt,
+      });
+      await db.outboxEvent.createMany({
+        data: [outbox(oldPublished, ago(31)), outbox(recentPublished, ago(5)), outbox(oldPending, null)],
+      });
+      await db.processedEvent.createMany({
+        data: [
+          { eventId: oldPublished, consumer: 'retention_test', eventType: 'X', processedAt: ago(91) },
+          { eventId: recentPublished, consumer: 'retention_test', eventType: 'X', processedAt: ago(10) },
+        ],
+      });
+      await db.userLoginAttempt.createMany({
+        data: [
+          { email: 'retencion.vieja@empresa.pe', succeeded: false, attemptedAt: ago(366) },
+          { email: 'retencion.reciente@empresa.pe', succeeded: false, attemptedAt: ago(30) },
+        ],
+      });
+      const user = await db.user.findFirstOrThrow();
+      await db.userRefreshToken.createMany({
+        data: [
+          { userId: user.id, tokenHash: 'a'.repeat(64), familyId: oldPublished, expiresAt: ago(31) },
+          { userId: user.id, tokenHash: 'b'.repeat(64), familyId: recentPublished, expiresAt: ago(1) },
+        ],
+      });
+      await db.idempotencyKey.createMany({
+        data: [
+          { scope: 'retention_test', key: 'vencida', requestHash: 'c'.repeat(64), expiresAt: ago(1) },
+          {
+            scope: 'retention_test',
+            key: 'vigente',
+            requestHash: 'd'.repeat(64),
+            expiresAt: new Date(Date.now() + DAY),
+          },
+        ],
+      });
+
+      await http().get(PURGE).expect(401);
+      await http().get(PURGE).set('Authorization', 'Bearer otro-token-cualquiera').expect(401);
+      const res = await http().get(PURGE).set('Authorization', `Bearer ${CRON_SECRET}`).expect(200);
+      expect(res.body).toMatchObject({ complete: true });
+      expect(
+        Object.fromEntries(
+          (res.body.rules as { code: string; affected: number }[]).map((r) => [r.code, r.affected]),
+        ),
+      ).toMatchObject({
+        outbox_published: 1,
+        processed_events: 1,
+        user_login_attempts: 1,
+        user_refresh_tokens: 1,
+      });
+
+      const left = await db.outboxEvent.findMany({
+        where: { aggregateType: 'retention_test' },
+        select: { id: true },
+      });
+      expect(left.map((e) => e.id).sort()).toEqual([recentPublished, oldPending].sort());
+      expect(
+        (await db.processedEvent.findMany({ where: { consumer: 'retention_test' } })).map((e) => e.eventId),
+      ).toEqual([recentPublished]);
+      expect(
+        (await db.userLoginAttempt.findMany({ where: { email: { startsWith: 'retencion.' } } })).map(
+          (a) => a.email,
+        ),
+      ).toEqual(['retencion.reciente@empresa.pe']);
+      expect(
+        (
+          await db.userRefreshToken.findMany({
+            where: { userId: user.id, familyId: { in: [oldPublished, recentPublished] } },
+          })
+        ).map((t) => t.familyId),
+      ).toEqual([recentPublished]);
+      expect(
+        (await db.idempotencyKey.findMany({ where: { scope: 'retention_test' } })).map((k) => k.key),
+      ).toEqual(['vigente']);
+
+      const audit = await db.auditLog.findFirstOrThrow({
+        where: { action: 'retention.purge', entityId: res.body.id },
+      });
+      expect(audit).toMatchObject({ actorType: 'system', entityType: 'retention_run' });
+      expect(audit.after).toMatchObject({ affected: res.body.affected, complete: true });
     });
   });
 });
