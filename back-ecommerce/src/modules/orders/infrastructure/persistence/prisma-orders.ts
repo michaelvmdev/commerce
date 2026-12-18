@@ -106,6 +106,7 @@ export class PrismaOrderRepository implements OrderRepository {
         cancelledAt: s.cancelledAt,
         cancelReason: s.cancelReason,
         cancelledBy: s.cancelledBy,
+        completedAt: s.completedAt,
         version: { increment: 1 },
       },
     });
@@ -534,6 +535,7 @@ function toProps(row: OrderRow): OrderProps {
     cancelledAt: row.cancelledAt,
     cancelReason: row.cancelReason,
     cancelledBy: row.cancelledBy,
+    completedAt: row.completedAt,
     events: row.events.map((event) => ({
       id: event.id,
       type: event.type,

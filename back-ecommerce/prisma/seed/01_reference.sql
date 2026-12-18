@@ -134,6 +134,7 @@ INSERT INTO notification_templates (id, code, name, channel, category) VALUES
   (gen_random_uuid(), 'invoice_issued',         'Comprobante electrónico',             'email', 'transactional'),
   (gen_random_uuid(), 'return_requested',       'Devolución solicitada',               'email', 'transactional'),
   (gen_random_uuid(), 'return_approved',        'Devolución aprobada',                 'email', 'transactional'),
+  (gen_random_uuid(), 'return_inspected',       'Resultado de la inspección',          'email', 'transactional'),
   (gen_random_uuid(), 'return_rejected',        'Devolución rechazada',                'email', 'transactional'),
   (gen_random_uuid(), 'refund_completed',       'Reembolso emitido',                   'email', 'transactional'),
   (gen_random_uuid(), 'complaint_acknowledgment','Constancia del reclamo',             'email', 'transactional'),

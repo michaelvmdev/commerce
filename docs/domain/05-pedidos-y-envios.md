@@ -35,7 +35,7 @@ pending_payment ──► confirmed ──► completed
 ```
 - `pending_payment`: creado, esperando pago (expira).
 - `confirmed`: pagado (o aprobado si es contraentrega); en proceso.
-- `completed`: entregado y pasado el plazo de devolución (cierre).
+- `completed`: entregado y pasado el plazo de devolución (cierre). Lo hace un Cron diario: plazo vigente en la fecha de compra contado desde la última entrega (fecha de Lima), sin devoluciones en curso ni contracargo abierto; queda en el historial como `order.completed`. Un pedido cerrado sigue aceptando reembolsos manuales y contracargos.
 - `cancelled`: por cliente, por tienda (sin stock, fraude) o por expiración de pago.
 
 ### 3.2 Estado de pago (`paymentStatus`)

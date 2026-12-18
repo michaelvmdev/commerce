@@ -1,15 +1,16 @@
 import { Inject, Injectable } from '@nestjs/common';
 
 import { formatLimaDate, formatLimaDateTime, formatSoles } from '../../../shared/application/formatting';
-import { NOTIFIER, type Notifier } from '../../../shared/application/notifications';
+import { NOTIFIER, type NotificationOutcome, type Notifier } from '../../../shared/application/notifications';
 import { type Order, type OrderProps } from '../domain/order';
 import { type OrderShipment } from '../domain/order-shipments';
+import { documentFullNumber, type OrderDocument } from '../domain/order-document';
 
 /**
  * Comunicaciones del pedido (doc 09 §3) por el módulo `notifications`: confirmación al pagar
  * (`order_confirmation`), cancelación antes del pago o vencimiento (`order_cancelled`),
- * reembolso (`refund_completed`), despacho (`shipment_dispatched`) y entrega
- * (`order_delivered`). Cada una con clave idempotente por pedido, devolución o despacho: si el
+ * reembolso (`refund_completed`), despacho (`shipment_dispatched`), entrega
+ * (`order_delivered`) y comprobante electrónico (`invoice_issued`). Cada una con clave idempotente por pedido, devolución o despacho: si el
  * mismo hecho se procesa dos veces (respuesta y webhook del mismo cargo), sale un solo correo.
  */
 
@@ -19,6 +20,9 @@ export interface OrderNotificationSettings {
 }
 
 export const ORDER_NOTIFICATION_SETTINGS = Symbol('OrderNotificationSettings');
+
+/** Origen del correo del comprobante en el registro de envíos (`NotificationSentLater`). */
+export const INVOICE_EMAIL_SOURCE = 'invoice.issued';
 
 const INVOICE_LABEL = { boleta: 'Boleta', factura: 'Factura' } as const;
 const DOCUMENT_LABEL = {
@@ -119,6 +123,34 @@ export class OrderNotifications {
     });
   }
 
+  /**
+   * El ERP emitió un comprobante del pedido (`InvoiceIssued`, doc 09 §2): boleta, factura o nota.
+   * Con enlaces al PDF y XML si el PSE los dio; si no, a la cuenta del cliente. Una vez por
+   * comprobante (el resultado dice si salió ahora, para anotar `emailed_at`).
+   */
+  async invoiceIssued(order: Order, document: OrderDocument): Promise<NotificationOutcome> {
+    const props = order.snapshot();
+    return this.notifier.notify({
+      template: 'invoice_issued',
+      to: props.email,
+      customerId: props.customerId,
+      idempotencyKey: `invoice_issued:${document.id}`,
+      source: { type: INVOICE_EMAIL_SOURCE, id: document.id },
+      variables: {
+        customerName: props.customerName,
+        orderNumber: orderNumber(props),
+        documentName: DOCUMENT_NAME[document.docType],
+        documentNumber: documentFullNumber(document),
+        creditNote: document.docType === 'nota_credito',
+        total: formatSoles(document.totalCents),
+        issuedAt: formatLimaDate(document.issuedAt),
+        pdfUrl: document.pdfUrl,
+        xmlUrl: document.xmlUrl,
+        orderUrl: orderUrl(props, this.settings.storefrontUrl),
+      },
+    });
+  }
+
   /** El despacho llegó al cliente. */
   async delivered(order: Order, shipment: OrderShipment, partial: boolean): Promise<void> {
     const props = order.snapshot();
@@ -141,6 +173,14 @@ export class OrderNotifications {
 }
 
 const orderNumber = (props: OrderProps) => `#${props.number}`;
+
+/** Nombre del comprobante tal como lo lee el cliente (doc 10 §1). */
+export const DOCUMENT_NAME: Readonly<Record<OrderDocument['docType'], string>> = {
+  boleta: 'boleta de venta electrónica',
+  factura: 'factura electrónica',
+  nota_credito: 'nota de crédito electrónica',
+  nota_debito: 'nota de débito electrónica',
+};
 
 export function orderConfirmationVariables(
   props: OrderProps,

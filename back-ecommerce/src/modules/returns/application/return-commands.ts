@@ -497,8 +497,8 @@ export class ReturnRefundSucceededHandler implements IEventHandler<ReturnRefundS
 // ─── ERP ────────────────────────────────────────────────────────────────────
 
 /**
- * `ReturnInspected` del ERP: registra la recepción y qué se aceptó, calcula el reembolso y, si no
- * se aceptó nada, le avisa al cliente. Repetido = `duplicate`; devolución desconocida = `stale`.
+ * `ReturnInspected` del ERP: registra la recepción y qué se aceptó, calcula el reembolso y le
+ * avisa al cliente el resultado (el monto a reembolsar o, si no se aceptó nada, el rechazo). Repetido = `duplicate`; devolución desconocida = `stale`.
  */
 @Injectable()
 export class ReturnInspectedEvents implements ErpEventHandler {
@@ -534,6 +534,7 @@ export class ReturnInspectedEvents implements ErpEventHandler {
       return err(DomainError.conflict('returns.concurrent_update', 'La devolución cambió: reintenta'));
     }
     if (request.status === 'rejected_after_inspection') await this.notifications.rejected(request);
+    if (request.status === 'inspected') await this.notifications.inspected(request);
     return ok('applied');
   }
 }

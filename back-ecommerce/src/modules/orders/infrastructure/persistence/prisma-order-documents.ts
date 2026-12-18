@@ -71,6 +71,13 @@ export class PrismaOrderDocumentStore implements OrderDocumentStore {
     return 'applied';
   }
 
+  async markEmailed(documentId: string, at: Date): Promise<void> {
+    await this.prisma.orderDocument.updateMany({
+      where: { id: documentId, emailedAt: null },
+      data: { emailedAt: at },
+    });
+  }
+
   async forOrder(orderId: string): Promise<OrderDocument[]> {
     const rows = await this.prisma.orderDocument.findMany({
       where: { orderId },

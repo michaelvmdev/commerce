@@ -18,7 +18,7 @@
 **Minimización de datos** (Ley 29733): no pedir lo que no se usa (ej. género, si no hay un fin concreto).
 
 ### 1.2 Invitados
-Un pedido como invitado guarda email y datos en el pedido, sin cuenta. Si luego se crea una cuenta con **ese email verificado**, se le vinculan los pedidos anteriores.
+Un pedido como invitado guarda email y datos en el pedido, sin cuenta. Si luego se crea una cuenta con **ese email verificado**, se le vinculan los pedidos anteriores (y sus devoluciones): al verificar el correo, al restablecer la contraseña y en cada login con el correo ya verificado, así también entran los pedidos que hizo después sin iniciar sesión. Queda en el historial del pedido (`order.linked_to_account`, solo para el personal) y el enlace de invitado deja de servir.
 
 ### 1.3 B2B (más adelante)
 Clientes empresa con RUC, varios usuarios, lista de precios propia, crédito/plazo de pago. Dejar `customerType` (`person`/`company`) preparado.

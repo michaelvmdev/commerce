@@ -25,9 +25,11 @@ import {
   CUSTOMER_TOKEN_ISSUER,
   type CustomerAuthSettings,
   type CustomerTokenIssuer,
+  GUEST_ORDER_LINKER,
   PASSWORD_HASHER,
   SECURE_RANDOM,
 } from './application/ports';
+import { GuestOrderLinking } from './application/guest-orders';
 import {
   CancelMyAccountHandler,
   CompleteDataSubjectRequestHandler,
@@ -78,6 +80,7 @@ import {
   PrismaDataSubjectRequestRepository,
   PrismaPersonalDataVault,
 } from './infrastructure/persistence/prisma-privacy';
+import { PrismaGuestOrderLinker } from './infrastructure/persistence/prisma-guest-orders';
 import {
   CustomerPrivacyController,
   DataRequestsBackofficeController,
@@ -113,6 +116,8 @@ import {
     { provide: DATA_SUBJECT_REQUEST_QUERIES, useClass: PrismaDataSubjectRequestQueries },
     { provide: PERSONAL_DATA_VAULT, useClass: PrismaPersonalDataVault },
     { provide: PASSWORD_HASHER, useClass: Argon2PasswordHasher },
+    { provide: GUEST_ORDER_LINKER, useClass: PrismaGuestOrderLinker },
+    GuestOrderLinking,
     { provide: SECURE_RANDOM, useClass: NodeSecureRandom },
     {
       provide: CUSTOMER_TOKENS,

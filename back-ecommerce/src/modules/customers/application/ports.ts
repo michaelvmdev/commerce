@@ -42,3 +42,13 @@ export const PASSWORD_HASHER = Symbol('CustomerPasswordHasher');
 export const SECURE_RANDOM = Symbol('CustomerSecureRandom');
 export const CUSTOMER_TOKEN_ISSUER = Symbol('CustomerTokenIssuer');
 export const CUSTOMER_AUTH_SETTINGS = Symbol('CustomerAuthSettings');
+
+/**
+ * Pedidos hechos como invitado con el correo de una cuenta (doc 08 §1): se vinculan a la cuenta
+ * cuando el correo está verificado. Solo toma los que aún no tienen cliente; devuelve cuántos.
+ */
+export interface GuestOrderLinker {
+  link(customerId: string, email: string, at: Date): Promise<number>;
+}
+
+export const GUEST_ORDER_LINKER = Symbol('GuestOrderLinker');

@@ -177,6 +177,8 @@ export interface OrderProps {
   readonly cancelledAt: Date | null;
   readonly cancelReason: string | null;
   readonly cancelledBy: ActorType | null;
+  /** Cierre: entregado y vencido el plazo de devolución (doc 05 §3.1). */
+  readonly completedAt: Date | null;
   readonly events: readonly OrderEventProps[];
   readonly version: number;
 }
@@ -441,6 +443,7 @@ export class Order extends AggregateRoot {
       cancelledAt: null,
       cancelReason: null,
       cancelledBy: null,
+      completedAt: null,
       events: [placed],
       version: 0,
     });
@@ -705,6 +708,35 @@ export class Order extends AggregateRoot {
       note: input.outcome === 'won' ? `Contracargo ganado (${amount})` : `Contracargo perdido (${amount})`,
       visibleToCustomer: false,
       now: input.now,
+    });
+    return ok(undefined);
+  }
+
+  /**
+   * Cierre del pedido (doc 05 §3.1): entregado y vencido el plazo de devolución. Lo decide el
+   * Cron de `orders` (fecha límite, sin devoluciones abiertas); aquí solo se protege el estado:
+   * pedido confirmado, todo entregado y sin un contracargo abierto.
+   */
+  complete(now: Date): Result<void, DomainError> {
+    const s = this.props;
+    if (s.status !== 'confirmed' || s.fulfillmentStatus !== 'delivered' || s.paymentStatus === 'disputed') {
+      return err(
+        DomainError.businessRule('orders.not_completable', 'El pedido no se puede cerrar todavía', {
+          status: s.status,
+          fulfillmentStatus: s.fulfillmentStatus,
+          paymentStatus: s.paymentStatus,
+        }),
+      );
+    }
+    this.props = { ...s, status: 'completed', completedAt: now };
+    this.addEvent({
+      type: 'order.completed',
+      fromStatus: 'confirmed',
+      toStatus: 'completed',
+      actor: { type: 'system', id: null },
+      note: null,
+      visibleToCustomer: true,
+      now,
     });
     return ok(undefined);
   }

@@ -36,6 +36,7 @@ import {
   VerifyEmailHandler,
 } from './account';
 import { storefrontLink } from './account-emails';
+import { GuestOrderLinking } from './guest-orders';
 import {
   LoginCustomerCommand,
   LoginCustomerHandler,
@@ -206,7 +207,21 @@ function setup() {
   };
   const sessions = new CustomerSessions(refreshTokens, issuer, random, settings, ids, clock);
   const accountLinks = new AccountLinks(links, email, random, settings, ids, clock);
+  const linked: { customerId: string; email: string; at: Date }[] = [];
+  let linkFails = false;
+  const guestOrders = new GuestOrderLinking(
+    {
+      link: async (customerId, address, at) => {
+        if (linkFails) throw new Error('db down');
+        linked.push({ customerId, email: address, at });
+        return linked.length === 1 ? 2 : 0;
+      },
+    },
+    clock,
+  );
   return {
+    linked,
+    failLink: () => (linkFails = true),
     customers,
     refreshTokens,
     links,
@@ -217,13 +232,13 @@ function setup() {
     issuer,
     failEmail: () => (emailFails = true),
     register: new RegisterCustomerHandler(customers, consents, hasher, ids, clock, sessions, accountLinks),
-    login: new LoginCustomerHandler(customers, log, hasher, settings, clock, sessions),
+    login: new LoginCustomerHandler(customers, log, hasher, settings, clock, sessions, guestOrders),
     refresh: new RefreshCustomerSessionHandler(customers, refreshTokens, random, clock, sessions),
     logout: new LogoutCustomerHandler(refreshTokens, random, clock),
-    verify: new VerifyEmailHandler(customers, clock, accountLinks),
+    verify: new VerifyEmailHandler(customers, clock, accountLinks, guestOrders),
     resend: new ResendVerificationHandler(customers, accountLinks),
     forgot: new RequestPasswordResetHandler(customers, accountLinks),
-    reset: new ResetPasswordHandler(customers, refreshTokens, hasher, clock, accountLinks),
+    reset: new ResetPasswordHandler(customers, refreshTokens, hasher, clock, accountLinks, guestOrders),
     changePassword: new ChangePasswordHandler(customers, refreshTokens, hasher, clock, sessions),
     updateProfile: new UpdateProfileHandler(customers, clock),
     setConsent: new SetConsentHandler(customers, consents, ids, clock),
@@ -455,6 +470,8 @@ describe('verificación de correo', () => {
     const token = tokenFrom(app.sent[0]!);
     expect(await app.verify.execute(new VerifyEmailCommand(token))).toEqual({ ok: true, value: undefined });
     expect(app.customers.rows.get(customerId)?.emailVerifiedAt).toEqual(NOW);
+    // Con el correo verificado, sus pedidos de invitado pasan a la cuenta.
+    expect(app.linked).toEqual([{ customerId, email: 'ana@correo.pe', at: NOW }]);
     expect(await app.verify.execute(new VerifyEmailCommand(token))).toMatchObject({
       ok: false,
       error: { code: 'customers.link_expired' },
@@ -524,6 +541,7 @@ describe('contraseña', () => {
       emailVerifiedAt: NOW,
     });
     expect(app.refreshTokens.active()).toHaveLength(0);
+    expect(app.linked.map((l) => l.customerId)).toEqual([customerId]);
     expect(await app.reset.execute(new ResetPasswordCommand(token, 'otra clave segura'))).toMatchObject({
       ok: false,
       error: { code: 'customers.link_expired' },
@@ -654,5 +672,25 @@ describe('enlaces de los correos', () => {
     expect(storefrontLink('https://tienda.pe/', 'cuenta/x', 'a b')).toBe(
       'https://tienda.pe/cuenta/x?token=a+b',
     );
+  });
+});
+
+describe('pedidos de invitado', () => {
+  it('se vinculan en el login solo con el correo verificado; si falla, el login sigue', async () => {
+    const app = setup();
+    const { customerId } = await registered(app);
+    const login = () => app.login.execute(new LoginCustomerCommand('ana@correo.pe', PASSWORD, CLIENT));
+    expect((await login()).ok).toBe(true);
+    expect(app.linked).toEqual([]);
+
+    const row = app.customers.rows.get(customerId)!;
+    app.customers.rows.set(customerId, { ...row, emailVerifiedAt: NOW });
+    expect((await login()).ok).toBe(true);
+    expect((await login()).ok).toBe(true);
+    expect(app.linked).toHaveLength(2);
+
+    app.failLink();
+    expect((await login()).ok).toBe(true);
+    expect(app.linked).toHaveLength(2);
   });
 });

@@ -17,6 +17,7 @@ import { PageMetaDto, PaginationQueryDto } from '../../../../shared/infrastructu
 import { AddressRequestDto } from '../../../customers/infrastructure/http/address-dtos';
 import { type CheckoutRequest } from '../../application/checkout';
 import { type OrderDocument } from '../../application/order-documents';
+import { documentFullNumber } from '../../domain/order-document';
 import { type OrderShipment } from '../../domain/order-shipments';
 import { type OrderSummary } from '../../application/ports';
 import { type OrderProps, type OrderStatus } from '../../domain/order';
@@ -259,6 +260,12 @@ export class OrderResponseDto {
   expiresAt!: Date | null;
   @ApiProperty({ nullable: true, type: Date }) paidAt!: Date | null;
   @ApiProperty({ nullable: true, type: Date }) cancelledAt!: Date | null;
+  @ApiProperty({
+    nullable: true,
+    type: Date,
+    description: 'Cierre: entregado y vencido el plazo de devolución',
+  })
+  completedAt!: Date | null;
   @ApiProperty({ nullable: true, type: String }) cancelReason!: string | null;
   @ApiProperty({ type: [OrderTimelineEntryDto] }) timeline!: OrderTimelineEntryDto[];
   @ApiProperty() version!: number;
@@ -328,6 +335,7 @@ export class OrderResponseDto {
       expiresAt: order.expiresAt,
       paidAt: order.paidAt,
       cancelledAt: order.cancelledAt,
+      completedAt: order.completedAt,
       cancelReason: order.cancelReason,
       timeline: order.events
         .filter((event) => event.visibleToCustomer)
@@ -439,7 +447,7 @@ export class OrderDocumentDto {
       docType: document.docType,
       series: document.series,
       number: document.number,
-      fullNumber: `${document.series}-${String(document.number).padStart(8, '0')}`,
+      fullNumber: documentFullNumber(document),
       issuedAt: document.issuedAt,
       totalCents: document.totalCents,
       sunatStatus: document.sunatStatus,

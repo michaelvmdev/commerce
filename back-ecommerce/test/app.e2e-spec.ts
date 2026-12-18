@@ -3345,6 +3345,16 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
             .set(as(ordersReader))
             .expect(200);
           expect(staffDocs.body).toHaveLength(1);
+          // El cliente recibe el comprobante por correo una sola vez y queda anotado.
+          const invoiceMails = sentEmails.filter((m) => m.subject.includes('B001-00000012'));
+          expect(invoiceMails).toHaveLength(1);
+          expect(invoiceMails[0]).toMatchObject({
+            to: 'pagos@example.com',
+            subject: `Tu boleta de venta electrónica B001-00000012 del pedido #${order.number}`,
+          });
+          expect(
+            (await prisma().orderDocument.findUniqueOrThrow({ where: { id: invoiceId } })).emailedAt,
+          ).not.toBeNull();
 
           // El canje de la promoción pasa de reservado a usado.
           const redemption = await prisma().redemption.findFirstOrThrow({ where: { orderId: order.id } });
@@ -3920,6 +3930,11 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
           );
           expect((await deliverFromErp(inspected, 200)).body.outcome).toBe('applied');
           expect((await deliverFromErp(inspected, 200)).body.outcome).toBe('duplicate');
+          // El cliente recibe el resultado de la inspección con el monto a reembolsar.
+          const inspectedMail = await prisma().notificationLog.findUniqueOrThrow({
+            where: { idempotencyKey: `return_inspected:${returnId}` },
+          });
+          expect(inspectedMail).toMatchObject({ status: 'sent', recipient: 'pagos@example.com' });
           const detail = await http()
             .get(`/api/v1/backoffice/returns/${returnId}`)
             .set(as(returnsAgent))
@@ -3971,6 +3986,65 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
             .set('X-Cart-Token', token)
             .expect(200);
           expect(afterReturn.body.paymentStatus).toBe('partially_refunded');
+
+          // ── Cierre: el pedido pasa a completed cuando vence el plazo de devolución ──
+          const complete = () =>
+            http().get('/api/v1/internal/orders/complete').set('Authorization', `Bearer ${CRON_SECRET}`);
+          await http().get('/api/v1/internal/orders/complete').expect(401);
+          await complete().expect(200);
+          expect((await prisma().order.findUniqueOrThrow({ where: { id: order.id } })).status).toBe(
+            'confirmed',
+          );
+          // Entregado hace 40 días (plazo de 30): ya no se puede devolver.
+          await prisma().orderShipment.updateMany({
+            where: { orderId: order.id },
+            data: { deliveredAt: new Date(Date.now() - 40 * 86_400_000) },
+          });
+          expect((await complete().expect(200)).body.completed).toBeGreaterThanOrEqual(1);
+          const closed = await http()
+            .get(`/api/v1/store/orders/${order.id}`)
+            .set('X-Cart-Token', token)
+            .expect(200);
+          expect(closed.body).toMatchObject({ status: 'completed', paymentStatus: 'partially_refunded' });
+          expect(closed.body.completedAt).not.toBeNull();
+          const closedEvents = await prisma().orderEvent.findMany({
+            where: { orderId: order.id, type: 'order.completed' },
+          });
+          expect(closedEvents).toHaveLength(1);
+          expect((await complete().expect(200)).body.completed).toBe(0);
+
+          // ── El invitado crea su cuenta con ese correo: al verificarlo, el pedido pasa a la cuenta ──
+          const signup = await http()
+            .post('/api/v1/customers/auth/register')
+            .send({
+              email: 'Pagos@Example.com',
+              password: 'lluvia en barranco',
+              firstName: 'Paula',
+              lastName: 'Gómez',
+              acceptTerms: true,
+              acceptPrivacy: true,
+            })
+            .expect(201);
+          const mine2 = () =>
+            http()
+              .get(`/api/v1/store/orders/${order.id}`)
+              .set('Authorization', `Bearer ${signup.body.accessToken}`);
+          await mine2().expect(404);
+          const verification = sentEmails.filter((m) => m.to === 'pagos@example.com').at(-1)!;
+          const verifyToken = new URL(/https:\/\/\S+/.exec(verification.text)![0]).searchParams.get('token')!;
+          await http().post('/api/v1/customers/auth/verify-email').send({ token: verifyToken }).expect(204);
+          expect((await mine2().expect(200)).body).toMatchObject({ id: order.id, status: 'completed' });
+          await http().get(`/api/v1/store/orders/${order.id}`).set('X-Cart-Token', token).expect(404);
+          const linkedReturns = await prisma().returnRequest.findMany({ where: { orderId: order.id } });
+          expect(linkedReturns.every((r) => r.customerId === signup.body.customerId)).toBe(true);
+          const linkedEvent = await prisma().orderEvent.findFirstOrThrow({
+            where: { orderId: order.id, type: 'order.linked_to_account' },
+          });
+          expect(linkedEvent).toMatchObject({
+            actorType: 'customer',
+            actorId: signup.body.customerId,
+            visibleToCustomer: false,
+          });
         });
 
         it('conciliación diaria: cruza los cargos y devoluciones de Culqi con la tienda', async () => {

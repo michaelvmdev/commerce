@@ -1,14 +1,19 @@
 import { Inject, Logger } from '@nestjs/common';
 import { CommandHandler, type ICommandHandler, type IQueryHandler, QueryHandler } from '@nestjs/cqrs';
 import { type Clock, ConcurrencyConflictError, DomainError, err, ok, type Result } from '@commerce/kernel';
+import { limaDate } from '@commerce/peru';
 
 import { IDEMPOTENCY_STORE, type IdempotencyStore } from '../../../shared/application/idempotency';
+import { STORE_POLICIES, type StorePolicies } from '../../../shared/application/store-policies';
 import { CLOCK } from '../../../shared/application/tokens';
 import { type Actor, type Order, type OrderProps, type OrderStatus } from '../domain/order';
+import { returnWindowClosed } from '../domain/order-completion';
 import { OrderNotifications } from './order-notifications';
 import {
   GUEST_ORDER_ACCESS,
   type GuestOrderAccess,
+  ORDER_COMPLETION_CANDIDATES,
+  type OrderCompletionCandidates,
   ORDER_QUERIES,
   ORDER_REPOSITORY,
   type OrderQueries,
@@ -216,5 +221,66 @@ export class ExpireOrdersHandler implements ICommandHandler<ExpireOrdersCommand,
       await this.notifications.cancelled(order);
     }
     return { expired, purgedIdempotencyKeys: await this.idempotency.purgeExpired(now) };
+  }
+}
+
+// ─── Cerrar pedidos entregados (Vercel Cron) ──────────────────────────────────
+
+export class CompleteOrdersCommand {
+  constructor(readonly limit = 500) {}
+}
+
+export interface CompleteOrdersResult {
+  /** Pedidos entregados revisados. */
+  readonly checked: number;
+  readonly completed: number;
+}
+
+/**
+ * Pasa a `completed` los pedidos entregados cuyo plazo de devolución venció (doc 05 §3.1): el
+ * vigente **en la fecha de compra** (`return_window_days`), contado desde la última entrega en
+ * fecha de Lima, igual que `returns`. Los que tienen una devolución en curso o un contracargo
+ * abierto esperan. Un pedido que cambió entre tanto se salta y se revisa en la próxima corrida.
+ */
+@CommandHandler(CompleteOrdersCommand)
+export class CompleteOrdersHandler implements ICommandHandler<CompleteOrdersCommand, CompleteOrdersResult> {
+  private readonly logger = new Logger(CompleteOrdersHandler.name);
+
+  constructor(
+    @Inject(ORDER_COMPLETION_CANDIDATES) private readonly candidates: OrderCompletionCandidates,
+    @Inject(ORDER_REPOSITORY) private readonly orders: OrderRepository,
+    @Inject(STORE_POLICIES) private readonly policies: StorePolicies,
+    @Inject(CLOCK) private readonly clock: Clock,
+  ) {}
+
+  async execute({ limit }: CompleteOrdersCommand): Promise<CompleteOrdersResult> {
+    const now = this.clock.now();
+    const candidates = await this.candidates.delivered(limit);
+    // El plazo depende solo del día de compra: una consulta por día, no por pedido.
+    const windows = new Map<string, Promise<number>>();
+    const windowFor = (placedAt: Date) => {
+      const day = limaDate(placedAt);
+      if (!windows.has(day)) windows.set(day, this.policies.returnWindowDays(placedAt));
+      return windows.get(day)!;
+    };
+    let completed = 0;
+    for (const candidate of candidates) {
+      if (!returnWindowClosed(candidate.lastDeliveredAt, await windowFor(candidate.placedAt), now)) continue;
+      const order = await this.orders.findById(candidate.id);
+      if (order === null) continue;
+      const version = order.version;
+      if (!order.complete(now).ok) continue;
+      try {
+        await this.orders.save(order, version);
+        completed += 1;
+      } catch (error) {
+        if (!(error instanceof ConcurrencyConflictError)) throw error;
+        this.logger.warn(
+          { orderId: candidate.id },
+          'Pedido modificado mientras se cerraba: se reintenta mañana',
+        );
+      }
+    }
+    return { checked: candidates.length, completed };
   }
 }

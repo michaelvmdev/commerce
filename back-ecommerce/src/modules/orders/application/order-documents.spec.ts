@@ -1,12 +1,20 @@
 import { createIntegrationEvent, invoiceIssuedV1, settingsChangedV1 } from '@commerce/contracts';
+import { FixedClock } from '@commerce/kernel';
+import {
+  NotificationSentLater,
+  type NotificationOutcomeStatus,
+  type NotificationRequest,
+} from '../../../shared/application/notifications';
 import { type Order } from '../domain/order';
 import {
   GetOrderDocumentsHandler,
   GetOrderDocumentsQuery,
   type OrderDocument,
+  OrderDocumentEmailSentLaterHandler,
   OrderDocumentEvents,
   type OrderDocumentStore,
 } from './order-documents';
+import { OrderNotifications } from './order-notifications';
 import { type GuestOrderAccess, type OrderRepository } from './ports';
 
 const ORDER_ID = '0193a1b2-c3d4-7e5f-8a6b-00000000d001';
@@ -28,6 +36,47 @@ class InMemoryDocuments implements OrderDocumentStore {
   async forOrder(orderId: string) {
     return [...this.rows.values()].filter((row) => row.orderId === orderId);
   }
+
+  readonly emailed = new Map<string, Date>();
+  async markEmailed(documentId: string, at: Date) {
+    if (!this.emailed.has(documentId)) this.emailed.set(documentId, at);
+  }
+}
+
+const NOW = new Date('2026-12-16T15:05:00Z');
+
+function emailedOrder(customerId: string | null = CUSTOMER_ID) {
+  return {
+    cartId: null,
+    customerId,
+    belongsTo: (id: string) => id === customerId,
+    snapshot: () => ({
+      id: ORDER_ID,
+      number: 10458,
+      email: 'ana@example.pe',
+      customerId,
+      customerName: 'Ana Quispe',
+    }),
+  } as unknown as Order;
+}
+
+function eventsHandler(
+  store: InMemoryDocuments,
+  options: { status?: NotificationOutcomeStatus; order?: Order | null } = {},
+) {
+  const sent: NotificationRequest[] = [];
+  const notifications = new OrderNotifications(
+    {
+      notify: async (request) => {
+        sent.push(request);
+        return { status: options.status ?? 'sent', logId: 'log-1' };
+      },
+    },
+    { storefrontUrl: 'https://tienda.pe' },
+  );
+  const order = options.order === undefined ? emailedOrder() : options.order;
+  const orders = { findById: async () => order } as unknown as OrderRepository;
+  return { sent, handler: new OrderDocumentEvents(store, orders, new FixedClock(NOW), notifications) };
 }
 
 function invoiceIssued(overrides: { orderId?: string; sunatStatus?: 'accepted' | 'observed' } = {}) {
@@ -57,7 +106,7 @@ function invoiceIssued(overrides: { orderId?: string; sunatStatus?: 'accepted' |
 describe('OrderDocumentEvents (InvoiceIssued del ERP)', () => {
   it('guarda el comprobante del pedido una sola vez y actualiza su estado', async () => {
     const store = new InMemoryDocuments();
-    const handler = new OrderDocumentEvents(store);
+    const { handler, sent } = eventsHandler(store);
     expect(await handler.handle(invoiceIssued())).toEqual({ ok: true, value: 'applied' });
     expect(store.rows.get(INVOICE_ID)).toMatchObject({
       orderId: ORDER_ID,
@@ -73,12 +122,85 @@ describe('OrderDocumentEvents (InvoiceIssued del ERP)', () => {
       ok: true,
       value: 'applied',
     });
+    // El correo sale con la clave del comprobante: la actualización no genera otro envío.
+    expect(sent).toHaveLength(2);
+    expect(new Set(sent.map((r) => r.idempotencyKey))).toEqual(new Set([`invoice_issued:${INVOICE_ID}`]));
+    expect(sent[0]).toMatchObject({
+      template: 'invoice_issued',
+      to: 'ana@example.pe',
+      customerId: CUSTOMER_ID,
+      source: { type: 'invoice.issued', id: INVOICE_ID },
+      variables: {
+        customerName: 'Ana Quispe',
+        orderNumber: '#10458',
+        documentName: 'boleta de venta electrónica',
+        documentNumber: 'B001-00000007',
+        creditNote: false,
+        total: 'S/ 34.90',
+        issuedAt: '16/12/2026',
+        pdfUrl: 'https://pse.example/b001-7.pdf',
+        xmlUrl: null,
+        orderUrl: `https://tienda.pe/cuenta/pedidos/${ORDER_ID}`,
+      },
+    });
+    expect(store.emailed.get(INVOICE_ID)).toEqual(NOW);
+  });
+
+  it('sin enviar ahora (falla, suprimido) no anota el envío; el reintento posterior sí', async () => {
+    const store = new InMemoryDocuments();
+    const { handler, sent } = eventsHandler(store, { status: 'failed', order: emailedOrder(null) });
+    expect(await handler.handle(invoiceIssued())).toEqual({ ok: true, value: 'applied' });
+    expect(sent[0]?.variables).toMatchObject({ orderUrl: null });
+    expect(store.emailed.size).toBe(0);
+
+    const later = new OrderDocumentEmailSentLaterHandler(store);
+    const at = new Date('2026-12-16T16:00:00Z');
+    await later.handle(
+      new NotificationSentLater('log-1', 'refund_completed', { type: 'refund.completed', id: 'x' }, at),
+    );
+    await later.handle(
+      new NotificationSentLater('log-1', 'invoice_issued', { type: 'invoice.issued', id: null }, at),
+    );
+    expect(store.emailed.size).toBe(0);
+    await later.handle(
+      new NotificationSentLater('log-1', 'invoice_issued', { type: 'invoice.issued', id: INVOICE_ID }, at),
+    );
+    expect(store.emailed.get(INVOICE_ID)).toEqual(at);
+
+    // Un error al anotar no rompe el evento.
+    store.markEmailed = () => Promise.reject(new Error('db'));
+    await expect(
+      later.handle(
+        new NotificationSentLater('log-1', 'invoice_issued', { type: 'invoice.issued', id: INVOICE_ID }, at),
+      ),
+    ).resolves.toBeUndefined();
+  });
+
+  it('nota de crédito: lo dice el correo; si el pedido no se encuentra, no hay correo', async () => {
+    const store = new InMemoryDocuments();
+    const { handler, sent } = eventsHandler(store);
+    const credit = invoiceIssued();
+    const event = {
+      ...credit,
+      payload: { ...credit.payload, docType: 'nota_credito' as const, series: 'BC01' },
+    };
+    await handler.handle(event);
+    expect(sent[0]?.variables).toMatchObject({
+      documentName: 'nota de crédito electrónica',
+      documentNumber: 'BC01-00000007',
+      creditNote: true,
+    });
+
+    const missing = eventsHandler(new InMemoryDocuments(), { order: null });
+    expect(await missing.handler.handle(invoiceIssued())).toEqual({ ok: true, value: 'applied' });
+    expect(missing.sent).toHaveLength(0);
   });
 
   it('un pedido que no existe aquí es stale; otro tipo de evento se rechaza', async () => {
-    const handler = new OrderDocumentEvents(new InMemoryDocuments());
+    const { handler, sent } = eventsHandler(new InMemoryDocuments());
     const unknown = await handler.handle(invoiceIssued({ orderId: '0193a1b2-c3d4-7e5f-8a6b-00000000d0ff' }));
     expect(unknown).toEqual({ ok: true, value: 'stale' });
+    expect(sent).toHaveLength(0);
     const other = createIntegrationEvent(
       settingsChangedV1,
       { eventId: '0193a1b2-c3d4-7e5f-8a6b-00000000d0e2', occurredAt: new Date() },
@@ -106,7 +228,7 @@ describe('GetOrderDocumentsHandler', () => {
 
   it('devuelve los comprobantes solo a quien puede ver el pedido', async () => {
     const store = new InMemoryDocuments();
-    await new OrderDocumentEvents(store).handle(invoiceIssued());
+    await eventsHandler(store).handler.handle(invoiceIssued());
     const handler = new GetOrderDocumentsHandler(orders, guests, store);
     const mine = await handler.execute(
       new GetOrderDocumentsQuery(ORDER_ID, { kind: 'customer', customerId: CUSTOMER_ID }),

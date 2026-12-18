@@ -75,6 +75,24 @@ export interface OrderRepository {
   dueForExpiry(now: Date, limit: number): Promise<string[]>;
 }
 
+/** Pedido entregado que podría cerrarse (`completed`) si ya venció su plazo de devolución. */
+export interface CompletionCandidate {
+  readonly id: string;
+  readonly placedAt: Date;
+  /** Entrega más reciente de sus despachos. */
+  readonly lastDeliveredAt: Date;
+}
+
+export interface OrderCompletionCandidates {
+  /**
+   * Pedidos `confirmed`, todo entregado, sin contracargo abierto ni devoluciones en curso, los de
+   * entrega más antigua primero.
+   */
+  delivered(limit: number): Promise<CompletionCandidate[]>;
+}
+
+export const ORDER_COMPLETION_CANDIDATES = Symbol('OrderCompletionCandidates');
+
 export interface OrderSummary {
   readonly id: string;
   readonly number: number;

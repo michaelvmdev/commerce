@@ -55,6 +55,8 @@ import { PlaceOrderCommand } from '../../application/checkout';
 import {
   CancelOrderCommand,
   type ExpireOrdersResult,
+  CompleteOrdersCommand,
+  type CompleteOrdersResult,
   ExpireOrdersCommand,
   GetOrderQuery,
   ListOrdersQuery,
@@ -340,7 +342,7 @@ export class BackofficeOrdersController {
 }
 
 /**
- * Vencimiento de pedidos impagos para **Vercel Cron** (`vercel.json`), con
+ * Vencimiento de pedidos impagos y cierre de los entregados para **Vercel Cron** (`vercel.json`), con
  * `Authorization: Bearer $CRON_SECRET`. Sin secreto responde siempre 401.
  */
 @ApiExcludeController()
@@ -354,11 +356,23 @@ export class OrderMaintenanceController {
   @Public()
   @Get('expire')
   async expire(@Headers('authorization') authorization?: string): Promise<ExpireOrdersResult> {
+    this.assertCron(authorization);
+    return this.commands.execute<ExpireOrdersCommand, ExpireOrdersResult>(new ExpireOrdersCommand());
+  }
+
+  /** Diario: cierra los pedidos entregados cuyo plazo de devolución venció. */
+  @Public()
+  @Get('complete')
+  async complete(@Headers('authorization') authorization?: string): Promise<CompleteOrdersResult> {
+    this.assertCron(authorization);
+    return this.commands.execute<CompleteOrdersCommand, CompleteOrdersResult>(new CompleteOrdersCommand());
+  }
+
+  private assertCron(authorization: string | undefined): void {
     const secret = this.config.cronSecret;
     if (secret === null || !sameText(authorization ?? '', `Bearer ${secret}`)) {
       throw new UnauthorizedException('Token del Cron inválido');
     }
-    return this.commands.execute<ExpireOrdersCommand, ExpireOrdersResult>(new ExpireOrdersCommand());
   }
 }
 

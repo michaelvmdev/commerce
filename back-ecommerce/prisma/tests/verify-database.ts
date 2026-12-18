@@ -88,7 +88,7 @@ const cases: Case[] = [
       );
       assertEqual(
         (await one<{ n: number }>(db, 'SELECT count(*)::int AS n FROM notification_templates')).n,
-        26,
+        27,
         'plantillas',
       );
       assertEqual(

@@ -15,6 +15,7 @@ import {
 } from '../domain/repositories';
 import { type ClientContext } from '../domain/session';
 import { consentEvents } from './authentication';
+import { GuestOrderLinking } from './guest-orders';
 import { PASSWORD_HASHER, type PasswordHasher } from './ports';
 import { AccountLinks, CustomerSessions, type SessionTokens } from './session.service';
 
@@ -40,6 +41,7 @@ export class VerifyEmailHandler implements ICommandHandler<VerifyEmailCommand, R
     @Inject(CUSTOMER_REPOSITORY) private readonly customers: CustomerRepository,
     @Inject(CLOCK) private readonly clock: Clock,
     private readonly links: AccountLinks,
+    private readonly guestOrders: GuestOrderLinking,
   ) {}
 
   async execute({ token }: VerifyEmailCommand): Promise<Result<void, DomainError>> {
@@ -54,6 +56,7 @@ export class VerifyEmailHandler implements ICommandHandler<VerifyEmailCommand, R
     if (!verified.ok) return verified;
     await this.links.markUsed('email_verification', link);
     await this.customers.saveCredential(customer.value);
+    await this.guestOrders.link(customer.value);
     return ok(undefined);
   }
 }
@@ -135,6 +138,7 @@ export class ResetPasswordHandler implements ICommandHandler<
     @Inject(PASSWORD_HASHER) private readonly hasher: PasswordHasher,
     @Inject(CLOCK) private readonly clock: Clock,
     private readonly links: AccountLinks,
+    private readonly guestOrders: GuestOrderLinking,
   ) {}
 
   async execute({ token, newPassword }: ResetPasswordCommand): Promise<Result<void, DomainError>> {
@@ -154,6 +158,7 @@ export class ResetPasswordHandler implements ICommandHandler<
     await this.links.markUsed('password_reset', link);
     await this.customers.saveCredential(customer);
     await this.refreshTokens.revokeAllForCustomer(customer.id, 'password_changed', now);
+    await this.guestOrders.link(customer);
     return ok(undefined);
   }
 }

@@ -30,6 +30,7 @@ import {
   type SecureRandom,
 } from './ports';
 import { AccountLinks, CustomerSessions, type SessionTokens } from './session.service';
+import { GuestOrderLinking } from './guest-orders';
 
 const invalidCredentials = () =>
   DomainError.unauthorized('customers.invalid_credentials', 'Correo o contraseña incorrectos');
@@ -175,6 +176,7 @@ export class LoginCustomerHandler implements ICommandHandler<
     @Inject(CUSTOMER_AUTH_SETTINGS) private readonly settings: CustomerAuthSettings,
     @Inject(CLOCK) private readonly clock: Clock,
     private readonly sessions: CustomerSessions,
+    private readonly guestOrders: GuestOrderLinking,
   ) {}
 
   async execute(cmd: LoginCustomerCommand): Promise<Result<SessionTokens, DomainError>> {
@@ -211,6 +213,7 @@ export class LoginCustomerHandler implements ICommandHandler<
     customer.registerSuccessfulLogin(now);
     await this.customers.saveCredential(customer);
     await log(true, null);
+    await this.guestOrders.link(customer);
     return ok(await this.sessions.open(customer, cmd.client));
   }
 }

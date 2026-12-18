@@ -2,6 +2,7 @@ import { type DomainError, type Result } from '@commerce/kernel';
 
 import { type InvoiceDataInput, validateInvoiceData } from './invoice-data';
 import { type CheckoutLine, Order, PAYMENT_WINDOW_MINUTES, type PlaceOrderInput } from './order';
+import { returnDeadline, returnWindowClosed } from './order-completion';
 import { fulfillmentFromShipments } from './order-shipments';
 
 const NOW = new Date('2026-12-14T15:00:00Z');
@@ -423,5 +424,55 @@ describe('Estado de preparación desde los despachos del ERP', () => {
       visibleToCustomer: true,
       occurredAt: LATER,
     });
+  });
+});
+
+describe('Cierre del pedido (completed)', () => {
+  it('cierra un pedido pagado y entregado, y queda en el historial visible al cliente', () => {
+    const order = value(Order.place(input()));
+    value(order.markPaid(LATER));
+    order.updateFulfillment('delivered', LATER);
+    const closedAt = new Date('2027-01-20T12:00:00Z');
+    value(order.complete(closedAt));
+    expect(order.snapshot()).toMatchObject({ status: 'completed', completedAt: closedAt });
+    expect(order.pendingEvents().at(-1)).toMatchObject({
+      type: 'order.completed',
+      fromStatus: 'confirmed',
+      toStatus: 'completed',
+      actor: { type: 'system', id: null },
+      visibleToCustomer: true,
+    });
+    expect(code(order.complete(closedAt))).toBe('orders.not_completable');
+  });
+
+  it('no cierra lo que no se entregó, lo impago ni un pedido con contracargo abierto', () => {
+    const pending = value(Order.place(input()));
+    expect(code(pending.complete(LATER))).toBe('orders.not_completable');
+
+    const shipped = value(Order.place(input()));
+    value(shipped.markPaid(LATER));
+    shipped.updateFulfillment('shipped', LATER);
+    expect(code(shipped.complete(LATER))).toBe('orders.not_completable');
+
+    const disputed = value(Order.place(input()));
+    value(disputed.markPaid(LATER));
+    disputed.updateFulfillment('delivered', LATER);
+    value(
+      disputed.recordDispute({
+        amountCents: 100,
+        reason: null,
+        actor: { type: 'staff', id: 's' },
+        now: LATER,
+      }),
+    );
+    expect(code(disputed.complete(LATER))).toBe('orders.not_completable');
+  });
+
+  it('el plazo de devolución vence al terminar el último día en fecha de Lima', () => {
+    // Entregado el 31/12 a las 22:00 de Lima (03:00 UTC del 1/1): cuenta desde el 31/12.
+    const deliveredAt = new Date('2027-01-01T03:00:00Z');
+    expect(returnDeadline(deliveredAt, 30)).toBe('2027-01-30');
+    expect(returnWindowClosed(deliveredAt, 30, new Date('2027-01-31T04:59:00Z'))).toBe(false);
+    expect(returnWindowClosed(deliveredAt, 30, new Date('2027-01-31T05:00:00Z'))).toBe(true);
   });
 });

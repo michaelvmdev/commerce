@@ -39,8 +39,8 @@ Regla: un correo transaccional **no** debe convertirse en publicidad encubierta.
 | Entrega | Pedido enviado (courier + tracking) | `ShipmentDispatched` |
 | | En reparto hoy / entrega fallida / listo para recoger | Eventos del courier |
 | | Entregado | `ShipmentDelivered` |
-| Comprobante | **Comprobante electrónico** (PDF + enlace XML) | `InvoiceIssued` |
-| Postventa | Devolución solicitada / aprobada / recibida / rechazada | Estados del RMA |
+| Comprobante | **Comprobante electrónico** (PDF + enlace XML; también las notas de crédito) | `InvoiceIssued` |
+| Postventa | Devolución solicitada / aprobada / revisada (monto a reembolsar) / rechazada | Estados del RMA / `ReturnInspected` |
 | | Reembolso emitido (monto, medio, plazo de reflejo) | `RefundCompleted` |
 | | Cambio enviado | Pedido de reemplazo |
 | Reclamos | **Constancia del reclamo** (inmediata, con correlativo) | `ComplaintFiled` |

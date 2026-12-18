@@ -10,6 +10,8 @@ import { type CheckoutRequest, PlaceOrderCommand, PlaceOrderHandler } from './ch
 import {
   CancelOrderCommand,
   CancelOrderHandler,
+  CompleteOrdersCommand,
+  CompleteOrdersHandler,
   ExpireOrdersCommand,
   ExpireOrdersHandler,
   GetOrderHandler,
@@ -22,6 +24,7 @@ import {
   type CheckoutCartSnapshot,
   type CheckoutCustomer,
   type CheckoutDirectory,
+  type CompletionCandidate,
   type GuestOrderAccess,
   type OrderListFilter,
   type OrderQueries,
@@ -696,6 +699,68 @@ describe('ver, listar, cancelar y vencer pedidos', () => {
     t.orders.save = () => Promise.reject(new Error('boom'));
     t.orders.dueForExpiry = () => Promise.resolve(['order-2']);
     await expect(t.expire.execute(new ExpireOrdersCommand())).rejects.toThrow('boom');
+  });
+});
+
+describe('cerrar pedidos entregados', () => {
+  it('cierra los que vencieron su plazo (el vigente al comprar), salta el resto y los que chocan', async () => {
+    const t = setup();
+    const placedOrder = value(await t.checkout.execute(new PlaceOrderCommand(customer, request, client)));
+    const delivered = (id: string) => {
+      const order = Order.restore({ ...placedOrder, id });
+      value(order.markPaid(NOW));
+      order.updateFulfillment('delivered', NOW);
+      t.orders.rows.set(id, { ...order.snapshot(), version: 3 });
+    };
+    ['due', 'recent', 'short-window', 'conflict'].forEach(delivered);
+    // Entregado el 14/12 (Lima): con 30 días vence el 13/01; con 7 días, el 21/12.
+    const deliveredAt = NOW;
+    const otherDay = new Date('2026-12-20T15:00:00Z');
+    const candidates: CompletionCandidate[] = [
+      { id: 'due', placedAt: NOW, lastDeliveredAt: deliveredAt },
+      { id: 'recent', placedAt: NOW, lastDeliveredAt: new Date('2027-01-10T15:00:00Z') },
+      { id: 'short-window', placedAt: otherDay, lastDeliveredAt: otherDay },
+      { id: 'conflict', placedAt: NOW, lastDeliveredAt: deliveredAt },
+      { id: 'missing', placedAt: NOW, lastDeliveredAt: deliveredAt },
+    ];
+    const windowCalls: Date[] = [];
+    const policies = {
+      returnWindowDays: async (placedAt: Date) => {
+        windowCalls.push(placedAt);
+        return placedAt === otherDay ? 7 : 30;
+      },
+      paymentWindowMinutes: async () => 30,
+    };
+    const originalSave = t.orders.save.bind(t.orders);
+    t.orders.save = (o: Order, v: number) =>
+      o.id === 'conflict' ? Promise.reject(new ConcurrencyConflictError('Order', o.id)) : originalSave(o, v);
+    t.clock.set(new Date('2027-01-14T15:00:00Z'));
+    let limit = 0;
+    const handler = new CompleteOrdersHandler(
+      {
+        delivered: (l: number) => {
+          limit = l;
+          return Promise.resolve(candidates);
+        },
+      },
+      t.orders,
+      policies,
+      t.clock,
+    );
+
+    expect(await handler.execute(new CompleteOrdersCommand())).toEqual({ checked: 5, completed: 2 });
+    expect(limit).toBe(500);
+    expect(t.orders.rows.get('due')).toMatchObject({ status: 'completed', version: 4 });
+    expect(t.orders.rows.get('short-window')).toMatchObject({ status: 'completed' });
+    expect(t.orders.rows.get('recent')).toMatchObject({ status: 'confirmed', completedAt: null });
+    expect(t.orders.rows.get('conflict')).toMatchObject({ status: 'confirmed' });
+    // Una consulta del plazo por día de compra.
+    expect(windowCalls).toEqual([NOW, otherDay]);
+
+    // Ya cerrado: no se vuelve a cerrar; un error inesperado al guardar se propaga.
+    expect(await handler.execute(new CompleteOrdersCommand(10))).toEqual({ checked: 5, completed: 0 });
+    t.orders.save = () => Promise.reject(new Error('boom'));
+    await expect(handler.execute(new CompleteOrdersCommand())).rejects.toThrow('boom');
   });
 });
 

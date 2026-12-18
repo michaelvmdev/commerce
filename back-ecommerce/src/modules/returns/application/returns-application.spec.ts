@@ -579,6 +579,49 @@ describe('Inspección del ERP (ReturnInspected)', () => {
     expect(await ctx.inspected.handle(inspectedEvent(id, true))).toEqual({ ok: true, value: 'duplicate' });
   });
 
+  it('avisa al cliente cuánto se reembolsará y, si no se aceptó todo, qué quedó fuera', async () => {
+    const ctx = setup();
+    const id = await requested(ctx, 'wrong_item');
+    ctx.notifier.sent.length = 0;
+    expect(await ctx.inspected.handle(inspectedEvent(id, true))).toEqual({ ok: true, value: 'applied' });
+    expect(ctx.notifier.sent).toEqual([
+      expect.objectContaining({
+        template: 'return_inspected',
+        idempotencyKey: `return_inspected:${id}`,
+        source: { type: 'return.inspected', id },
+        variables: expect.objectContaining({ approvedRefund: 'S/ 59.90', partial: false, rejectedItems: [] }),
+      }),
+    ]);
+
+    // Parcial: lo rechazado va con su nota.
+    const request = ctx.returns.rows.get(id)!;
+    const s = request.snapshot();
+    const partial = {
+      snapshot: () => ({
+        ...s,
+        approvedRefundCents: null,
+        items: [
+          ...s.items,
+          {
+            ...s.items[0]!,
+            id: 'item-2',
+            productTitle: 'Taza',
+            variantTitle: 'Roja',
+            accepted: false,
+            inspectionNotes: 'Rota',
+          },
+        ],
+      }),
+    } as unknown as typeof request;
+    ctx.notifier.sent.length = 0;
+    await new ReturnNotifications(ctx.notifier, { storefrontUrl: 'https://tienda.pe' }).inspected(partial);
+    expect(ctx.notifier.sent[0]?.variables).toMatchObject({
+      approvedRefund: 'S/ 0.00',
+      partial: true,
+      rejectedItems: [{ title: 'Taza (Roja)', quantity: 1, notes: 'Rota' }],
+    });
+  });
+
   it('sin nada aceptado avisa al cliente con las notas de la inspección', async () => {
     const ctx = setup();
     const id = await requested(ctx);

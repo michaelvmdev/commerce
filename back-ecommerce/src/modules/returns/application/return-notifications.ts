@@ -2,12 +2,16 @@ import { Inject, Injectable } from '@nestjs/common';
 
 import { formatSoles } from '../../../shared/application/formatting';
 import { NOTIFIER, type Notifier } from '../../../shared/application/notifications';
-import { type ReturnRequest, type ReturnRequestProps } from '../domain/return-request';
+import { type ReturnItemProps, type ReturnRequest, type ReturnRequestProps } from '../domain/return-request';
+
+const itemTitle = (item: ReturnItemProps) =>
+  item.variantTitle === null ? item.productTitle : `${item.productTitle} (${item.variantTitle})`;
 
 /**
  * Correos de la devolución (doc 09): constancia al pedirla (`return_requested`, dice si ya quedó
- * aprobada), aprobación por el personal (`return_approved`) y rechazo, antes o después de la
- * inspección (`return_rejected`). El reembolso lo avisa `payments` (`refund_completed`).
+ * aprobada), aprobación por el personal (`return_approved`), resultado de la inspección con el
+ * monto a reembolsar (`return_inspected`) y rechazo, antes o después de la inspección
+ * (`return_rejected`). El reembolso lo avisa `payments` (`refund_completed`).
  */
 export interface ReturnNotificationSettings {
   readonly storefrontUrl: string;
@@ -28,7 +32,7 @@ export class ReturnNotifications {
       approved: s.status === 'approved',
       reasonName: s.reason.name,
       items: s.items.map((item) => ({
-        title: item.variantTitle === null ? item.productTitle : `${item.productTitle} (${item.variantTitle})`,
+        title: itemTitle(item),
         quantity: item.quantity,
       })),
       estimatedRefund: formatSoles(s.estimatedRefundCents),
@@ -38,6 +42,24 @@ export class ReturnNotifications {
   async approved(request: ReturnRequest): Promise<void> {
     const s = request.snapshot();
     await this.send(s, 'return_approved', { estimatedRefund: formatSoles(s.estimatedRefundCents) });
+  }
+
+  /**
+   * El ERP revisó los productos y se aceptó algo: cuánto se reembolsará y, si no se aceptó todo,
+   * qué quedó fuera y por qué.
+   */
+  async inspected(request: ReturnRequest): Promise<void> {
+    const s = request.snapshot();
+    const rejected = s.items.filter((item) => item.accepted === false);
+    await this.send(s, 'return_inspected', {
+      approvedRefund: formatSoles(s.approvedRefundCents ?? 0),
+      partial: rejected.length > 0,
+      rejectedItems: rejected.map((item) => ({
+        title: itemTitle(item),
+        quantity: item.quantity,
+        notes: item.inspectionNotes,
+      })),
+    });
   }
 
   async rejected(request: ReturnRequest): Promise<void> {

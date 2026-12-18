@@ -7,6 +7,7 @@ import { CustomersModule } from '../customers/customers.module';
 import { PlaceOrderHandler } from './application/checkout';
 import {
   CancelOrderHandler,
+  CompleteOrdersHandler,
   ExpireOrdersHandler,
   GetOrderHandler,
   ListOrdersHandler,
@@ -14,6 +15,7 @@ import {
 import {
   GetOrderDocumentsHandler,
   ORDER_DOCUMENT_STORE,
+  OrderDocumentEmailSentLaterHandler,
   OrderDocumentEvents,
 } from './application/order-documents';
 import {
@@ -25,6 +27,7 @@ import {
   CHECKOUT_CARTS,
   CHECKOUT_DIRECTORY,
   GUEST_ORDER_ACCESS,
+  ORDER_COMPLETION_CANDIDATES,
   ORDER_QUERIES,
   ORDER_REPOSITORY,
 } from './application/ports';
@@ -43,6 +46,7 @@ import {
   PrismaOrderQueries,
   PrismaOrderRepository,
 } from './infrastructure/persistence/prisma-orders';
+import { PrismaOrderCompletionCandidates } from './infrastructure/persistence/prisma-order-completion';
 import { PrismaOrderDocumentStore } from './infrastructure/persistence/prisma-order-documents';
 import { PrismaOrderShipmentStore } from './infrastructure/persistence/prisma-order-shipments';
 import {
@@ -53,7 +57,8 @@ import {
 
 /**
  * Checkout y pedidos (docs 04 y 05): pedido con snapshots y 3 estados, Idempotency-Key, reserva
- * de canjes de promociones, cancelación y vencimiento de pedidos impagos, y lo que informa el
+ * de canjes de promociones, cancelación y vencimiento de pedidos impagos, cierre (`completed`)
+ * al vencer el plazo de devolución tras la entrega, y lo que informa el
  * ERP: comprobantes electrónicos (`InvoiceIssued`) y despachos con su entrega
  * (`ShipmentDispatched`/`ShipmentDelivered`). El cobro vive en `payments`.
  */
@@ -85,8 +90,11 @@ import {
     ListOrdersHandler,
     CancelOrderHandler,
     ExpireOrdersHandler,
+    { provide: ORDER_COMPLETION_CANDIDATES, useClass: PrismaOrderCompletionCandidates },
+    CompleteOrdersHandler,
     { provide: ORDER_DOCUMENT_STORE, useClass: PrismaOrderDocumentStore },
     OrderDocumentEvents,
+    OrderDocumentEmailSentLaterHandler,
     GetOrderDocumentsHandler,
     { provide: ORDER_SHIPMENT_STORE, useClass: PrismaOrderShipmentStore },
     OrderShipmentEvents,

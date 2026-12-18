@@ -233,6 +233,38 @@ Ver mi pedido: {{orderUrl}}{{/if}}`,
     },
   },
   {
+    code: 'invoice_issued',
+    mandatory: true,
+    required: ['documentName', 'documentNumber', 'orderNumber'],
+    sample: {
+      customerName: 'Ana Quispe',
+      orderNumber: '#10458',
+      documentName: 'boleta de venta electrónica',
+      documentNumber: 'B001-00000123',
+      creditNote: false,
+      total: 'S/ 294.90',
+      issuedAt: '15/01/2027',
+      pdfUrl: 'https://pse.example/B001-00000123.pdf',
+      xmlUrl: 'https://pse.example/B001-00000123.xml',
+      orderUrl: 'https://tienda.pe/cuenta/pedidos/EJEMPLO',
+    },
+    content: {
+      subject: 'Tu {{documentName}} {{documentNumber}} del pedido {{orderNumber}}',
+      bodyHtml:
+        page(`<p>Hola {{customerName}}, emitimos tu {{documentName}} <strong>{{documentNumber}}</strong> del pedido <strong>{{orderNumber}}</strong> por <strong>{{total}}</strong> el {{issuedAt}}.</p>
+{{#if creditNote}}<p>Corresponde a la devolución o anulación registrada en tu pedido.</p>{{/if}}
+{{#if pdfUrl}}<p><a href="{{pdfUrl}}">Descargar el comprobante (PDF)</a>{{#if xmlUrl}} · <a href="{{xmlUrl}}">XML</a>{{/if}}</p>{{/if}}
+{{#if orderUrl}}<p>También lo encuentras en <a href="{{orderUrl}}">tu pedido</a>.</p>{{/if}}
+${note('Es un comprobante electrónico informado a SUNAT. Puedes verificar su validez en el portal de SUNAT.')}`),
+      bodyText: `Hola {{customerName}}, emitimos tu {{documentName}} {{documentNumber}} del pedido {{orderNumber}} por {{total}} el {{issuedAt}}.
+{{#if creditNote}}Corresponde a la devolución o anulación registrada en tu pedido.
+{{/if}}{{#if pdfUrl}}Descargar el comprobante (PDF): {{pdfUrl}}
+{{/if}}{{#if xmlUrl}}XML: {{xmlUrl}}
+{{/if}}{{#if orderUrl}}También lo encuentras en tu pedido: {{orderUrl}}
+{{/if}}Es un comprobante electrónico informado a SUNAT. Puedes verificar su validez en el portal de SUNAT.`,
+    },
+  },
+  {
     code: 'return_requested',
     mandatory: true,
     required: ['returnNumber', 'orderNumber'],
@@ -281,6 +313,36 @@ Ver mi pedido: {{orderUrl}}{{/if}}`,
       bodyText: `Hola {{customerName}}, aprobamos tu devolución {{returnNumber}} del pedido {{orderNumber}}.
 Envía o lleva los productos siguiendo nuestra política de cambios y devoluciones. Cuando los recibamos y revisemos, te reembolsaremos {{estimatedRefund}} al mismo medio de pago.
 {{#if returnsUrl}}Ver mi pedido: {{returnsUrl}}{{/if}}`,
+    },
+  },
+  {
+    code: 'return_inspected',
+    mandatory: true,
+    required: ['returnNumber', 'orderNumber', 'approvedRefund'],
+    sample: {
+      customerName: 'Ana Quispe',
+      returnNumber: '#7',
+      orderNumber: '#10458',
+      approvedRefund: 'S/ 249.90',
+      partial: true,
+      rejectedItems: [{ title: 'Medias deportivas', quantity: 1, notes: 'Producto usado.' }],
+      returnsUrl: 'https://tienda.pe/cuenta/pedidos/EJEMPLO',
+    },
+    content: {
+      subject: 'Revisamos tu devolución {{returnNumber}}: te reembolsaremos {{approvedRefund}}',
+      bodyHtml:
+        page(`<p>Hola {{customerName}}, recibimos y revisamos los productos de tu devolución <strong>{{returnNumber}}</strong> del pedido <strong>{{orderNumber}}</strong>.</p>
+<p>Te reembolsaremos <strong>{{approvedRefund}}</strong> al mismo medio de pago. Te avisaremos cuando el reembolso se haga efectivo.</p>
+{{#if partial}}<p>No pudimos aceptar estos productos y te los devolveremos:</p>
+<ul>{{#each rejectedItems}}<li>{{quantity}} × {{title}}{{#if notes}}: {{notes}}{{/if}}</li>{{/each}}</ul>
+<p>Si no estás de acuerdo, responde este correo o registra un reclamo en nuestro Libro de Reclamaciones.</p>{{/if}}
+{{#if returnsUrl}}<p><a href="{{returnsUrl}}">Ver mi pedido</a></p>{{/if}}`),
+      bodyText: `Hola {{customerName}}, recibimos y revisamos los productos de tu devolución {{returnNumber}} del pedido {{orderNumber}}.
+Te reembolsaremos {{approvedRefund}} al mismo medio de pago. Te avisaremos cuando el reembolso se haga efectivo.
+{{#if partial}}No pudimos aceptar estos productos y te los devolveremos:
+{{#each rejectedItems}}- {{quantity}} × {{title}}{{#if notes}}: {{notes}}{{/if}}
+{{/each}}Si no estás de acuerdo, responde este correo o registra un reclamo en nuestro Libro de Reclamaciones.
+{{/if}}{{#if returnsUrl}}Ver mi pedido: {{returnsUrl}}{{/if}}`,
     },
   },
   {
