@@ -4550,6 +4550,226 @@ describe('ERP API (e2e con PostgreSQL real)', () => {
     });
   });
 
+  describe('conciliación bancaria (extractos, cruce automático y partidas en tránsito)', () => {
+    const prisma = () => app.get(PrismaService);
+    let treasuryToken = '';
+    let buyerToken = '';
+    let accountId = '';
+    let statementId = '';
+    const treasury = () => ({ Authorization: `Bearer ${treasuryToken}` });
+    const today = () => limaDate(new Date());
+    const lineOf = (
+      detail: { items: { id: string; description: string; matches: Record<string, unknown>[] }[] },
+      text: string,
+    ) => detail.items.find((item) => item.description.includes(text))!;
+    const detailOf = async (id: string) =>
+      (await http().get(`/api/v1/treasury/statements/${id}`).set(treasury()).expect(200)).body;
+
+    beforeAll(async () => {
+      const loginAs = async (email: string, password: string) =>
+        (await http().post('/api/v1/auth/login').send({ email, password }).expect(200)).body
+          .accessToken as string;
+      treasuryToken = await loginAs('tesoreria@empresa.pe', 'la caja chica no alcanza');
+      buyerToken = await loginAs('compras@empresa.pe', 'la llama come pasto en puno');
+      accountId = (
+        await prisma().companyBankAccount.findUniqueOrThrow({ where: { accountNumber: '191-7654321-0-55' } })
+      ).id;
+    });
+
+    it('importa el extracto cuadrado y cruza pagos, liquidaciones de Culqi y detracciones', async () => {
+      const detraction = await prisma().detraction.findFirstOrThrow({
+        where: { certificateNumber: '74125896' },
+      });
+      const detractionCents = Number(detraction.amountCents);
+      const lines = [
+        { description: 'TRANSF 00123456 PROVEEDOR', amountCents: -10_000, balanceCents: 990_000 },
+        { description: 'ABONO CULQI', reference: 'OP-778899', amountCents: 4_032 },
+        { description: 'ABONO CULQI LIQUIDACION', amountCents: 1_490 },
+        { description: 'DEPOSITO DETRACCION CONST 74125896', amountCents: -detractionCents },
+        { description: 'ITF', amountCents: -5 },
+        { description: 'COMISION MANTENIMIENTO', amountCents: -1_500 },
+        { description: 'ABONO NO IDENTIFICADO', amountCents: 2_000 },
+      ].map((line) => ({ date: today(), ...line }));
+      const net = lines.reduce((sum, line) => sum + line.amountCents, 0);
+      const statement = {
+        periodFrom: today(),
+        periodTo: today(),
+        openingBalanceCents: 1_000_000,
+        closingBalanceCents: 1_000_000 + net,
+        lines,
+      };
+      const path = `/api/v1/treasury/bank-accounts/${accountId}/statements`;
+      await http()
+        .post(path)
+        .set({ Authorization: `Bearer ${buyerToken}` })
+        .send(statement)
+        .expect(403);
+      const unbalanced = await http()
+        .post(path)
+        .set(treasury())
+        .send({ ...statement, closingBalanceCents: 1 })
+        .expect(422);
+      expect(unbalanced.body.code).toBe('treasury.statement_unbalanced');
+      const imported = await http().post(path).set(treasury()).send(statement).expect(201);
+      expect(imported.body).toMatchObject({ lines: 7, autoReconciled: 4 });
+      statementId = imported.body.id;
+      const again = await http().post(path).set(treasury()).send(statement).expect(409);
+      expect(again.body.code).toBe('treasury.statement_overlap');
+
+      const detail = await detailOf(statementId);
+      expect(detail).toMatchObject({ lines: 7, reconciledLines: 4, pendingLines: 3, currency: 'PEN' });
+      expect(lineOf(detail, 'TRANSF').matches).toEqual([
+        expect.objectContaining({
+          type: 'supplier_payment',
+          amountCents: -10_000,
+          label: expect.stringMatching(/^PG-/),
+        }),
+      ]);
+      expect(lineOf(detail, 'DETRACCION').matches[0]).toMatchObject({
+        type: 'detraction',
+        reconciledBy: 'Tomás Tesorería',
+      });
+      const confirmed = await http()
+        .get('/api/v1/treasury/payments?status=confirmed')
+        .set(treasury())
+        .expect(200);
+      expect(confirmed.body.items).toEqual([
+        expect.objectContaining({ amountCents: 10_000, operationNumber: '00123456' }),
+      ]);
+      // La liquidación cruzada sin depósito quedó depositada con la fecha y enlazada a la línea del banco.
+      const settlement = await prisma().pspSettlement.findFirstOrThrow({ where: { externalId: 'LQ-E2E-2' } });
+      expect(settlement).toMatchObject({
+        status: 'deposited',
+        bankStatementLineId: lineOf(detail, 'LIQUIDACION').id,
+      });
+      expect(detail.outstanding.map((item: { id: string }) => item.id)).not.toContain(settlement.id);
+    });
+
+    it('concilia a mano con sugerencias, deshace y avisa lo que falta', async () => {
+      const detail = await detailOf(statementId);
+      const reconcile = (text: string, matches: object[]) =>
+        http()
+          .post(`/api/v1/treasury/statement-lines/${lineOf(detail, text).id}/reconciliation`)
+          .set(treasury())
+          .send({ matches });
+      expect((await reconcile('ITF', [{ type: 'itf', amountCents: -5 }])).status).toBe(200);
+      const wrong = await reconcile('MANTENIMIENTO', [{ type: 'bank_fee', amountCents: -1_400 }]);
+      expect(wrong.status).toBe(422);
+      expect(wrong.body.code).toBe('treasury.reconciliation_amount_mismatch');
+      expect((await reconcile('MANTENIMIENTO', [{ type: 'bank_fee', amountCents: -1_500 }])).status).toBe(
+        200,
+      );
+      const noNote = await reconcile('NO IDENTIFICADO', [{ type: 'other', amountCents: 2_000 }]);
+      expect(noNote.body.code).toBe('treasury.reconciliation_note_required');
+      expect((await reconcile('ITF', [{ type: 'itf', amountCents: -5 }])).status).toBe(409);
+
+      // Deshacer el pago lo devuelve a `sent`; vuelve a conciliarse a mano desde las sugerencias.
+      const transfer = lineOf(detail, 'TRANSF');
+      await http()
+        .delete(`/api/v1/treasury/statement-lines/${transfer.id}/reconciliation`)
+        .set(treasury())
+        .expect(200);
+      await http()
+        .delete(`/api/v1/treasury/statement-lines/${transfer.id}/reconciliation`)
+        .set(treasury())
+        .expect(409);
+      const candidates = await http()
+        .get(`/api/v1/treasury/statement-lines/${transfer.id}/candidates`)
+        .set(treasury())
+        .expect(200);
+      const [best] = candidates.body.candidates;
+      expect(best).toMatchObject({
+        type: 'supplier_payment',
+        exactAmount: true,
+        mentioned: true,
+        status: 'sent',
+      });
+      expect((await detailOf(statementId)).outstanding).toEqual(
+        expect.arrayContaining([expect.objectContaining({ id: best.id, amountCents: -10_000 })]),
+      );
+      expect(
+        (await reconcile('TRANSF', [{ type: 'supplier_payment', entityId: best.id, amountCents: -10_000 }]))
+          .status,
+      ).toBe(200);
+
+      const removal = await http()
+        .delete(`/api/v1/treasury/statements/${statementId}`)
+        .set(treasury())
+        .expect(409);
+      expect(removal.body.code).toBe('treasury.statement_has_reconciliations');
+      const rerun = await http()
+        .post(`/api/v1/treasury/statements/${statementId}/auto-match`)
+        .set(treasury())
+        .expect(200);
+      expect(rerun.body).toEqual({ autoReconciled: 0 });
+      const list = await http()
+        .get(`/api/v1/treasury/statements?bankAccountId=${accountId}`)
+        .set(treasury())
+        .expect(200);
+      expect(list.body.items).toEqual([
+        expect.objectContaining({ id: statementId, pendingLines: 1, pendingAmountCents: 2_000 }),
+      ]);
+      const alerts = await http().get('/api/v1/staff-alerts').set(treasury()).expect(200);
+      expect(alerts.body.alerts).toEqual(
+        expect.arrayContaining([expect.objectContaining({ code: 'treasury.unreconciled_lines', count: 1 })]),
+      );
+      await http()
+        .get('/api/v1/treasury/statements/0193a1b2-c3d4-7e5f-8a6b-0000000fffff')
+        .set(treasury())
+        .expect(404);
+      const all = await http().get('/api/v1/treasury/statements').set(treasury()).expect(200);
+      expect(all.body.total).toBeGreaterThanOrEqual(1);
+      await http().get('/api/v1/treasury/statements/no-es-un-id').set(treasury()).expect(404);
+      await http().delete('/api/v1/treasury/statements/no-es-un-id').set(treasury()).expect(404);
+      await http().post('/api/v1/treasury/statements/no-es-un-id/auto-match').set(treasury()).expect(404);
+      await http()
+        .post('/api/v1/treasury/statement-lines/0193a1b2-c3d4-7e5f-8a6b-0000000fffff/reconciliation')
+        .set(treasury())
+        .send({ matches: [{ type: 'itf', amountCents: -5 }] })
+        .expect(404);
+      await http().get('/api/v1/treasury/statement-lines/no-es-un-id/candidates').set(treasury()).expect(404);
+    });
+
+    it('borra un extracto importado por error mientras no tenga conciliaciones', async () => {
+      const usd = await prisma().companyBankAccount.findUniqueOrThrow({
+        where: { accountNumber: '191-7654321-1-77' },
+      });
+      const body = {
+        periodFrom: today(),
+        periodTo: today(),
+        openingBalanceCents: 0,
+        closingBalanceCents: 0,
+        lines: [],
+      };
+      const inactive = await http()
+        .post(`/api/v1/treasury/bank-accounts/${usd.id}/statements`)
+        .set(treasury())
+        .send(body)
+        .expect(422);
+      expect(inactive.body.code).toBe('treasury.bank_account_inactive');
+      await http()
+        .put(`/api/v1/treasury/bank-accounts/${usd.id}`)
+        .set({ Authorization: `Bearer ${adminToken}` })
+        .send({ bankName: 'BCP', isActive: true })
+        .expect(200);
+      const empty = await http()
+        .post(`/api/v1/treasury/bank-accounts/${usd.id}/statements`)
+        .set(treasury())
+        .send({
+          periodFrom: today(),
+          periodTo: today(),
+          openingBalanceCents: 0,
+          closingBalanceCents: 0,
+          lines: [],
+        })
+        .expect(201);
+      expect(empty.body).toMatchObject({ lines: 0, autoReconciled: 0 });
+      await http().delete(`/api/v1/treasury/statements/${empty.body.id}`).set(treasury()).expect(200);
+      await http().get(`/api/v1/treasury/statements/${empty.body.id}`).set(treasury()).expect(404);
+      await http().delete(`/api/v1/treasury/statements/${empty.body.id}`).set(treasury()).expect(404);
+    });
+  });
+
   describe('reports (ventas y margen, inventario, IGV del periodo y mermas)', () => {
     const prisma = () => app.get(PrismaService);
     let managerToken = '';

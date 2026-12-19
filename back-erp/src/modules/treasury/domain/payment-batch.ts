@@ -8,7 +8,8 @@ export const BATCH_LIMITS = { notes: 500, reason: 500, failureReason: 250 } as c
 
 export type BatchCurrency = 'PEN' | 'USD';
 export type BatchStatus = 'draft' | 'pending_approval' | 'approved' | 'executing' | 'completed' | 'cancelled';
-export type PaymentStatus = 'draft' | 'approved' | 'sent' | 'failed' | 'voided';
+/** `confirmed`: el pago hecho ya se vio en el extracto del banco (conciliación). */
+export type PaymentStatus = 'draft' | 'approved' | 'sent' | 'confirmed' | 'failed' | 'voided';
 /** Medios del sistema financiero (bancarización, doc 14 §9.1) y efectivo solo bajo el umbral. */
 export const PAYMENT_MEDIA = ['transfer', 'deposit', 'check', 'cash'] as const;
 export type PaymentMedium = (typeof PAYMENT_MEDIA)[number];
@@ -452,7 +453,7 @@ export class PaymentBatch {
 
   private afterResult(now: Date): void {
     const done = this.state.payments.every(
-      (payment) => payment.status === 'sent' || payment.status === 'failed',
+      (payment) => payment.status === 'sent' || payment.status === 'confirmed' || payment.status === 'failed',
     );
     this.state = { ...this.state, status: done ? 'completed' : 'executing', executedAt: done ? now : null };
     this.touch();

@@ -159,6 +159,7 @@ model BankStatement {
   companyBankAccount CompanyBankAccount  @relation(fields: [companyBankAccountId], references: [id])
   lines              BankStatementLine[]
 
+  @@index([companyBankAccountId, periodTo])
   @@map("bank_statements")
 }
 
@@ -200,6 +201,8 @@ model BankReconciliation {
   matchType          String   @map("match_type") @db.VarChar(30)
   matchedEntityId    String?  @map("matched_entity_id") @db.Uuid
   amountCents        BigInt   @map("amount_cents")
+  /// Obligatoria en transferencias propias y otros conceptos.
+  note               String?  @db.VarChar(250)
   reconciledByUserId String?  @map("reconciled_by_user_id") @db.Uuid
   reconciledAt       DateTime @default(now()) @map("reconciled_at") @db.Timestamptz(6)
 

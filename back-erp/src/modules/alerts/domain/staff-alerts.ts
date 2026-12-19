@@ -155,6 +155,14 @@ export const ERP_ALERT_RULES = [
     many: 'lotes de pagos aprobados por ejecutar en el banco',
   },
   {
+    code: 'treasury.unreconciled_lines',
+    severity: 'warning',
+    permission: 'erp:treasury.reconcile',
+    scope: 'shared',
+    one: 'movimiento del banco sin conciliar',
+    many: 'movimientos del banco sin conciliar',
+  },
+  {
     code: 'integration.outbox_parked',
     severity: 'critical',
     permission: 'erp:settings.manage',

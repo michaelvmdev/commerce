@@ -217,6 +217,8 @@ Para un e-commerce pequeño los activos son pocos (laptops, estanterías, equipo
 1. Todos los comprobantes de venta emitidos y aceptados por SUNAT; cierre diario de ventas sin excepciones (doc 15 §10).
 2. Facturas de proveedor del mes registradas; propuesta del SIRE conciliada (docs 14 y 15).
 3. Conciliaciones bancarias al día (incluida la cuenta de detracciones y las liquidaciones de Culqi).
+
+   > **Implementado (fase 4, `treasury`):** extractos por cuenta con sus líneas conciliadas, las pendientes y las partidas en tránsito (doc 14 §8.5). Falta la cuenta de detracciones propia y el asiento de comisiones e ITF.
 4. Inventario: movimientos valorizados; saldo de la cuenta 20 = valorización del inventario.
 5. **Auxiliares = mayor**: cuentas por cobrar (12/16), por pagar (42), anticipos.
 6. Depreciación, provisiones (cobranza dudosa, vacaciones…), **diferencia de cambio**.

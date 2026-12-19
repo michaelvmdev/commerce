@@ -52,6 +52,14 @@ const VARIANT = `
   INSERT INTO variants (id, product_id, sku, name)
   VALUES ('00000000-0000-7000-8000-000000000011', '00000000-0000-7000-8000-000000000010', 'POLO-ROJ-M', 'Polo básico rojo M');`;
 
+const STATEMENT = `
+  INSERT INTO company_bank_accounts (id, bank_name, currency, account_number) VALUES ('00000000-0000-7000-8000-000000000801', 'BCP', 'PEN', '191-0000001-0-01');
+  INSERT INTO bank_statements (id, company_bank_account_id, period_from, period_to, opening_balance_cents, closing_balance_cents, imported_by_user_id)
+    VALUES ('00000000-0000-7000-8000-000000000810', '00000000-0000-7000-8000-000000000801', '2026-12-01', '2026-12-15', 100000, 140000, gen_random_uuid());
+  INSERT INTO bank_statement_lines (id, statement_id, line_date, description, amount_cents) VALUES
+    ('00000000-0000-7000-8000-000000000811', '00000000-0000-7000-8000-000000000810', '2026-12-05', 'TRANSF PROVEEDOR', -10000),
+    ('00000000-0000-7000-8000-000000000812', '00000000-0000-7000-8000-000000000810', '2026-12-06', 'ABONO CULQI', 50000);`;
+
 const WAREHOUSE = `(SELECT id FROM warehouses WHERE code = 'ALM01')`;
 const GENERAL = `(SELECT l.id FROM locations l JOIN warehouses w ON w.id = l.warehouse_id WHERE w.code = 'ALM01' AND l.code = 'GENERAL')`;
 const DEC_2026 = `(SELECT id FROM accounting_periods WHERE fiscal_year = 2026 AND month = 12)`;
@@ -947,6 +955,87 @@ const cases: Case[] = [
           VALUES ('00000000-0000-7000-8000-000000000803', 'PG-000001', '00000000-0000-7000-8000-000000000802', '00000000-0000-7000-8000-000000000800',
             '00000000-0000-7000-8000-000000000801', 'transfer', '123', '2026-12-15', 10000, 'sent', now(), gen_random_uuid());
         UPDATE supplier_payments SET status = 'approved' WHERE id = '00000000-0000-7000-8000-000000000803';`);
+    },
+  },
+  {
+    name: 'treasury: extracto, conciliación con partidas que suman la línea, deshacer y borrar → ok',
+    expect: 'ok',
+    run: async (db) => {
+      await db.exec(`${STATEMENT}
+        INSERT INTO bank_reconciliations (id, statement_line_id, match_type, matched_entity_id, amount_cents)
+          VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000811', 'supplier_payment', gen_random_uuid(), -9500);
+        INSERT INTO bank_reconciliations (id, statement_line_id, match_type, amount_cents, note)
+          VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000811', 'bank_fee', -500, null);
+        UPDATE bank_statement_lines SET status = 'reconciled' WHERE id = '00000000-0000-7000-8000-000000000811';
+        DELETE FROM bank_reconciliations WHERE statement_line_id = '00000000-0000-7000-8000-000000000811';
+        UPDATE bank_statement_lines SET status = 'unreconciled' WHERE id = '00000000-0000-7000-8000-000000000811';
+        DELETE FROM bank_statements WHERE id = '00000000-0000-7000-8000-000000000810';`);
+    },
+  },
+  {
+    name: 'treasury: extracto que se superpone con otro de la cuenta → rechazado',
+    expect: /se superpone/,
+    run: async (db) => {
+      await db.exec(`${STATEMENT}
+        INSERT INTO bank_statements (id, company_bank_account_id, period_from, period_to, opening_balance_cents, closing_balance_cents, imported_by_user_id)
+          VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000801', '2026-12-10', '2026-12-31', 0, 0, gen_random_uuid());`);
+    },
+  },
+  {
+    name: 'treasury: cambiar el monto de una línea del extracto → rechazado',
+    expect: /no cambia/,
+    run: async (db) => {
+      await db.exec(`${STATEMENT}
+        UPDATE bank_statement_lines SET amount_cents = -1 WHERE id = '00000000-0000-7000-8000-000000000811';`);
+    },
+  },
+  {
+    name: 'treasury: línea conciliada con partidas que no suman su monto → rechazado',
+    expect: /no suman la línea/,
+    run: async (db) => {
+      await db.exec(`${STATEMENT}
+        INSERT INTO bank_reconciliations (id, statement_line_id, match_type, amount_cents)
+          VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000811', 'bank_fee', -500);
+        UPDATE bank_statement_lines SET status = 'reconciled' WHERE id = '00000000-0000-7000-8000-000000000811';`);
+    },
+  },
+  {
+    name: 'treasury: un pago a proveedor como abono → rechazado',
+    expect: /ck_bank_reconciliations_sign|signo de la línea/,
+    run: async (db) => {
+      await db.exec(`${STATEMENT}
+        INSERT INTO bank_reconciliations (id, statement_line_id, match_type, matched_entity_id, amount_cents)
+          VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000812', 'supplier_payment', gen_random_uuid(), 50000);`);
+    },
+  },
+  {
+    name: 'treasury: el mismo documento en dos líneas → rechazado',
+    expect: /bank_reconciliations_entity_key|duplicate key/,
+    run: async (db) => {
+      await db.exec(`${STATEMENT}
+        INSERT INTO bank_reconciliations (id, statement_line_id, match_type, matched_entity_id, amount_cents)
+          VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000812', 'psp_settlement', '00000000-0000-7000-8000-000000000899', 20000),
+                 (gen_random_uuid(), '00000000-0000-7000-8000-000000000812', 'psp_settlement', '00000000-0000-7000-8000-000000000899', 30000);`);
+    },
+  },
+  {
+    name: 'treasury: otro concepto sin nota → rechazado',
+    expect: /ck_bank_reconciliations_note/,
+    run: async (db) => {
+      await db.exec(`${STATEMENT}
+        INSERT INTO bank_reconciliations (id, statement_line_id, match_type, amount_cents)
+          VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000812', 'other', 50000);`);
+    },
+  },
+  {
+    name: 'treasury: borrar un extracto con líneas conciliadas → rechazado',
+    expect: /tiene líneas conciliadas/,
+    run: async (db) => {
+      await db.exec(`${STATEMENT}
+        INSERT INTO bank_reconciliations (id, statement_line_id, match_type, amount_cents)
+          VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000811', 'bank_fee', -10000);
+        UPDATE bank_statement_lines SET status = 'reconciled' WHERE id = '00000000-0000-7000-8000-000000000811';
+        DELETE FROM bank_statements WHERE id = '00000000-0000-7000-8000-000000000810';`);
     },
   },
   {

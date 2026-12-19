@@ -119,6 +119,15 @@ const HITS: Record<ErpAlertCode, (ctx: AlertContext) => Prisma.Sql | null> = {
                b.approved_at AS at
           FROM payment_batches b
          WHERE b.status IN ('approved', 'executing')`,
+  'treasury.unreconciled_lines': () => Prisma.sql`
+        SELECT l.id::text AS id,
+               a.bank_name || ' ' || a.account_number || ' · ' || to_char(l.line_date, 'DD/MM/YYYY') || ' · '
+                 || a.currency || ' ' || to_char(l.amount_cents / 100.0, 'FM999G999G990D00') || ' · ' || l.description AS label,
+               ${limaMidnight(Prisma.sql`l.line_date`)} AS at
+          FROM bank_statement_lines l
+          JOIN bank_statements s ON s.id = l.statement_id
+          JOIN company_bank_accounts a ON a.id = s.company_bank_account_id
+         WHERE l.status = 'unreconciled'`,
   'receivables.settlement_exceptions': () => Prisma.sql`
         SELECT s.id::text AS id,
                s.provider || ' ' || s.external_id || ' · ' || to_char(s.settlement_date, 'DD/MM/YYYY') AS label,
