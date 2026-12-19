@@ -1594,6 +1594,7 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
           page: 1,
           pageSize: 20,
           total: 1,
+          sort: 'newest',
           items: [
             {
               id: JACKET,
@@ -1603,10 +1604,33 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
               brand: 'Andes Outdoor',
               image: { url: ids.mainUrl, altText: 'Casaca azul con capucha' },
               price: { minCents: 15990, maxCents: 19990, compareAtPriceCents: null, currency: 'PEN' },
+              availability: 'in_stock',
             },
           ],
+          facets: {
+            brands: [{ slug: 'andes-outdoor', name: 'Andes Outdoor', count: 1 }],
+            price: { minCents: 15990, maxCents: 15990 },
+            inStockCount: 1,
+            onSaleCount: 1,
+          },
         });
         await http().get('/api/v1/store/products?category=no-existe').expect(404);
+        // La faceta de marcas se cuenta sin su propio filtro: así se puede cambiar de marca.
+        const otherBrand = (await http().get('/api/v1/store/products?brand=otra-marca').expect(200)).body;
+        expect(otherBrand).toMatchObject({
+          total: 0,
+          items: [],
+          facets: { brands: [{ slug: 'andes-outdoor' }] },
+        });
+        const byBrand = (
+          await http().get('/api/v1/store/products?brand=otra-marca,andes-outdoor&onSale=true')
+        ).body;
+        expect(byBrand).toMatchObject({ total: 1, items: [{ id: JACKET }] });
+        expect((await http().get('/api/v1/store/products?q=lluvia').expect(200)).body.total).toBe(1);
+        expect((await http().get('/api/v1/store/products?q=andes').expect(200)).body.total).toBe(1);
+        const invalid = await http().get('/api/v1/store/products?minPrice=9000&maxPrice=1000').expect(422);
+        expect(invalid.body.code).toBe('catalog.invalid_price_range');
+        await http().get('/api/v1/store/products?sort=popular').expect(422);
 
         const detail = (await http().get('/api/v1/store/products/casaca-impermeable').expect(200)).body;
         expect(detail).toMatchObject({
@@ -1626,9 +1650,16 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
             { name: 'Color', values: ['Azul'] },
           ],
           variants: [
-            { id: JACKET_M, sku: 'CASACA-M', purchasable: true, price: { priceCents: 15990 } },
+            {
+              id: JACKET_M,
+              sku: 'CASACA-M',
+              purchasable: true,
+              price: { priceCents: 15990 },
+              availability: { status: 'in_stock', remaining: null },
+            },
             { id: JACKET_L, purchasable: true, price: { priceCents: 19990, compareAtPriceCents: 21990 } },
           ],
+          availability: 'in_stock',
           media: [
             { id: ids.mediaMain, position: 0, variantId: null },
             { id: ids.mediaM, position: 1, variantId: JACKET_M },
@@ -1796,6 +1827,65 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
         })
         .expect(201);
       customerToken = registered.body.accessToken;
+    });
+
+    it('la tienda busca sin tildes, con prefijos, errores de tipeo y SKU; ordena y deja los agotados al final', async () => {
+      const store = async (query: string) =>
+        (await http().get(`/api/v1/store/products?${query}`).expect(200)).body;
+      const ids = (body: { items: { id: string }[] }) => body.items.map((item) => item.id);
+
+      expect(ids(await store('q=ceramica'))).toEqual([MUG]);
+      expect(ids(await store('q=cer'))).toEqual([MUG]);
+      expect(ids(await store('q=Cocina%20PERUANA'))).toEqual([BOOK]);
+      expect(ids(await store('q=cocna'))).toEqual([BOOK]);
+      expect(ids(await store('q=taza-roja'))).toEqual([MUG]);
+      expect(await store('q=mochila')).toMatchObject({ total: 0, items: [], sort: 'relevance' });
+      expect(ids(await store('sort=price_asc'))).toEqual([MUG, BOOK]);
+      expect(ids(await store('sort=price_desc'))).toEqual([BOOK, MUG]);
+      expect(ids(await store('sort=name'))).toEqual([BOOK, MUG]);
+      const expensive = await store('minPrice=5000');
+      expect(ids(expensive)).toEqual([BOOK]);
+      expect(expensive.facets).toEqual({
+        brands: [],
+        price: { minCents: 2950, maxCents: 8000 },
+        inStockCount: 1,
+        onSaleCount: 0,
+      });
+      expect(await store('onSale=true')).toMatchObject({ total: 0, facets: { onSaleCount: 0 } });
+      expect(await store('page=2&pageSize=1&sort=price_asc')).toMatchObject({
+        total: 2,
+        items: [{ id: BOOK }],
+      });
+
+      // Stock del ERP (StockUpdated): la roja agotada y la azul con pocas unidades.
+      await prisma().variantAvailability.createMany({
+        data: [
+          { variantId: MUG_RED, availableQuantity: 0, status: 'out_of_stock' },
+          { variantId: MUG_BLUE, availableQuantity: 2, status: 'low_stock' },
+        ],
+      });
+      const low = (await http().get('/api/v1/store/products/taza-de-ceramica').expect(200)).body;
+      expect(low).toMatchObject({
+        availability: 'low_stock',
+        price: { minCents: 2950, maxCents: 2950 },
+        variants: [
+          { id: MUG_BLUE, purchasable: true, availability: { status: 'low_stock', remaining: 2 } },
+          { id: MUG_RED, purchasable: false, availability: { status: 'out_of_stock', remaining: null } },
+        ],
+      });
+      await prisma().variantAvailability.update({
+        where: { variantId: MUG_BLUE },
+        data: { availableQuantity: 0, status: 'out_of_stock' },
+      });
+      const sorted = await store('sort=price_asc');
+      expect(ids(sorted)).toEqual([BOOK, MUG]);
+      expect(sorted.items[1]).toMatchObject({ availability: 'out_of_stock', price: { minCents: 2950 } });
+      expect(await store('inStock=true')).toMatchObject({
+        total: 1,
+        items: [{ id: BOOK }],
+        facets: { inStockCount: 1 },
+      });
+      await prisma().variantAvailability.deleteMany({ where: { variantId: { in: [MUG_BLUE, MUG_RED] } } });
     });
 
     it('sin carrito responde vacío; el primer producto crea el carrito del invitado con su token', async () => {

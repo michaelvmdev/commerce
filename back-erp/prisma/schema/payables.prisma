@@ -89,6 +89,14 @@ model SupplierInvoice {
   conformityStatus      ConformityStatus?     @map("conformity_status")
   disconformityAt       DateTime?             @map("disconformity_at") @db.Timestamptz(6)
   disconformityReason   String?               @map("disconformity_reason")
+  /// Fin del plazo de 8 días hábiles para la disconformidad (fecha de Lima).
+  conformityDeadline    DateTime?             @map("conformity_deadline") @db.Date
+  /// Aprobación de la factura sin OC o con excepciones: pending | approved | rejected.
+  approvalStatus        String?               @map("approval_status") @db.VarChar(12)
+  approvalRequestId     String?               @map("approval_request_id") @db.Uuid
+  /// Motivo del rechazo de la aprobación o de la anulación.
+  statusReason          String?               @map("status_reason") @db.VarChar(500)
+  cancelledAt           DateTime?             @map("cancelled_at") @db.Timestamptz(6)
   assignedToFactoring   Boolean               @default(false) @map("assigned_to_factoring")
   factoringEntity       String?               @map("factoring_entity") @db.VarChar(200)
   /// NC/ND: comprobante que modifica.

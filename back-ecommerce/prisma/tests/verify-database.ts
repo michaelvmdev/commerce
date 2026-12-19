@@ -6,6 +6,8 @@
  * Uso: pnpm db:verify
  */
 import { PGlite } from '@electric-sql/pglite';
+import { pg_trgm } from '@electric-sql/pglite/contrib/pg_trgm';
+import { unaccent } from '@electric-sql/pglite/contrib/unaccent';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -15,7 +17,8 @@ type Case = { name: string; expect: 'ok' | RegExp; run: (db: Db) => Promise<void
 const prismaDir = join(__dirname, '..');
 
 async function setup(): Promise<Db> {
-  const db = new PGlite();
+  // Las extensiones de la búsqueda del catálogo (Neon y postgres:17 las traen; PGlite, registradas).
+  const db = new PGlite({ extensions: { pg_trgm, unaccent } });
   const migrationsDir = join(prismaDir, 'migrations');
   const migrations = readdirSync(migrationsDir, { withFileTypes: true })
     .filter((d) => d.isDirectory())
@@ -535,6 +538,22 @@ const cases: Case[] = [
           OR EXISTS (SELECT 1 FROM ubigeos WHERE left(code, 2) <> department_code OR left(code, 4) <> province_code)
           OR NOT EXISTS (SELECT 1 FROM ubigeos WHERE code = '150122' AND district = 'MIRAFLORES')
         THEN RAISE EXCEPTION 'Ubigeo incompleto'; END IF;
+      END $$;`);
+    },
+  },
+  {
+    name: 'búsqueda del catálogo: español sin tildes, por prefijo y con errores de tipeo → ok',
+    expect: 'ok',
+    run: async (db) => {
+      await db.exec(`DO $$ BEGIN
+        IF NOT public.catalog_search_document('Camisetas de algodón', NULL, ARRAY['verano'], NULL)
+               @@ to_tsquery('pg_catalog.spanish', 'camiseta:* & algodon:*')
+          OR NOT public.catalog_search_document('Polo', 'Cuello redondo', ARRAY['verano'], NULL)
+               @@ to_tsquery('pg_catalog.spanish', 'veran:*')
+          OR public.catalog_search_document('Polo', NULL, NULL, NULL) @@ to_tsquery('pg_catalog.spanish', 'taza:*')
+          OR word_similarity(public.catalog_unaccent(lower('mochla')), public.catalog_unaccent(lower('Mochila de viaje'))) < 0.5
+          OR NOT EXISTS (SELECT 1 FROM pg_indexes WHERE indexname = 'products_search_document_idx')
+        THEN RAISE EXCEPTION 'búsqueda del catálogo'; END IF;
       END $$;`);
     },
   },

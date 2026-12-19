@@ -527,7 +527,16 @@ describe('consultas', () => {
     categories: jest.fn(async () => []),
     brands: jest.fn(async () => []),
     storeSearch: jest.fn(async (criteria) =>
-      criteria.categorySlug === 'nope' ? null : { items: [], page: 1, pageSize: 20, total: 0 },
+      criteria.categorySlug === 'nope'
+        ? null
+        : {
+            items: [],
+            page: criteria.page,
+            pageSize: criteria.pageSize,
+            total: 0,
+            sort: criteria.sort,
+            facets: { brands: [], price: null, inStockCount: 0, onSaleCount: 0 },
+          },
     ),
     storeProduct: jest.fn(async (slug) =>
       slug === 'viejo' ? { kind: 'moved' as const, slug: 'nuevo' } : null,
@@ -570,6 +579,20 @@ describe('consultas', () => {
       await search.execute(new SearchStoreProductsQuery({ categorySlug: 'nope', page: 1, pageSize: 20 })),
     ).toMatchObject({ ok: false, error: { code: 'catalog.category_not_found' } });
 
+    expect(readModel.storeSearch).toHaveBeenLastCalledWith(
+      {
+        text: null,
+        categorySlug: 'nope',
+        brandSlugs: [],
+        inStock: false,
+        onSale: false,
+        sort: 'newest',
+        page: 1,
+        pageSize: 20,
+      },
+      NOW,
+    );
+
     const detail = new GetStoreProductHandler(readModel, clock);
     expect(await detail.execute(new GetStoreProductQuery('viejo'))).toEqual({
       ok: true,
@@ -580,5 +603,57 @@ describe('consultas', () => {
       error: { code: 'catalog.product_not_found' },
     });
     expect(readModel.storeProduct).toHaveBeenCalledWith('otro', NOW);
+  });
+
+  it('tienda: normaliza la búsqueda, los filtros y el orden antes de consultar', async () => {
+    const search = new SearchStoreProductsHandler(readModel, clock);
+    await search.execute(
+      new SearchStoreProductsQuery({
+        text: '  Polo de Algodón ',
+        brandSlugs: ['acme', 'acme', 'nova'],
+        minPriceCents: 1000,
+        maxPriceCents: 5000,
+        inStock: true,
+        onSale: true,
+        page: 2,
+        pageSize: 12,
+      }),
+    );
+    expect(readModel.storeSearch).toHaveBeenLastCalledWith(
+      {
+        text: { raw: 'Polo de Algodón', tsquery: 'polo:* & de:* & algodon:*' },
+        brandSlugs: ['acme', 'nova'],
+        minPriceCents: 1000,
+        maxPriceCents: 5000,
+        inStock: true,
+        onSale: true,
+        sort: 'relevance',
+        page: 2,
+        pageSize: 12,
+      },
+      NOW,
+    );
+
+    // Sin letras ni dígitos no hay texto que buscar, ni relevancia que medir.
+    await search.execute(
+      new SearchStoreProductsQuery({ text: '¡¡!!', sort: 'relevance', page: 1, pageSize: 20 }),
+    );
+    expect(readModel.storeSearch).toHaveBeenLastCalledWith(
+      expect.objectContaining({ text: null, sort: 'newest' }),
+      NOW,
+    );
+    await search.execute(new SearchStoreProductsQuery({ sort: 'price_asc', page: 1, pageSize: 20 }));
+    expect(readModel.storeSearch).toHaveBeenLastCalledWith(
+      expect.objectContaining({ sort: 'price_asc' }),
+      NOW,
+    );
+
+    const calls = readModel.storeSearch.mock.calls.length;
+    expect(
+      await search.execute(
+        new SearchStoreProductsQuery({ minPriceCents: 5000, maxPriceCents: 1000, page: 1, pageSize: 20 }),
+      ),
+    ).toMatchObject({ ok: false, error: { code: 'catalog.invalid_price_range' } });
+    expect(readModel.storeSearch.mock.calls).toHaveLength(calls);
   });
 });

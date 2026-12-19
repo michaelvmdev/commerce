@@ -97,9 +97,12 @@ El stock real vive en el ERP. El e-commerce guarda una **proyección**:
 
 Mostrar "quedan 3 unidades" **solo si es verdad** (escasez falsa = patrón oscuro, doc 10).
 
+> **Implementado:** la tienda muestra por variante el estado que proyecta el ERP y las unidades solo cuando son pocas (`low_stock`, ≤ 5); una ficha agotada sigue visible con su precio y va al final de los listados. Preventa y «avísame cuando llegue» quedan pendientes.
+
 ## 7. Búsqueda y SEO
 
 - Búsqueda: empezar con **PostgreSQL full-text** (`tsvector` en español, `unaccent`, `pg_trgm` para tolerancia a errores). Migrar a Meilisearch/Algolia solo si hace falta.
+  > **Implementado (back-ecommerce, `catalog`):** texto completo en español sin tildes y por prefijo (título, subtítulo, etiquetas, descripción), marca, SKU exacto y tolerancia a errores de tipeo en el título; filtros por categoría, marca, precio, con stock y en oferta; orden por relevancia, novedad, precio o nombre, con los agotados al final; facetas de marca, precio, stock y oferta. Faltan los atributos filtrables y la valoración.
 - Facetas: categoría, marca, precio (rangos), atributos filtrables, disponibilidad, valoración.
 - SEO: `slug` único por producto y categoría, **historial de slugs** para redirecciones 301, meta title/description, datos estructurados `Product` + `Offer` + `AggregateRating`.
 

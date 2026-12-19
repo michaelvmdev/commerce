@@ -5,6 +5,14 @@ import { CLOCK } from '../../../shared/application/tokens';
 import { type ErpItemStatus, type PublicationStatus } from '../domain/erp-catalog-sync';
 import { type PublishRequirement } from '../domain/product-listing';
 import {
+  type AvailabilityStatus,
+  effectiveSort,
+  prefixQuery,
+  searchTerms,
+  type StoreSort,
+  validatePriceRange,
+} from '../domain/store-search';
+import {
   PRODUCT_LISTING_REPOSITORY,
   type ProductListingRepository,
   TAXONOMY_REPOSITORY,
@@ -130,6 +138,8 @@ export interface StoreProductSummary {
   readonly brand: string | null;
   readonly image: { readonly url: string; readonly altText: string } | null;
   readonly price: PriceRangeView | null;
+  /** El mejor estado entre las variantes a la venta; los agotados van al final de la lista. */
+  readonly availability: AvailabilityStatus;
 }
 
 export interface StoreVariantView {
@@ -138,7 +148,9 @@ export interface StoreVariantView {
   readonly title: string | null;
   readonly optionValues: Readonly<Record<string, string>>;
   readonly price: PriceView | null;
-  /** Vendible en el ERP, activa y con precio vigente. El stock llega en la fase 3. */
+  /** `remaining` solo con pocas unidades (`low_stock`). */
+  readonly availability: { readonly status: AvailabilityStatus; readonly remaining: number | null };
+  /** Vendible en el ERP, activa, con precio vigente y con stock (o pedidos sin stock permitidos). */
   readonly purchasable: boolean;
 }
 
@@ -157,7 +169,9 @@ export interface StoreProductView {
   readonly options: readonly { readonly name: string; readonly values: readonly string[] }[];
   readonly variants: readonly StoreVariantView[];
   readonly media: readonly MediaView[];
+  /** De las variantes a la venta, haya o no stock (un agotado muestra su precio). */
   readonly price: PriceRangeView | null;
+  readonly availability: AvailabilityStatus;
 }
 
 export type StoreProductLookup =
@@ -165,11 +179,50 @@ export type StoreProductLookup =
   /** El slug cambió: redirección 301 al actual. */
   | { readonly kind: 'moved'; readonly slug: string };
 
-export interface StoreSearch {
+/** Filtros del cliente, tal como llegan. */
+export interface StoreSearchRequest {
+  readonly text?: string;
   /** Slug de categoría: incluye sus subcategorías y las asignaciones secundarias. */
   readonly categorySlug?: string;
+  readonly brandSlugs?: readonly string[];
+  /** Sobre el precio más bajo de la ficha, con IGV. */
+  readonly minPriceCents?: number;
+  readonly maxPriceCents?: number;
+  /** Solo lo que se puede pedir hoy. */
+  readonly inStock?: boolean;
+  /** Solo con precio tachado (rebaja sin condiciones, doc 01 §5.3). */
+  readonly onSale?: boolean;
+  readonly sort?: StoreSort;
   readonly page: number;
   readonly pageSize: number;
+}
+
+/** Lo que consulta el modelo de lectura, ya normalizado. */
+export interface StoreSearch {
+  readonly text: { readonly raw: string; readonly tsquery: string } | null;
+  readonly categorySlug?: string;
+  readonly brandSlugs: readonly string[];
+  readonly minPriceCents?: number;
+  readonly maxPriceCents?: number;
+  readonly inStock: boolean;
+  readonly onSale: boolean;
+  readonly sort: StoreSort;
+  readonly page: number;
+  readonly pageSize: number;
+}
+
+/** Facetas: cada una se cuenta con todos los filtros **menos el suyo**, para poder cambiarlo. */
+export interface StoreFacets {
+  readonly brands: readonly { readonly slug: string; readonly name: string; readonly count: number }[];
+  /** Precio más bajo y más alto de las fichas (con IGV); `null` sin fichas con precio. */
+  readonly price: { readonly minCents: number; readonly maxCents: number } | null;
+  readonly inStockCount: number;
+  readonly onSaleCount: number;
+}
+
+export interface StoreSearchResult extends Page<StoreProductSummary> {
+  readonly sort: StoreSort;
+  readonly facets: StoreFacets;
 }
 
 /** Puerto de lectura (CQRS): consultas directas sin reconstruir agregados. */
@@ -179,7 +232,7 @@ export interface CatalogReadModel {
   categories(onlyPublished: boolean): Promise<CategoryView[]>;
   brands(): Promise<{ id: string; name: string; slug: string }[]>;
   /** Solo productos publicados en categorías publicadas (`null` = la categoría no existe u oculta). */
-  storeSearch(criteria: StoreSearch, now: Date): Promise<Page<StoreProductSummary> | null>;
+  storeSearch(criteria: StoreSearch, now: Date): Promise<StoreSearchResult | null>;
   storeProduct(slug: string, now: Date): Promise<StoreProductLookup | null>;
 }
 
@@ -263,23 +316,39 @@ export class ListBrandsHandler implements IQueryHandler<ListBrandsQuery> {
 // ─── Tienda ──────────────────────────────────────────────────────────────────
 
 export class SearchStoreProductsQuery {
-  constructor(readonly criteria: StoreSearch) {}
+  constructor(readonly criteria: StoreSearchRequest) {}
 }
 
 @QueryHandler(SearchStoreProductsQuery)
 export class SearchStoreProductsHandler implements IQueryHandler<
   SearchStoreProductsQuery,
-  Result<Page<StoreProductSummary>, DomainError>
+  Result<StoreSearchResult, DomainError>
 > {
   constructor(
     @Inject(CATALOG_READ_MODEL) private readonly readModel: CatalogReadModel,
     @Inject(CLOCK) private readonly clock: Clock,
   ) {}
 
-  async execute({
-    criteria,
-  }: SearchStoreProductsQuery): Promise<Result<Page<StoreProductSummary>, DomainError>> {
-    const page = await this.readModel.storeSearch(criteria, this.clock.now());
+  async execute({ criteria }: SearchStoreProductsQuery): Promise<Result<StoreSearchResult, DomainError>> {
+    const range = validatePriceRange(criteria.minPriceCents, criteria.maxPriceCents);
+    if (!range.ok) return range;
+    // Una búsqueda sin letras ni dígitos («!!!») no filtra: es como no haber escrito nada.
+    const raw = criteria.text?.trim() ?? '';
+    const terms = searchTerms(raw);
+    const text = terms.length === 0 ? null : { raw, tsquery: prefixQuery(terms) };
+    const search: StoreSearch = {
+      text,
+      ...(criteria.categorySlug === undefined ? {} : { categorySlug: criteria.categorySlug }),
+      brandSlugs: [...new Set(criteria.brandSlugs ?? [])],
+      ...(criteria.minPriceCents === undefined ? {} : { minPriceCents: criteria.minPriceCents }),
+      ...(criteria.maxPriceCents === undefined ? {} : { maxPriceCents: criteria.maxPriceCents }),
+      inStock: criteria.inStock === true,
+      onSale: criteria.onSale === true,
+      sort: effectiveSort(criteria.sort, text !== null),
+      page: criteria.page,
+      pageSize: criteria.pageSize,
+    };
+    const page = await this.readModel.storeSearch(search, this.clock.now());
     return page === null
       ? err(
           DomainError.notFound('catalog.category_not_found', 'La categoría no existe', {

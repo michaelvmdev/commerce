@@ -52,6 +52,7 @@ const TYPE_LABELS: Record<InventoryDocumentType, string> = {
   status_change: 'Cambio de estado',
   sale_shipment: 'Salida por venta',
   customer_return: 'Devolución de cliente',
+  purchase_receipt: 'Recepción de compra',
 };
 
 export interface DocumentRef {

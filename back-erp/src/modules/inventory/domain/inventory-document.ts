@@ -5,8 +5,8 @@ export const STOCK_STATUSES = ['available', 'quarantine', 'damaged', 'expired'] 
 export type StockStatus = (typeof STOCK_STATUSES)[number];
 
 /**
- * Documentos que mueven stock implementados hoy (doc 13 §4.2). Recepciones de compra,
- * transferencias y conteos llegan con sus módulos y usan el mismo motor.
+ * Documentos que mueven stock implementados hoy (doc 13 §4.2). Transferencias y conteos llegan con
+ * sus módulos y usan el mismo motor.
  */
 export const DOCUMENT_TYPES = [
   'initial_balance',
@@ -18,16 +18,19 @@ export const DOCUMENT_TYPES = [
   'status_change',
   'sale_shipment',
   'customer_return',
+  'purchase_receipt',
 ] as const;
 export type InventoryDocumentType = (typeof DOCUMENT_TYPES)[number];
 
 /**
  * Los que el personal crea a mano en `/inventory/documents`; la salida por venta la crea el
- * despacho y la entrada por devolución, la inspección de `returns`.
+ * despacho, la entrada por devolución la inspección de `returns` y la de compra la recepción de
+ * `purchasing`.
  */
+const MODULE_DOCUMENT_TYPES = ['sale_shipment', 'customer_return', 'purchase_receipt'] as const;
 export const MANUAL_DOCUMENT_TYPES = DOCUMENT_TYPES.filter(
-  (type): type is Exclude<InventoryDocumentType, 'sale_shipment' | 'customer_return'> =>
-    type !== 'sale_shipment' && type !== 'customer_return',
+  (type): type is Exclude<InventoryDocumentType, (typeof MODULE_DOCUMENT_TYPES)[number]> =>
+    !(MODULE_DOCUMENT_TYPES as readonly string[]).includes(type),
 );
 
 export type InventoryDocumentStatus = 'pending_approval' | 'posted' | 'cancelled';
@@ -139,6 +142,8 @@ export function sunatOperationType(type: InventoryDocumentType): string | null {
       return '16';
     case 'customer_return':
       return '05';
+    case 'purchase_receipt':
+      return '02';
     case 'shrinkage':
       return '13';
     case 'damage':
@@ -345,10 +350,17 @@ function buildLine(
       unitCostCents: cost,
     });
   }
-  if (type === 'customer_return') {
-    // Vuelve al costo con el que salió (no al promedio de hoy) y al estado que decidió la inspección.
+  if (type === 'customer_return' || type === 'purchase_receipt') {
+    // La devolución vuelve al costo con el que salió (no al promedio de hoy) y la compra entra al
+    // costo de la orden de compra; ambas al estado que decidió quien recibe.
     if (cost === null) {
-      return invalid('inventory.cost_required', 'La devolución exige el costo con el que salió', at);
+      return invalid(
+        'inventory.cost_required',
+        type === 'customer_return'
+          ? 'La devolución exige el costo con el que salió'
+          : 'La recepción exige el costo de la compra',
+        at,
+      );
     }
     return ok({
       ...base,

@@ -43,6 +43,7 @@ import { EMAIL_SENDER, type EmailMessage } from '../src/shared/application/email
 import { PrismaService } from '../src/shared/infrastructure/prisma/prisma.service';
 import { startTestDatabase, type TestDatabase } from './support/database';
 import { orderCancelled, orderPaid } from './support/ecommerce-orders';
+import { type UblInvoiceSpec, ublInvoiceXml } from './support/ubl-invoices';
 import { startEventReceiver } from './support/event-receiver';
 
 const EVENTS_SECRET = 'e2e-integration-secret-0123456789abcdef';
@@ -3323,6 +3324,854 @@ describe('ERP API (e2e con PostgreSQL real)', () => {
         anonymizedAt: null,
         email: 'ana@example.com',
       });
+    });
+  });
+
+  describe('purchasing (proveedores, órdenes de compra aprobadas y recepción al stock)', () => {
+    const prisma = () => app.get(PrismaService);
+    const admin = () => ({ Authorization: `Bearer ${adminToken}` });
+    let buyerToken = '';
+    let managerToken = '';
+    let supplierId = '';
+    let variantId = '';
+    let warehouseId = '';
+    let orderId = '';
+    let lineId = '';
+    const buyer = () => ({ Authorization: `Bearer ${buyerToken}` });
+    const manager = () => ({ Authorization: `Bearer ${managerToken}` });
+
+    async function eventually<T>(read: () => Promise<T>, done: (value: T) => boolean): Promise<T> {
+      for (let attempt = 0; attempt < 50; attempt += 1) {
+        const value = await read();
+        if (done(value)) return value;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      return read();
+    }
+    const orderOf = async () =>
+      (await http().get(`/api/v1/purchasing/orders/${orderId}`).set(buyer()).expect(200)).body;
+
+    it('da de alta a un comprador que también recibe en almacén', async () => {
+      const created = await http()
+        .post('/api/v1/users')
+        .set(admin())
+        .send({ email: 'compras@empresa.pe', fullName: 'Carla Compras', roles: ['purchasing', 'warehouse'] })
+        .expect(201);
+      const login = await http()
+        .post('/api/v1/auth/login')
+        .send({ email: 'compras@empresa.pe', password: created.body.temporaryPassword })
+        .expect(200);
+      const changed = await http()
+        .post('/api/v1/auth/password')
+        .set({ Authorization: `Bearer ${login.body.accessToken}` })
+        .send({ currentPassword: created.body.temporaryPassword, newPassword: 'la llama come pasto en puno' })
+        .expect(200);
+      buyerToken = changed.body.accessToken;
+      managerToken = (
+        await http()
+          .post('/api/v1/auth/login')
+          .send({ email: 'gerente@empresa.pe', password: 'el condor pasa por el valle' })
+          .expect(200)
+      ).body.accessToken;
+      const product = await http()
+        .post('/api/v1/products')
+        .set(admin())
+        .send({ name: 'Polo algodón', kind: 'simple', variants: [{ sku: 'POLO-OC-1' }] })
+        .expect(201);
+      variantId = product.body.variantIds[0];
+      const warehouses = await http().get('/api/v1/inventory/warehouses').set(admin()).expect(200);
+      warehouseId = warehouses.body.find((w: { code: string }) => w.code === 'ALM01').id;
+    });
+
+    it('registra al proveedor como prospecto, valida el RUC y lo activa', async () => {
+      const body = {
+        documentType: 'ruc',
+        documentNumber: '20100070970',
+        legalName: 'Distribuidora Andina S.A.C.',
+        paymentTermsDays: 30,
+        contacts: [{ name: 'Carla Ventas', email: 'carla@andina.pe', isPrimary: true }],
+      };
+      const created = await http().post('/api/v1/purchasing/suppliers').set(buyer()).send(body).expect(201);
+      supplierId = created.body.id;
+      const repeated = await http().post('/api/v1/purchasing/suppliers').set(buyer()).send(body).expect(409);
+      expect(repeated.body.code).toBe('purchasing.supplier_exists');
+      const invalid = await http()
+        .post('/api/v1/purchasing/suppliers')
+        .set(buyer())
+        .send({ ...body, documentNumber: '20100070971' })
+        .expect(422);
+      expect(invalid.body.code).toBe('ruc.invalid_check_digit');
+      await http()
+        .post('/api/v1/purchasing/suppliers')
+        .set(manager())
+        .send({ ...body, documentNumber: '20601234565' })
+        .expect(403);
+
+      // Prospecto: todavía no se le compra.
+      const early = await http()
+        .post('/api/v1/purchasing/orders')
+        .set(buyer())
+        .send({ supplierId, warehouseId, lines: [{ variantId, quantity: 1, unitPrice: '1' }] })
+        .expect(422);
+      expect(early.body.code).toBe('purchasing.supplier_not_active');
+
+      await http()
+        .put(`/api/v1/purchasing/suppliers/${supplierId}/status`)
+        .set(buyer())
+        .send({ version: 0, status: 'active' })
+        .expect(200);
+      const list = await http().get('/api/v1/purchasing/suppliers?q=andina').set(manager()).expect(200);
+      expect(list.body).toMatchObject({
+        total: 1,
+        items: [{ id: supplierId, status: 'active', openOrders: 0 }],
+      });
+    });
+
+    it('la cuenta bancaria queda pendiente hasta que otra persona la verifica con 2FA', async () => {
+      const added = await http()
+        .post(`/api/v1/purchasing/suppliers/${supplierId}/bank-accounts`)
+        .set(buyer())
+        .send({
+          version: 1,
+          bankName: 'BCP',
+          currency: 'PEN',
+          accountNumber: '193-1234567-0-12',
+          cci: '00219300123456701234',
+          holderName: 'Distribuidora Andina S.A.C.',
+        })
+        .expect(201);
+      expect(added.body).toMatchObject({ verificationStatus: 'pending', version: 2 });
+      const requestId = added.body.approvalRequestId;
+
+      const withoutOtp = await http()
+        .post(`/api/v1/approvals/requests/${requestId}/approve`)
+        .set(manager())
+        .send({ version: 0 })
+        .expect(403);
+      expect(withoutOtp.body.code).toBe('approvals.second_factor_required');
+      await http()
+        .post(`/api/v1/approvals/requests/${requestId}/approve`)
+        .set(admin())
+        .send({ version: 0 })
+        .expect(200);
+
+      const supplier = await eventually(
+        async () =>
+          (await http().get(`/api/v1/purchasing/suppliers/${supplierId}`).set(buyer()).expect(200)).body,
+        (body) => body.bankAccounts[0].verificationStatus !== 'pending',
+      );
+      expect(supplier.bankAccounts[0]).toMatchObject({
+        verificationStatus: 'verified',
+        verificationMethod: 'approval',
+      });
+      const row = await prisma().supplierBankAccount.findFirstOrThrow({ where: { supplierId } });
+      expect(row.verifiedByUserId).not.toBe(row.createdByUserId);
+    });
+
+    it('crea la OC en borrador con IGV y la aprueba el gerente por monto', async () => {
+      const created = await http()
+        .post('/api/v1/purchasing/orders')
+        .set(buyer())
+        .send({
+          supplierId,
+          warehouseId,
+          expectedAt: '2027-01-05',
+          lines: [{ variantId, purchaseUomCode: 'CJA', uomFactor: 12, quantity: 10, unitPrice: '120.50' }],
+        })
+        .expect(201);
+      expect(created.body).toMatchObject({
+        number: expect.stringMatching(/^OC-\d{6}$/),
+        status: 'draft',
+        version: 0,
+      });
+      orderId = created.body.id;
+      const draft = await orderOf();
+      expect(draft).toMatchObject({
+        currency: 'PEN',
+        paymentTermsDays: 30,
+        subtotalCents: 120_500,
+        taxCents: 21_690,
+        totalCents: 142_190,
+        lines: [
+          { sku: 'POLO-OC-1', description: 'Polo algodón (POLO-OC-1)', quantity: 10, quantityPending: 10 },
+        ],
+      });
+      lineId = draft.lines[0].id;
+
+      const badPrice = await http()
+        .put(`/api/v1/purchasing/orders/${orderId}`)
+        .set(buyer())
+        .send({ version: 0, supplierId, warehouseId, lines: [{ variantId, quantity: 1, unitPrice: 'abc' }] })
+        .expect(422);
+      expect(badPrice.body.code).toBe('purchasing.invalid_price');
+      await http()
+        .post(`/api/v1/purchasing/orders/${orderId}/send`)
+        .set(buyer())
+        .send({ version: 0 })
+        .expect(409);
+
+      const submitted = await http()
+        .post(`/api/v1/purchasing/orders/${orderId}/submit`)
+        .set(buyer())
+        .send({ version: 0 })
+        .expect(200);
+      expect(submitted.body).toMatchObject({ status: 'pending_approval', version: 1 });
+      const pending = await orderOf();
+      const request = await http()
+        .get(`/api/v1/approvals/requests/${pending.approval.requestId}`)
+        .set(manager())
+        .expect(200);
+      expect(request.body).toMatchObject({
+        documentType: 'purchase_order',
+        amountCents: 142_190,
+        canDecide: true,
+      });
+      await http()
+        .post(`/api/v1/approvals/requests/${pending.approval.requestId}/approve`)
+        .set(manager())
+        .send({ version: 0 })
+        .expect(200);
+      const approved = await eventually(orderOf, (body) => body.status !== 'pending_approval');
+      expect(approved).toMatchObject({ status: 'approved', version: 2, approval: { status: 'approved' } });
+
+      await http()
+        .post(`/api/v1/purchasing/orders/${orderId}/send`)
+        .set(buyer())
+        .send({ version: 2 })
+        .expect(200);
+    });
+
+    it('recibe en parte: lo aceptado entra al stock al costo de la OC y lo rechazado queda pendiente', async () => {
+      const received = await http()
+        .post(`/api/v1/purchasing/orders/${orderId}/receipts`)
+        .set(buyer())
+        .send({
+          version: 3,
+          supplierGuideSeries: 'T001',
+          supplierGuideNumber: '123',
+          lines: [
+            { orderLineId: lineId, quantityReceived: 6, quantityRejected: 1, rejectionReason: 'Caja mojada' },
+          ],
+        })
+        .expect(201);
+      expect(received.body).toMatchObject({
+        orderVersion: 4,
+        receipt: { number: expect.stringMatching(/^REC-\d{6}$/), inventoryDocumentId: expect.any(String) },
+      });
+
+      const order = await orderOf();
+      expect(order).toMatchObject({
+        status: 'partially_received',
+        lines: [{ quantityReceived: 5, quantityPending: 5 }],
+        receipts: [{ supplierGuide: 'T001-123', unitsAccepted: 5, unitsRejected: 1 }],
+      });
+      const kardex = await http()
+        .get(`/api/v1/inventory/movements?variantId=${variantId}`)
+        .set(admin())
+        .expect(200);
+      expect(kardex.body.items).toEqual([
+        expect.objectContaining({
+          direction: 'in',
+          quantity: 60,
+          unitCostCents: 1_004,
+          sunatOperationType: '02',
+        }),
+      ]);
+      const receipt = await http()
+        .get(`/api/v1/purchasing/receipts/${received.body.receipt.id}`)
+        .set(buyer())
+        .expect(200);
+      expect(receipt.body).toMatchObject({
+        inventoryDocumentNumber: expect.stringMatching(/^INV-\d{6}$/),
+        lines: [
+          { sku: 'POLO-OC-1', quantityAccepted: 5, rejectionReason: 'Caja mojada', unitCost: '120.500000' },
+        ],
+      });
+      const search = await http().get('/api/v1/purchasing/receipts?q=T001-123').set(buyer()).expect(200);
+      expect(search.body.total).toBe(1);
+
+      const over = await http()
+        .post(`/api/v1/purchasing/orders/${orderId}/receipts`)
+        .set(buyer())
+        .send({ version: 4, lines: [{ orderLineId: lineId, quantityReceived: 6 }] })
+        .expect(422);
+      expect(over.body.code).toBe('purchasing.over_receipt');
+      const stale = await http()
+        .post(`/api/v1/purchasing/orders/${orderId}/receipts`)
+        .set(buyer())
+        .send({ version: 3, lines: [{ orderLineId: lineId, quantityReceived: 1 }] })
+        .expect(409);
+      expect(stale.body.code).toBe('purchasing.version_mismatch');
+      await http()
+        .post(`/api/v1/purchasing/orders/${orderId}/receipts`)
+        .set(manager())
+        .send({ version: 4, lines: [{ orderLineId: lineId, quantityReceived: 1 }] })
+        .expect(403);
+    });
+
+    it('se cierra con faltante y ya no se puede anular ni recibir', async () => {
+      await http()
+        .post(`/api/v1/purchasing/orders/${orderId}/cancel`)
+        .set(buyer())
+        .send({ version: 4, reason: 'Ya no se necesita' })
+        .expect(409);
+      const closed = await http()
+        .post(`/api/v1/purchasing/orders/${orderId}/close`)
+        .set(buyer())
+        .send({ version: 4, reason: 'El proveedor no tiene más stock' })
+        .expect(200);
+      expect(closed.body).toMatchObject({ status: 'closed_short', version: 5 });
+      await http()
+        .post(`/api/v1/purchasing/orders/${orderId}/receipts`)
+        .set(buyer())
+        .send({ version: 5, lines: [{ orderLineId: lineId, quantityReceived: 1 }] })
+        .expect(409);
+      const list = await http().get('/api/v1/purchasing/orders?status=closed_short').set(buyer()).expect(200);
+      expect(list.body.items).toEqual([expect.objectContaining({ id: orderId, totalCents: 142_190 })]);
+    });
+
+    it('en dólares con descuento y línea exonerada; se anula, se filtra y se edita el proveedor', async () => {
+      await prisma().exchangeRate.create({
+        data: {
+          date: new Date('2026-01-02T00:00:00Z'),
+          currency: 'USD',
+          source: 'sunat',
+          buy: '3.740000',
+          sell: '3.750000',
+        },
+      });
+      const book = await http()
+        .post('/api/v1/products')
+        .set(admin())
+        .send({
+          name: 'Libro de cocina',
+          kind: 'simple',
+          variants: [{ sku: 'LIBRO-OC-1', taxCategory: 'exonerado' }],
+        })
+        .expect(201);
+      const bookId = book.body.variantIds[0];
+      const created = await http()
+        .post('/api/v1/purchasing/orders')
+        .set(buyer())
+        .send({
+          supplierId,
+          warehouseId,
+          currency: 'USD',
+          paymentTermsDays: 0,
+          notes: 'Importación local',
+          lines: [
+            { variantId, quantity: 4, unitPrice: '10', discountPercent: '12.5' },
+            {
+              variantId: bookId,
+              quantity: 1,
+              unitPrice: '5.5',
+              taxCategory: 'exonerado',
+              expectedAt: '2027-02-01',
+            },
+          ],
+        })
+        .expect(201);
+      const usd = (await http().get(`/api/v1/purchasing/orders/${created.body.id}`).set(buyer()).expect(200))
+        .body;
+      expect(usd).toMatchObject({
+        currency: 'USD',
+        exchangeRate: '3.750000',
+        subtotalCents: 4_050,
+        taxCents: 630,
+        totalCents: 4_680,
+        totalPenCents: 17_550,
+        lines: [{ discountPercent: '12.50' }, { taxCategory: 'exonerado', expectedAt: '2027-02-01' }],
+      });
+      const cancelled = await http()
+        .post(`/api/v1/purchasing/orders/${created.body.id}/cancel`)
+        .set(buyer())
+        .send({ version: 0, reason: 'Se compró en otra orden' })
+        .expect(200);
+      expect(cancelled.body.status).toBe('cancelled');
+
+      const filtered = await http()
+        .get(
+          `/api/v1/purchasing/orders?q=andina&supplierId=${supplierId}&warehouseId=${warehouseId}&status=cancelled`,
+        )
+        .set(buyer())
+        .expect(200);
+      expect(filtered.body.items.map((o: { id: string }) => o.id)).toEqual([created.body.id]);
+      const byNumber = await http().get(`/api/v1/purchasing/orders?q=${usd.number}`).set(buyer()).expect(200);
+      expect(byNumber.body.total).toBe(1);
+      const receipts = await http()
+        .get(
+          `/api/v1/purchasing/receipts?purchaseOrderId=${orderId}&warehouseId=${warehouseId}&from=2020-01-01T00:00:00Z&to=2100-01-01T00:00:00Z`,
+        )
+        .set(buyer())
+        .expect(200);
+      expect(receipts.body.total).toBe(1);
+      const suppliers = await http()
+        .get('/api/v1/purchasing/suppliers?status=active&kind=goods&q=20100070')
+        .set(buyer())
+        .expect(200);
+      expect(suppliers.body.items).toEqual([expect.objectContaining({ id: supplierId, openOrders: 0 })]);
+      await http().get('/api/v1/purchasing/orders/no-es-un-id').set(buyer()).expect(404);
+      await http().get('/api/v1/purchasing/receipts/no-es-un-id').set(buyer()).expect(404);
+
+      const current = (
+        await http().get(`/api/v1/purchasing/suppliers/${supplierId}`).set(buyer()).expect(200)
+      ).body;
+      const updated = await http()
+        .put(`/api/v1/purchasing/suppliers/${supplierId}`)
+        .set(buyer())
+        .send({
+          version: current.version,
+          legalName: 'Distribuidora Andina S.A.C.',
+          tradeName: 'Andina',
+          paymentTermsDays: 45,
+          contacts: [{ name: 'Pedro Cobranzas', role: 'Cobranzas', phone: '987654321', isPrimary: true }],
+        })
+        .expect(200);
+      const edited = (await http().get(`/api/v1/purchasing/suppliers/${supplierId}`).set(buyer()).expect(200))
+        .body;
+      expect(edited).toMatchObject({ paymentTermsDays: 45, contacts: [{ name: 'Pedro Cobranzas' }] });
+      const deactivated = await http()
+        .post(
+          `/api/v1/purchasing/suppliers/${supplierId}/bank-accounts/${edited.bankAccounts[0].id}/deactivate`,
+        )
+        .set(buyer())
+        .send({ version: updated.body.version })
+        .expect(200);
+      expect(deactivated.body.version).toBe(updated.body.version + 1);
+    });
+  });
+
+  describe('payables (facturas de proveedor desde el XML, match de 3 vías y detracciones)', () => {
+    const prisma = () => app.get(PrismaService);
+    const admin = () => ({ Authorization: `Bearer ${adminToken}` });
+    let cxpToken = '';
+    let buyerToken = '';
+    let managerToken = '';
+    let supplierId = '';
+    let orderId = '';
+    let orderLineId = '';
+    let matchedId = '';
+    let exceptionId = '';
+    let expenseId = '';
+    const cxp = () => ({ Authorization: `Bearer ${cxpToken}` });
+    const buyer = () => ({ Authorization: `Bearer ${buyerToken}` });
+    const manager = () => ({ Authorization: `Bearer ${managerToken}` });
+    const SUPPLIER_RUC = '20601234565';
+    const OUR_RUC = '20100070970';
+    const polo = (quantity: number) => ({
+      description: 'Polo piqué azul',
+      quantity: String(quantity),
+      unitValue: '25.00',
+      lineExtensionCents: quantity * 2_500,
+      igvCents: quantity * 450,
+      sellersItemCode: 'POLO-CXP-1',
+    });
+
+    async function eventually<T>(read: () => Promise<T>, done: (value: T) => boolean): Promise<T> {
+      for (let attempt = 0; attempt < 50; attempt += 1) {
+        const value = await read();
+        if (done(value)) return value;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      return read();
+    }
+    const invoiceOf = async (id: string) =>
+      (await http().get(`/api/v1/payables/invoices/${id}`).set(cxp()).expect(200)).body;
+    const upload = (spec: Partial<UblInvoiceSpec>, fields: Record<string, string> = {}) => {
+      const xml = ublInvoiceXml({
+        id: 'F001-00000123',
+        issueDate: '2026-01-15',
+        supplierRuc: SUPPLIER_RUC,
+        supplierName: 'Textiles del Sur S.A.C.',
+        customerRuc: OUR_RUC,
+        lines: [polo(10)],
+        ...spec,
+      });
+      const req = http()
+        .post('/api/v1/payables/invoices')
+        .set(cxp())
+        .attach('file', Buffer.from(xml), 'factura.xml');
+      for (const [name, value] of Object.entries(fields)) req.field(name, value);
+      return req;
+    };
+    const decide = async (invoiceId: string, decision: 'approve' | 'reject', comment?: string) => {
+      const invoice = await invoiceOf(invoiceId);
+      const request = await http()
+        .get(`/api/v1/approvals/requests/${invoice.approvalRequestId}`)
+        .set(manager())
+        .expect(200);
+      await http()
+        .post(`/api/v1/approvals/requests/${invoice.approvalRequestId}/${decision}`)
+        .set(manager())
+        .send({ version: request.body.version, comment })
+        .expect(200);
+      return request.body;
+    };
+
+    it('prepara una OC recibida de un proveedor nuevo y una persona de cuentas por pagar', async () => {
+      const created = await http()
+        .post('/api/v1/users')
+        .set(admin())
+        .send({ email: 'cxp@empresa.pe', fullName: 'Paula Pagos', roles: ['payables'] })
+        .expect(201);
+      const login = await http()
+        .post('/api/v1/auth/login')
+        .send({ email: 'cxp@empresa.pe', password: created.body.temporaryPassword })
+        .expect(200);
+      cxpToken = (
+        await http()
+          .post('/api/v1/auth/password')
+          .set({ Authorization: `Bearer ${login.body.accessToken}` })
+          .send({
+            currentPassword: created.body.temporaryPassword,
+            newPassword: 'el pago llega a fin de mes',
+          })
+          .expect(200)
+      ).body.accessToken;
+      const loginAs = async (email: string, password: string) =>
+        (await http().post('/api/v1/auth/login').send({ email, password }).expect(200)).body
+          .accessToken as string;
+      buyerToken = await loginAs('compras@empresa.pe', 'la llama come pasto en puno');
+      managerToken = await loginAs('gerente@empresa.pe', 'el condor pasa por el valle');
+
+      const supplier = await http()
+        .post('/api/v1/purchasing/suppliers')
+        .set(buyer())
+        .send({ documentType: 'ruc', documentNumber: SUPPLIER_RUC, legalName: 'Textiles del Sur S.A.C.' })
+        .expect(201);
+      supplierId = supplier.body.id;
+      await http()
+        .put(`/api/v1/purchasing/suppliers/${supplierId}/status`)
+        .set(buyer())
+        .send({ version: 0, status: 'active' })
+        .expect(200);
+      const product = await http()
+        .post('/api/v1/products')
+        .set(admin())
+        .send({ name: 'Polo piqué', kind: 'simple', variants: [{ sku: 'POLO-CXP-1' }] })
+        .expect(201);
+      const warehouses = await http().get('/api/v1/inventory/warehouses').set(admin()).expect(200);
+      const warehouseId = warehouses.body.find((w: { code: string }) => w.code === 'ALM01').id;
+      const order = await http()
+        .post('/api/v1/purchasing/orders')
+        .set(buyer())
+        .send({
+          supplierId,
+          warehouseId,
+          lines: [{ variantId: product.body.variantIds[0], quantity: 10, unitPrice: '25' }],
+        })
+        .expect(201);
+      orderId = order.body.id;
+      await http()
+        .post(`/api/v1/purchasing/orders/${orderId}/submit`)
+        .set(buyer())
+        .send({ version: 0 })
+        .expect(200);
+      const pending = (await http().get(`/api/v1/purchasing/orders/${orderId}`).set(buyer()).expect(200))
+        .body;
+      orderLineId = pending.lines[0].id;
+      await http()
+        .post(`/api/v1/approvals/requests/${pending.approval.requestId}/approve`)
+        .set(manager())
+        .send({ version: 0 })
+        .expect(200);
+      await eventually(
+        async () => (await http().get(`/api/v1/purchasing/orders/${orderId}`).set(buyer()).expect(200)).body,
+        (body) => body.status === 'approved',
+      );
+      await http()
+        .post(`/api/v1/purchasing/orders/${orderId}/send`)
+        .set(buyer())
+        .send({ version: 2 })
+        .expect(200);
+      await http()
+        .post(`/api/v1/purchasing/orders/${orderId}/receipts`)
+        .set(buyer())
+        .send({ version: 3, lines: [{ orderLineId, quantityReceived: 10 }] })
+        .expect(201);
+    });
+
+    it('registra la factura que cuadra con la OC: lista para pagar y con el XML guardado', async () => {
+      await upload({}, { purchaseOrderId: orderId }).set(buyer()).expect(403);
+      const registered = await upload({}, { purchaseOrderId: orderId, notes: 'Llegó con la guía' }).expect(
+        201,
+      );
+      expect(registered.body).toMatchObject({
+        number: 'F001-123',
+        status: 'validated',
+        matchStatus: 'matched',
+        approval: null,
+        version: 0,
+      });
+      matchedId = registered.body.id;
+      const invoice = await invoiceOf(matchedId);
+      expect(invoice).toMatchObject({
+        supplier: { id: supplierId, documentNumber: SUPPLIER_RUC },
+        purchaseOrder: { id: orderId },
+        taxPeriod: limaDate(new Date()).slice(0, 7),
+        totalCents: 29_500,
+        taxableBaseCents: 25_000,
+        igvCents: 4_500,
+        conformity: null,
+        notes: 'Llegó con la guía',
+        createdBy: { name: 'Paula Pagos' },
+        lines: [
+          {
+            quantity: '10.0000',
+            unitPrice: '25.000000',
+            variant: { sku: 'POLO-CXP-1' },
+            purchaseOrderLineId: orderLineId,
+            match: { result: 'match', priceDifferenceCents: null },
+          },
+        ],
+        payable: {
+          netToPayCents: 29_500,
+          status: 'open',
+          installments: [{ number: 1, dueDate: '2026-01-15', amountCents: 29_500, status: 'open' }],
+        },
+        detraction: null,
+        files: [{ kind: 'xml', fileId: expect.any(String) }],
+      });
+      const file = await prisma().fileObject.findUniqueOrThrow({ where: { id: invoice.files[0].fileId } });
+      expect(file).toMatchObject({
+        classification: 'fiscal',
+        ownerType: 'supplier_invoice',
+        ownerId: matchedId,
+      });
+      const line = await prisma().purchaseOrderLine.findUniqueOrThrow({ where: { id: orderLineId } });
+      expect(line.quantityInvoiced.toFixed(0)).toBe('10');
+
+      const repeated = await upload({}, { purchaseOrderId: orderId }).expect(409);
+      expect(repeated.body.code).toBe('payables.invoice_exists');
+      const notOurs = await upload({ id: 'F001-900', customerRuc: '20555555551' }).expect(422);
+      expect(notOurs.body.code).toBe('payables.not_addressed_to_us');
+      const unknown = await upload({ id: 'F001-901', supplierRuc: '20111111117' }).expect(422);
+      expect(unknown.body.code).toBe('payables.supplier_not_registered');
+      const broken = await http()
+        .post('/api/v1/payables/invoices')
+        .set(cxp())
+        .attach('file', Buffer.from('<Invoice>'), 'roto.xml')
+        .expect(422);
+      expect(broken.body.code).toBe('payables.invalid_xml');
+      const mapping = await upload(
+        { id: 'F001-902' },
+        { purchaseOrderId: orderId, lineMapping: '{"x":1}' },
+      ).expect(422);
+      expect(mapping.body.code).toBe('payables.invalid_line_mapping');
+    });
+
+    it('una factura con más de lo recibido queda retenida hasta que el gerente aprueba la excepción', async () => {
+      const registered = await upload(
+        { id: 'F001-124', lines: [polo(2)] },
+        {
+          purchaseOrderId: orderId,
+          lineMapping: JSON.stringify([{ lineNumber: 1, purchaseOrderLineId: orderLineId }]),
+        },
+      ).expect(201);
+      expect(registered.body).toMatchObject({
+        status: 'on_hold',
+        matchStatus: 'exception',
+        approval: 'pending',
+      });
+      exceptionId = registered.body.id;
+      const held = await invoiceOf(exceptionId);
+      expect(held.lines[0].match).toMatchObject({ result: 'qty_diff', quantityDifference: '2.0000' });
+      expect(held.payable).toMatchObject({
+        status: 'on_hold',
+        holdReason: expect.stringContaining('Por aprobar'),
+      });
+
+      const request = await decide(exceptionId, 'reject', 'Falta la guía de las 2 unidades');
+      expect(request).toMatchObject({
+        documentType: 'supplier_invoice',
+        amountCents: 5_900,
+        canDecide: true,
+      });
+      const rejected = await eventually(
+        () => invoiceOf(exceptionId),
+        (body) => body.approval !== 'pending',
+      );
+      expect(rejected).toMatchObject({
+        approval: 'rejected',
+        statusReason: 'Rechazada: Falta la guía de las 2 unidades',
+        status: 'on_hold',
+      });
+
+      await http()
+        .post(`/api/v1/payables/invoices/${exceptionId}/approval`)
+        .set(cxp())
+        .send({ version: rejected.version - 1 })
+        .expect(409);
+      const again = await http()
+        .post(`/api/v1/payables/invoices/${exceptionId}/approval`)
+        .set(cxp())
+        .send({ version: rejected.version })
+        .expect(200);
+      expect(again.body).toMatchObject({ approval: 'pending' });
+      await decide(exceptionId, 'approve');
+      const approved = await eventually(
+        () => invoiceOf(exceptionId),
+        (body) => body.approval === 'approved',
+      );
+      expect(approved).toMatchObject({
+        status: 'validated',
+        matchStatus: 'approved_exception',
+        payable: { status: 'open' },
+      });
+
+      const cancelled = await http()
+        .post(`/api/v1/payables/invoices/${exceptionId}/cancel`)
+        .set(cxp())
+        .send({ version: approved.version, reason: 'El proveedor la anuló con nota de crédito' })
+        .expect(200);
+      expect(cancelled.body.status).toBe('cancelled');
+      const line = await prisma().purchaseOrderLine.findUniqueOrThrow({ where: { id: orderLineId } });
+      expect(line.quantityInvoiced.toFixed(0)).toBe('10');
+      const stored = await prisma().payable.findFirstOrThrow({ where: { supplierInvoiceId: exceptionId } });
+      expect(stored.status).toBe('cancelled');
+    });
+
+    it('un gasto al crédito con detracción: aprobación, disconformidad y depósito de la detracción', async () => {
+      const registered = await upload(
+        {
+          id: 'F002-77',
+          lines: [
+            {
+              description: 'Mantenimiento de montacargas',
+              quantity: '1',
+              unitValue: '1000',
+              lineExtensionCents: 100_000,
+              igvCents: 18_000,
+            },
+          ],
+          detraction: { code: '020', percent: '12.00', amountCents: 14_160, account: '00-101-123456' },
+          credit: {
+            installments: [
+              { amountCents: 51_920, dueDate: '2026-02-15' },
+              { amountCents: 51_920, dueDate: '2099-03-15' },
+            ],
+          },
+        },
+        { notes: 'Servicio de diciembre' },
+      ).expect(201);
+      expect(registered.body).toMatchObject({
+        status: 'on_hold',
+        matchStatus: 'not_required',
+        approval: 'pending',
+      });
+      expenseId = registered.body.id;
+      await decide(expenseId, 'approve');
+      const approved = await eventually(
+        () => invoiceOf(expenseId),
+        (body) => body.approval === 'approved',
+      );
+      expect(approved).toMatchObject({
+        status: 'validated',
+        paymentForm: 'credito',
+        conformity: 'pending',
+        conformityDeadline: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
+        payable: { netToPayCents: 103_840, installments: [{ amountCents: 51_920 }, { amountCents: 51_920 }] },
+        detraction: {
+          code: '020',
+          amountCents: 14_160,
+          status: expect.stringMatching(/pending|overdue/),
+          depositAccount: '00-101-123456',
+        },
+      });
+
+      const disconformity = await http()
+        .post(`/api/v1/payables/invoices/${expenseId}/disconformity`)
+        .set(cxp())
+        .send({ version: approved.version, reason: 'El montacargas sigue fallando' })
+        .expect(200);
+      expect(disconformity.body.status).toBe('on_hold');
+      expect((await invoiceOf(expenseId)).conformity).toBe('disconformity');
+
+      const pending = await http().get('/api/v1/payables/detractions').set(cxp()).expect(200);
+      const detraction = pending.body.items.find(
+        (d: { invoice: { id: string } }) => d.invoice.id === expenseId,
+      );
+      expect(detraction).toMatchObject({
+        ratePercent: '12.0000',
+        baseAmountCents: 118_000,
+        supplier: { id: supplierId },
+      });
+      const bad = await http()
+        .post(`/api/v1/payables/detractions/${detraction.id}/deposit`)
+        .set(cxp())
+        .send({ version: detraction.invoice.version, depositedAt: '2025-12-31', certificateNumber: '123' })
+        .expect(422);
+      expect(bad.body.code).toBe('payables.invalid_deposit_date');
+      await http()
+        .post(`/api/v1/payables/detractions/${detraction.id}/deposit`)
+        .set(cxp())
+        .send({
+          version: detraction.invoice.version,
+          depositedAt: limaDate(new Date()),
+          certificateNumber: '74125896',
+        })
+        .expect(200);
+      const deposited = await http()
+        .get('/api/v1/payables/detractions?status=deposited')
+        .set(cxp())
+        .expect(200);
+      expect(deposited.body.items).toEqual([
+        expect.objectContaining({ id: detraction.id, certificateNumber: '74125896' }),
+      ]);
+      const overdue = await http().get('/api/v1/payables/detractions?status=overdue').set(cxp()).expect(200);
+      expect(overdue.body.total).toBe(0);
+    });
+
+    it('lista facturas y cuentas por pagar con filtros y la antigüedad de saldos', async () => {
+      const byNumber = await http().get('/api/v1/payables/invoices?q=F001-00000123').set(cxp()).expect(200);
+      expect(byNumber.body.items.map((i: { id: string }) => i.id)).toEqual([matchedId]);
+      const bySupplier = await http()
+        .get(`/api/v1/payables/invoices?q=textiles&supplierId=${supplierId}&from=2026-01-01&to=2026-12-31`)
+        .set(cxp())
+        .expect(200);
+      expect(bySupplier.body.total).toBe(3);
+      const held = await http()
+        .get('/api/v1/payables/invoices?status=on_hold&matchStatus=not_required')
+        .set(cxp())
+        .expect(200);
+      expect(held.body.items.map((i: { id: string }) => i.id)).toEqual([expenseId]);
+
+      const open = await http()
+        .get(`/api/v1/payables?status=open&supplierId=${supplierId}&currency=PEN`)
+        .set(cxp())
+        .expect(200);
+      expect(open.body.items).toEqual([
+        expect.objectContaining({
+          invoice: { id: matchedId, number: 'F001-123' },
+          balanceCents: 29_500,
+          nextDueDate: '2026-01-15',
+        }),
+      ]);
+      const overdue = await http()
+        .get('/api/v1/payables?overdue=true&dueTo=2026-12-31')
+        .set(cxp())
+        .expect(200);
+      expect(overdue.body.items.map((p: { invoice: { id: string } }) => p.invoice.id).sort()).toEqual(
+        [matchedId, expenseId].sort(),
+      );
+
+      // Compras ve la OC pero no las cuentas por pagar; el gerente las lee todas.
+      await http().get('/api/v1/payables/aging').set(buyer()).expect(403);
+      await http().get('/api/v1/payables/aging').set(manager()).expect(200);
+      const buckets = await http().get('/api/v1/payables/aging').set(cxp()).expect(200);
+      const pen = buckets.body.find((b: { currency: string }) => b.currency === 'PEN');
+      expect(pen).toMatchObject({ onHoldCents: 103_840 });
+      expect(
+        pen.notDueCents + pen.days1To30Cents + pen.days31To60Cents + pen.days61To90Cents + pen.over90Cents,
+      ).toBeGreaterThanOrEqual(29_500);
+
+      await http().get('/api/v1/payables/invoices/no-es-un-id').set(cxp()).expect(404);
+      const missing = await http()
+        .post('/api/v1/payables/detractions/00000000-0000-7000-8000-000000000000/deposit')
+        .set(cxp())
+        .send({ version: 0, depositedAt: '2026-01-20', certificateNumber: '1' })
+        .expect(404);
+      expect(missing.body.code).toBe('payables.detraction_not_found');
     });
   });
 

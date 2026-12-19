@@ -59,6 +59,8 @@ Es el fraude más común en pagos: alguien suplanta al proveedor por email y pid
 - Los pagos a una cuenta modificada en los últimos N días requieren aprobación adicional.
 - La cuenta debe estar a nombre del proveedor (RUC). Pagar a un tercero tiene implicancias tributarias (§9.1).
 
+> **Implementado (fase 4, `purchasing` del ERP):** maestro con documento validado (RUC con dígito verificador, DNI, CE, pasaporte o identificación tributaria extranjera solo si el país no es Perú; `non_domiciled` exige proveedor extranjero), contactos con un solo principal, condiciones de pago (0–365 días), moneda habitual, flags tributarios y estados `prospect` → `active` ⇄ `blocked` → `inactive` (solo se compra a uno `active`). Cada cuenta bancaria nace `pending` y pide la aprobación `supplier_bank_account` del motor común (`approvals`, con 2FA en la semilla): quien decide la verifica llamando al teléfono registrado y nunca es quien la registró (también CHECK en la BD); sin política aplicable queda verificada al instante. Cuenta de detracciones solo en el Banco de la Nación y en soles. Una cuenta pendiente no se desactiva (se retira la solicitud). **Pendiente:** consulta del RUC en SUNAT (activo y habido), catálogo por proveedor (`supplier_products`), documentos, evaluación y la aprobación adicional de pagos a cuentas recién cambiadas (llega con `treasury`).
+
 ---
 
 ## 3. Solicitud de compra y cotizaciones (opcionales)
@@ -99,6 +101,8 @@ Reglas por monto total (convertido a PEN), tipo de compra y categoría. Ejemplo:
 
 Cada aprobación se registra (quién, cuándo, versión aprobada, comentario).
 
+> **Implementado (fase 4):** OC de bienes con número `OC-000001` (secuencia; puede tener huecos), precios sin IGV con hasta 6 decimales, descuento por línea, afectación del IGV, unidad de compra y factor a la unidad base; totales con la tasa de IGV vigente de `settings` (IGV por línea gravada). En dólares guarda el tipo de cambio (el indicado o el último **venta SUNAT** registrado en `exchange_rates`) y la aprobación usa el total con IGV convertido a soles. Enviar a aprobación usa la política `purchase_order` (semilla: < S/ 5 000 `manager`, ≥ S/ 5 000 `admin`); aprobada → `approved`; rechazada o retirada → vuelve a `draft` con el motivo. Luego `sent`, `partially_received`/`received` con las recepciones, `cancelled` (sin recepciones, con motivo) o `closed_short` (con faltante aceptado y motivo). Solo el borrador se edita. **Pendiente:** revisiones de una OC enviada, regla «proveedor nuevo → `admin`», PDF y correo al proveedor, «por llegar» en inventario, OC de servicios y conformidad (§4.4), solicitudes y cotizaciones (§3).
+
 ### 4.4 OC de servicios
 Sin stock. En lugar de recepción de mercadería se registra una **conformidad del servicio** (acta: qué se recibió, cuándo, quién da conformidad). Es lo que habilita pagar la factura.
 
@@ -111,6 +115,8 @@ Detalle de inventario en doc 13 §15. Desde el lado de compras:
 - Registrar la **guía de remisión del proveedor** (serie y número) con la que llegó la mercadería.
 - Faltantes: quedan pendientes en la OC o se cierran con faltante. **Sobrantes** sobre la tolerancia: requieren aprobación o se devuelven.
 - Rechazados por calidad: devolución al proveedor → su **nota de crédito** (§6.5).
+
+> **Implementado (fase 4):** recepción `REC-000001` contra una OC aprobada o enviada, con guía de remisión del proveedor opcional (serie y número juntos), recibido, rechazado (con motivo) y estado de entrada (`available` o `quarantine`) por línea. En una transacción bloquea la OC, valida que lo aceptado no supere lo pendiente (**sin sobrantes**: `purchasing.over_receipt`), contabiliza un documento de inventario `purchase_receipt` (**SUNAT 02**) en la ubicación por defecto del almacén con lo aceptado en unidades base y al costo de la OC en soles por unidad base (con descuento, sin IGV), y actualiza la OC. Lo rechazado no entra al stock y sigue pendiente. La recepción contabilizada es inmutable (trigger). Permiso `erp:inventory.move`. **Pendiente:** lotes, series y vencimientos, sobrantes con tolerancia y aprobación, devolución al proveedor y su nota de crédito.
 
 ---
 
@@ -160,6 +166,8 @@ Implicancias:
 - Registrar la disconformidad (fecha, motivo, medio) cuando corresponda.
 - Si la factura fue cedida a un factoring, **pagar a quien corresponda** según el registro de la factura negociable, no automáticamente al proveedor.
 
+> **Implementado (fase 4, `payables` del ERP):** solo **facturas electrónicas** (tipo 01) desde su **XML UBL 2.1** subido por la persona de cuentas por pagar (`POST /payables/invoices`, multipart). Lector XML propio sin DTD ni entidades externas (UTF-8 o ISO-8859-1); el XML se guarda como archivo **fiscal** (no se borra antes de 10 años; ⚠️ plazo por validar con el contador). Valida que el receptor sea nuestro RUC, que el emisor sea un proveedor `active`, que no esté registrada (único por proveedor, tipo, serie y número) y que **sumas, IGV, totales, cuotas y detracción cuadren** (tolerancia S/ 1). **Match de 3 vías** por línea contra la OC elegida: la línea de la OC se toma por código (GTIN = código de barras, o código del vendedor = SKU), por la que indique el usuario o por la única libre con el mismo precio; resultados `match`, `price_diff`, `qty_diff` (facturado > recibido − ya facturado), `no_po_line` y `currency_diff`, con la tolerancia de la política `invoice_match_tolerance` (±1 % o S/ 1). Sin OC = **gasto**. Un gasto o una excepción piden la aprobación `supplier_invoice` (semilla: `manager`/`admin`) y la factura queda `on_hold` hasta aprobarse; rechazada sigue retenida y se puede volver a pedir. La cantidad facturada de la OC se suma al registrar (con bloqueo y verificación de que la OC no cambió) y vuelve al anular. Al crédito = **negociable**: plazo de disconformidad de 8 días hábiles (feriados de `holidays`); la disconformidad se registra con motivo y retiene el pago, y pasado el plazo se muestra la **conformidad presunta**. **Pendiente:** consulta de validez en SUNAT, PDF y CDR, boletas, notas de crédito y débito, recibos por honorarios, registro manual, factoring, alertas del plazo de 8 días y categoría de gasto / cuenta contable.
+
 ### 6.5 Notas de crédito y débito del proveedor
 - Se vinculan a la factura original.
 - Reducen (o aumentan) la cuenta por pagar.
@@ -199,6 +207,8 @@ Pago antes de recibir la factura (ej. 50 % adelantado). Se registra como **antic
 - **Antigüedad de saldos** (*aging*): por vencer, vencido 1–30, 31–60, 61–90, > 90 días, por proveedor.
 - **Estado de cuenta por proveedor** y conciliación con el estado de cuenta que envía el proveedor.
 - **Vencimientos** de la semana/mes (para planificar caja).
+
+> **Implementado (fase 4):** cada factura crea su cuenta por pagar con el **neto a pagar** (total − detracción) y sus **cuotas** (las del XML si es al crédito; una al vencimiento o a la emisión si es al contado). Estados `open` y `on_hold` (por aprobar, rechazada o con disconformidad, con el motivo) y `cancelled` al anular la factura (sin pagos, sin detracción depositada y sin aprobación pendiente). Consultas: `GET /payables` (saldo y próximo vencimiento; `status`, `supplierId`, `currency`, `overdue`, `dueTo`) y `GET /payables/aging` (por vencer, 1–30, 31–60, 61–90, > 90 días y retenido, por moneda). **Pendiente:** pagos y lotes de pago (`treasury`), `scheduled`/`partially_paid`/`paid`, notas de crédito y anticipos aplicados, retenciones, estado de cuenta por proveedor.
 
 ---
 
@@ -245,6 +255,8 @@ Para ciertos bienes y servicios (muchos servicios gravados con IGV, construcció
   - Al registrar la factura: detectar si está sujeta (el XML del proveedor suele indicarlo), calcular el monto (redondeo según la norma), generar una **obligación de depósito** separada con fecha límite.
   - Registrar el depósito: fecha, **número de constancia**, monto. Estado: `pending` → `deposited` / `overdue`.
   - Alertas de detracciones por vencer.
+
+> **Implementado (fase 4):** tipos sujetos en `detraction_types` (código SUNAT, %, monto mínimo y vigencia; semilla con los más comunes, ⚠️ por validar con el contador). La detracción viene del XML (código, %, monto y cuenta del Banco de la Nación): se valida contra el % vigente (±S/ 1) y crea la obligación de depósito con fecha límite = **N días hábiles** del mes siguiente (política `detraction_deposit_business_days`, 5). `GET /payables/detractions` (`pending`, `overdue` derivado, `deposited`) y `POST /payables/detractions/:id/deposit` (fecha y número de constancia). **Pendiente:** detectar la detracción si el XML no la trae, el monto mínimo, detracciones en dólares (hoy se rechazan), alertas de vencimiento y el pago masivo al Banco de la Nación.
 
 ### 9.3 Percepciones
 Algunos proveedores son **agentes de percepción**: al vendernos ciertos bienes nos cobran un **monto adicional** (tasa general 2 %; 0.5 % en ciertos casos; régimen propio para combustibles). Para nosotros es un **pago adelantado de IGV** que se descuenta del IGV a pagar.

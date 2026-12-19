@@ -81,8 +81,26 @@ INSERT INTO business_policies (id, key, value, valid_from, notes) VALUES
   (gen_random_uuid(), 'pending_payment_expiry_minutes',  '30',                                  '2026-01-01', 'Pedido sin pagar se cancela'),
   (gen_random_uuid(), 'dunning_default_policy',          '"DEFAULT"',                           '2026-01-01', 'Secuencia de cobranza B2B'),
   (gen_random_uuid(), 'psp_settlement_days',             '7',                                   '2026-01-01', 'Culqi: días para liquidar un cargo antes de alertar'),
-  (gen_random_uuid(), 'psp_deposit_days',                '3',                                   '2026-01-01', 'Culqi: días entre la liquidación y el depósito')
+  (gen_random_uuid(), 'psp_deposit_days',                '3',                                   '2026-01-01', 'Culqi: días entre la liquidación y el depósito'),
+  (gen_random_uuid(), 'detraction_deposit_business_days','5',                                   '2026-01-01', 'Detracción (comprador): día hábil del mes siguiente a la anotación')
 ON CONFLICT (key, valid_from) DO NOTHING;
+
+-- ─── Tipos de detracción (SPOT, anexos 2 y 3; VALIDAR CON EL CONTADOR) ─────
+-- Tasas vigentes desde la R.S. 071-2018/SUNAT. Mínimo general: más de S/ 700;
+-- transporte de carga: desde S/ 400. El contador mantiene esta tabla.
+INSERT INTO detraction_types (id, sunat_code, description, rate_percent, minimum_amount_cents, valid_from) VALUES
+  (gen_random_uuid(), '012', 'Intermediación laboral y tercerización',          12, 70000, '2018-04-01'),
+  (gen_random_uuid(), '019', 'Arrendamiento de bienes muebles',                 10, 70000, '2018-04-01'),
+  (gen_random_uuid(), '020', 'Mantenimiento y reparación de bienes muebles',    12, 70000, '2018-04-01'),
+  (gen_random_uuid(), '021', 'Movimiento de carga',                             10, 70000, '2018-04-01'),
+  (gen_random_uuid(), '022', 'Otros servicios empresariales',                   12, 70000, '2018-04-01'),
+  (gen_random_uuid(), '024', 'Comisión mercantil',                              10, 70000, '2018-04-01'),
+  (gen_random_uuid(), '025', 'Fabricación de bienes por encargo',               10, 70000, '2018-04-01'),
+  (gen_random_uuid(), '026', 'Servicio de transporte de personas',              10, 70000, '2018-04-01'),
+  (gen_random_uuid(), '027', 'Servicio de transporte de bienes por vía terrestre', 4, 40000, '2018-04-01'),
+  (gen_random_uuid(), '030', 'Contratos de construcción',                        4, 70000, '2018-04-01'),
+  (gen_random_uuid(), '037', 'Demás servicios gravados con el IGV',             12, 70000, '2018-04-01')
+ON CONFLICT (sunat_code, valid_from) DO NOTHING;
 
 -- ─── Plan de cuentas: elementos y cuentas de 2 dígitos del PCGE (cabeceras) ─
 -- El PCGE completo y las subcuentas imputables se cargan con el módulo imports

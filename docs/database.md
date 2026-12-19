@@ -73,6 +73,8 @@ pnpm db:verify
 
 > Prisma no gestiona `CHECK` ni triggers, así que no los borra en migraciones futuras. Los **índices parciales** sí van en el esquema (`where: raw(...)`, preview `partialIndexes`).
 >
+> Los **índices por expresión** (búsqueda del catálogo de la tienda: GIN sobre `catalog_search_document(...)` y trigramas del título) van solo en SQL: Prisma 7 no los modela ni los borra. Las funciones que usan van calificadas con `public.` porque PostgreSQL construye el índice con un `search_path` seguro.
+>
 > En la condición de un índice parcial **no usar `IN (...)`**: PostgreSQL la guarda como `= ANY (ARRAY[...])` y Prisma detecta una diferencia permanente. Usar `=`, `<>`, `IS NULL`, `AND`.
 >
 > Después de cada cambio, comprobar que no hay diferencias (las dos salidas deben decir *empty migration*):

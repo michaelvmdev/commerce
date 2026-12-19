@@ -152,7 +152,7 @@ const cases: Case[] = [
       );
       assertEqual(
         (await one<{ n: number }>(db, 'SELECT count(*)::int AS n FROM approval_policies')).n,
-        10,
+        11,
         'políticas de aprobación',
       );
       assertEqual(
@@ -768,6 +768,128 @@ const cases: Case[] = [
         INSERT INTO payables (id, supplier_id, total_cents, net_to_pay_cents) VALUES ('00000000-0000-7000-8000-000000000401', '00000000-0000-7000-8000-000000000400', 1000, 1000);
         INSERT INTO payable_installments (id, payable_id, installment_number, due_date, amount_cents, paid_cents)
           VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000401', 1, '2026-12-31', 1000, 1001);`);
+    },
+  },
+  {
+    name: 'Proveedor extranjero con RUC → rechazado',
+    expect: /ck_suppliers_country/,
+    run: async (db) => {
+      await db.exec(
+        `INSERT INTO suppliers (id, document_number, legal_name, country) VALUES (gen_random_uuid(), '20100000001', 'Foreign Inc', 'US');`,
+      );
+    },
+  },
+  {
+    name: 'Cuenta bancaria verificada por quien la registró → rechazada',
+    expect: /ck_supplier_bank_accounts/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO suppliers (id, document_number, legal_name) VALUES ('00000000-0000-7000-8000-000000000600', '20100000001', 'Proveedor SAC');
+        INSERT INTO supplier_bank_accounts (id, supplier_id, bank_name, currency, account_number, holder_name,
+            verification_status, verified_by_user_id, verified_at, created_by_user_id)
+          VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000600', 'BCP', 'PEN', '1931234567012', 'Proveedor SAC',
+            'verified', '00000000-0000-7000-8000-000000000609', now(), '00000000-0000-7000-8000-000000000609');`);
+    },
+  },
+  {
+    name: 'OC en dólares sin tipo de cambio → rechazada',
+    expect: /ck_purchase_orders_currency/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO suppliers (id, document_number, legal_name) VALUES ('00000000-0000-7000-8000-000000000600', '20100000001', 'Proveedor SAC');
+        INSERT INTO purchase_orders (id, number, supplier_id, currency, created_by_user_id)
+          VALUES (gen_random_uuid(), 'OC-000001', '00000000-0000-7000-8000-000000000600', 'USD', gen_random_uuid());`);
+    },
+  },
+  {
+    name: 'OC aprobada sin fecha de aprobación → rechazada',
+    expect: /ck_purchase_orders_status/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO suppliers (id, document_number, legal_name) VALUES ('00000000-0000-7000-8000-000000000600', '20100000001', 'Proveedor SAC');
+        INSERT INTO purchase_orders (id, number, supplier_id, status, created_by_user_id)
+          VALUES (gen_random_uuid(), 'OC-000001', '00000000-0000-7000-8000-000000000600', 'approved', gen_random_uuid());`);
+    },
+  },
+  {
+    name: 'Recibir más de lo pedido en una línea de OC → rechazado',
+    expect: /ck_purchase_order_lines_received/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO suppliers (id, document_number, legal_name) VALUES ('00000000-0000-7000-8000-000000000600', '20100000001', 'Proveedor SAC');
+        INSERT INTO purchase_orders (id, number, supplier_id, status, currency, created_by_user_id)
+          VALUES ('00000000-0000-7000-8000-000000000601', 'OC-000001', '00000000-0000-7000-8000-000000000600', 'draft', 'PEN', gen_random_uuid());
+        INSERT INTO purchase_order_lines (id, purchase_order_id, line_number, description, quantity, quantity_received, unit_price, line_total_cents)
+          VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000601', 1, 'Polo', 10, 11, 12.5, 12500);`);
+    },
+  },
+  {
+    name: 'Editar una recepción contabilizada → rechazado',
+    expect: /ya está contabilizada/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO suppliers (id, document_number, legal_name) VALUES ('00000000-0000-7000-8000-000000000600', '20100000001', 'Proveedor SAC');
+        INSERT INTO purchase_orders (id, number, supplier_id, status, currency, created_by_user_id)
+          VALUES ('00000000-0000-7000-8000-000000000601', 'OC-000001', '00000000-0000-7000-8000-000000000600', 'draft', 'PEN', gen_random_uuid());
+        INSERT INTO warehouses (id, code, name) VALUES ('00000000-0000-7000-8000-000000000602', 'ALMREC', 'Recepción');
+        INSERT INTO goods_receipts (id, number, purchase_order_id, supplier_id, warehouse_id, status)
+          VALUES ('00000000-0000-7000-8000-000000000603', 'REC-000001', '00000000-0000-7000-8000-000000000601',
+            '00000000-0000-7000-8000-000000000600', '00000000-0000-7000-8000-000000000602', 'posted');
+        UPDATE goods_receipts SET notes = 'cambio' WHERE id = '00000000-0000-7000-8000-000000000603';`);
+    },
+  },
+  {
+    name: 'Factura de proveedor con match aprobado sin aprobación → rechazado',
+    expect: /ck_supplier_invoices_approval/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO suppliers (id, document_number, legal_name) VALUES ('00000000-0000-7000-8000-000000000700', '20100000001', 'Proveedor SAC');
+        INSERT INTO supplier_invoices (id, supplier_id, doc_type, sunat_doc_code, series, number, issue_date, total_cents, taxable_base_cents, igv_cents, match_status)
+          VALUES ('00000000-0000-7000-8000-000000000701', '00000000-0000-7000-8000-000000000700', 'factura', '01', 'F001', '123', '2026-12-10', 11800, 10000, 1800, 'approved_exception');`);
+    },
+  },
+  {
+    name: 'Factura negociable sin plazo de disconformidad → rechazado',
+    expect: /ck_supplier_invoices_conformity/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO suppliers (id, document_number, legal_name) VALUES ('00000000-0000-7000-8000-000000000700', '20100000001', 'Proveedor SAC');
+        INSERT INTO supplier_invoices (id, supplier_id, doc_type, sunat_doc_code, series, number, issue_date, total_cents, taxable_base_cents, igv_cents, payment_form, is_negotiable, conformity_status)
+          VALUES ('00000000-0000-7000-8000-000000000701', '00000000-0000-7000-8000-000000000700', 'factura', '01', 'F001', '123', '2026-12-10', 11800, 10000, 1800, 'credito', true, 'pending');`);
+    },
+  },
+  {
+    name: 'Editar el total de una factura de proveedor → rechazado',
+    expect: /no se modifica: se anula/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO suppliers (id, document_number, legal_name) VALUES ('00000000-0000-7000-8000-000000000700', '20100000001', 'Proveedor SAC');
+        INSERT INTO supplier_invoices (id, supplier_id, doc_type, sunat_doc_code, series, number, issue_date, total_cents, taxable_base_cents, igv_cents)
+          VALUES ('00000000-0000-7000-8000-000000000701', '00000000-0000-7000-8000-000000000700', 'factura', '01', 'F001', '123', '2026-12-10', 11800, 10000, 1800);
+        UPDATE supplier_invoices SET total_cents = 1 WHERE id = '00000000-0000-7000-8000-000000000701';`);
+    },
+  },
+  {
+    name: 'Cambiar una factura de proveedor anulada → rechazado',
+    expect: /está anulada/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO suppliers (id, document_number, legal_name) VALUES ('00000000-0000-7000-8000-000000000700', '20100000001', 'Proveedor SAC');
+        INSERT INTO supplier_invoices (id, supplier_id, doc_type, sunat_doc_code, series, number, issue_date, total_cents, taxable_base_cents, igv_cents, status, status_reason, cancelled_at)
+          VALUES ('00000000-0000-7000-8000-000000000701', '00000000-0000-7000-8000-000000000700', 'factura', '01', 'F001', '123', '2026-12-10', 11800, 10000, 1800, 'cancelled', 'Duplicada', now());
+        UPDATE supplier_invoices SET notes = 'x' WHERE id = '00000000-0000-7000-8000-000000000701';`);
+    },
+  },
+  {
+    name: 'Cuenta por pagar retenida sin motivo → rechazado',
+    expect: /ck_payables_net/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO suppliers (id, document_number, legal_name) VALUES ('00000000-0000-7000-8000-000000000700', '20100000001', 'Proveedor SAC');
+        INSERT INTO payables (id, supplier_id, total_cents, net_to_pay_cents, status)
+          VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000700', 11800, 11800, 'on_hold');`);
+    },
+  },
+  {
+    name: 'Detracción depositada sin constancia → rechazado',
+    expect: /ck_detractions_deposit/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO suppliers (id, document_number, legal_name) VALUES ('00000000-0000-7000-8000-000000000700', '20100000001', 'Proveedor SAC');
+        INSERT INTO supplier_invoices (id, supplier_id, doc_type, sunat_doc_code, series, number, issue_date, total_cents, taxable_base_cents, igv_cents)
+          VALUES ('00000000-0000-7000-8000-000000000701', '00000000-0000-7000-8000-000000000700', 'factura', '01', 'F001', '123', '2026-12-10', 11800, 10000, 1800);
+        INSERT INTO detractions (id, supplier_invoice_id, detraction_type_id, base_amount_cents, amount_cents, due_date, status, deposited_at)
+          SELECT gen_random_uuid(), '00000000-0000-7000-8000-000000000701', id, 11800, 1416, '2027-01-08', 'deposited', '2026-12-20'
+          FROM detraction_types WHERE sunat_code = '037';`);
     },
   },
   {

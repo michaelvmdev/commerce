@@ -200,6 +200,9 @@ model PurchaseOrder {
   approvedAt        DateTime?           @map("approved_at") @db.Timestamptz(6)
   sentAt            DateTime?           @map("sent_at") @db.Timestamptz(6)
   closedAt          DateTime?           @map("closed_at") @db.Timestamptz(6)
+  cancelledAt       DateTime?           @map("cancelled_at") @db.Timestamptz(6)
+  /// Motivo de la anulación, del cierre con faltante o del rechazo de la aprobación.
+  statusReason      String?             @map("status_reason")
   createdByUserId   String              @map("created_by_user_id") @db.Uuid
   createdAt         DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt         DateTime            @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
@@ -298,17 +301,20 @@ model GoodsReceipt {
 }
 
 model GoodsReceiptLine {
-  id                  String    @id @default(uuid(7)) @db.Uuid
-  goodsReceiptId      String    @map("goods_receipt_id") @db.Uuid
-  purchaseOrderLineId String?   @map("purchase_order_line_id") @db.Uuid
-  variantId           String    @map("variant_id") @db.Uuid
-  lotNumber           String?   @map("lot_number") @db.VarChar(60)
-  expiresAt           DateTime? @map("expires_at") @db.Date
-  quantityReceived    Decimal   @map("quantity_received") @db.Decimal(18, 4)
-  quantityAccepted    Decimal   @map("quantity_accepted") @db.Decimal(18, 4)
-  quantityRejected    Decimal   @default(0) @map("quantity_rejected") @db.Decimal(18, 4)
-  rejectionReason     String?   @map("rejection_reason") @db.VarChar(250)
-  unitCost            Decimal   @map("unit_cost") @db.Decimal(20, 6)
+  id                  String       @id @default(uuid(7)) @db.Uuid
+  goodsReceiptId      String       @map("goods_receipt_id") @db.Uuid
+  purchaseOrderLineId String?      @map("purchase_order_line_id") @db.Uuid
+  variantId           String       @map("variant_id") @db.Uuid
+  lotNumber           String?      @map("lot_number") @db.VarChar(60)
+  expiresAt           DateTime?    @map("expires_at") @db.Date
+  quantityReceived    Decimal      @map("quantity_received") @db.Decimal(18, 4)
+  quantityAccepted    Decimal      @map("quantity_accepted") @db.Decimal(18, 4)
+  quantityRejected    Decimal      @default(0) @map("quantity_rejected") @db.Decimal(18, 4)
+  rejectionReason     String?      @map("rejection_reason") @db.VarChar(250)
+  /// Por unidad de compra, en soles y sin IGV.
+  unitCost            Decimal      @map("unit_cost") @db.Decimal(20, 6)
+  /// Estado en que entró lo aceptado (disponible o cuarentena).
+  toStatus            StockStatus? @map("to_status")
 
   goodsReceipt      GoodsReceipt          @relation(fields: [goodsReceiptId], references: [id], onDelete: Cascade)
   purchaseOrderLine PurchaseOrderLine?    @relation(fields: [purchaseOrderLineId], references: [id])

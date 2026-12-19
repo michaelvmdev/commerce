@@ -222,6 +222,29 @@ describe('documento de inventario', () => {
     ).toThrow('Falta el id');
   });
 
+  it('la recepción de compra exige el costo y entra al estado indicado', () => {
+    const missing = document(
+      'purchase_receipt',
+      [{ variantId: POLO, locationId: GENERAL, quantity: 1 }],
+      null,
+    );
+    expect(missing.ok ? null : missing.error.message).toBe('La recepción exige el costo de la compra');
+    const doc = unwrap(
+      document(
+        'purchase_receipt',
+        [{ variantId: POLO, locationId: GENERAL, quantity: 3, toStatus: 'quarantine', unitCostCents: 904 }],
+        'Recepción REC-000001',
+      ),
+    );
+    expect(doc.snapshot()).toMatchObject({ status: 'posted', reasonCode: 'purchase_receipt' });
+    expect(doc.snapshot().lines[0]).toMatchObject({
+      direction: 'in',
+      toStatus: 'quarantine',
+      unitCostCents: 904,
+    });
+    expect(doc.needsApproval).toBe(false);
+  });
+
   it('se contabiliza una vez; solo un ajuste pendiente se anula', () => {
     const shrink = unwrap(
       document('shrinkage', [{ variantId: POLO, locationId: GENERAL, quantity: 2 }], 'Humedad'),
@@ -255,6 +278,7 @@ describe('documento de inventario', () => {
     expect(sunatOperationType('count_adjustment')).toBe('99');
     expect(sunatOperationType('status_change')).toBeNull();
     expect(sunatOperationType('sale_shipment')).toBe('01');
+    expect(sunatOperationType('purchase_receipt')).toBe('02');
     expect(MANUAL_DOCUMENT_TYPES).not.toContain('sale_shipment');
     const sale = unwrap(
       document('sale_shipment', [{ variantId: POLO, locationId: GENERAL, quantity: 2 }], null),

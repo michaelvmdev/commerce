@@ -17,6 +17,8 @@ import { ReturnsModule } from './modules/returns/returns.module';
 import { SettingsModule } from './modules/settings/settings.module';
 import { IntegrationModule } from './modules/integration/integration.module';
 import { ProductsModule } from './modules/products/products.module';
+import { PayablesModule } from './modules/payables/payables.module';
+import { PurchasingModule } from './modules/purchasing/purchasing.module';
 import { loggerParams } from './shared/infrastructure/http/logger.config';
 import { RateLimitModule } from './shared/infrastructure/rate-limit/rate-limit.module';
 import { SharedModule } from './shared/shared.module';
@@ -36,6 +38,8 @@ import { SharedModule } from './shared/shared.module';
     SalesModule,
     BillingModule,
     ReturnsModule,
+    PurchasingModule,
+    PayablesModule,
     ReceivablesModule,
     ComplaintsModule,
     AlertsModule,

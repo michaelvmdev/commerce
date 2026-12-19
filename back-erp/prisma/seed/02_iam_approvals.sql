@@ -142,6 +142,7 @@ FROM (VALUES
   ('purchase_order',        'OC desde S/ 5 000',                 '{"minAmountCents": 500000}',  '[{"level":1,"roles":["admin"]}]',           false, 20),
   ('payment_batch',         'Lote de pagos a proveedores',       '{}',                          '[{"level":1,"roles":["manager","admin"]}]', true,  10),
   ('supplier_bank_account', 'Alta o cambio de cuenta bancaria',  '{}',                          '[{"level":1,"roles":["manager","admin"]}]', true,  10),
+  ('supplier_invoice',      'Factura sin OC o con excepciones',  '{}',                          '[{"level":1,"roles":["manager","admin"]}]', false, 10),
   ('manual_journal_entry',  'Asiento manual',                    '{}',                          '[{"level":1,"roles":["accountant","manager","admin"]}]', false, 10),
   ('inventory_adjustment',  'Ajuste de inventario',              '{}',                          '[{"level":1,"roles":["manager","admin"]}]', false, 10),
   ('sales_discount',        'Descuento B2B mayor a 15 %',        '{"minDiscountPercent": 15}',  '[{"level":1,"roles":["manager","admin"]}]', false, 10),
