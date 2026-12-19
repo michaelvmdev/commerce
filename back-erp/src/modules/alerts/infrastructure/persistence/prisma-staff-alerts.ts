@@ -90,6 +90,35 @@ const HITS: Record<ErpAlertCode, (ctx: AlertContext) => Prisma.Sql | null> = {
         SELECT r.id::text AS id, r.number || ' · ' || r.customer_name AS label, r.approved_at AS at
           FROM return_receipts r
          WHERE r.status = 'awaiting'`,
+  'payables.detractions_overdue': ({ today }) => Prisma.sql`
+        SELECT d.id::text AS id, i.series || '-' || i.number || ' · ' || s.legal_name AS label,
+               ${limaMidnight(Prisma.sql`d.due_date`)} AS at
+          FROM detractions d
+          JOIN supplier_invoices i ON i.id = d.supplier_invoice_id
+          JOIN suppliers s ON s.id = i.supplier_id
+         WHERE d.status = 'pending' AND i.status <> 'cancelled' AND d.due_date < ${today}::date`,
+  'payables.detractions_due_soon': ({ today }) => Prisma.sql`
+        SELECT d.id::text AS id, i.series || '-' || i.number || ' · ' || s.legal_name AS label,
+               ${limaMidnight(Prisma.sql`d.due_date`)} AS at
+          FROM detractions d
+          JOIN supplier_invoices i ON i.id = d.supplier_invoice_id
+          JOIN suppliers s ON s.id = i.supplier_id
+         WHERE d.status = 'pending' AND i.status <> 'cancelled'
+           AND d.due_date BETWEEN ${today}::date AND ${today}::date + 3`,
+  // Doc 14 §6.4: con diferencias, avisar antes de que se presuma la conformidad.
+  'payables.conformity_deadline': ({ today }) => Prisma.sql`
+        SELECT i.id::text AS id, i.series || '-' || i.number || ' · ' || s.legal_name AS label,
+               ${limaMidnight(Prisma.sql`i.conformity_deadline`)} AS at
+          FROM supplier_invoices i
+          JOIN suppliers s ON s.id = i.supplier_id
+         WHERE i.is_negotiable AND i.conformity_status = 'pending' AND i.status <> 'cancelled'
+           AND i.match_status = 'exception'
+           AND i.conformity_deadline BETWEEN ${today}::date AND ${today}::date + 2`,
+  'treasury.batches_to_execute': () => Prisma.sql`
+        SELECT b.id::text AS id, b.number || ' · ' || b.currency || ' ' || to_char(b.total_cents / 100.0, 'FM999G999G990D00') AS label,
+               b.approved_at AS at
+          FROM payment_batches b
+         WHERE b.status IN ('approved', 'executing')`,
   'receivables.settlement_exceptions': () => Prisma.sql`
         SELECT s.id::text AS id,
                s.provider || ' ' || s.external_id || ' · ' || to_char(s.settlement_date, 'DD/MM/YYYY') AS label,

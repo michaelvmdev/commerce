@@ -4175,6 +4175,381 @@ describe('ERP API (e2e con PostgreSQL real)', () => {
     });
   });
 
+  describe('treasury (lotes de pago con control dual y pagos que bajan las cuentas por pagar)', () => {
+    const prisma = () => app.get(PrismaService);
+    const admin = () => ({ Authorization: `Bearer ${adminToken}` });
+    let treasuryToken = '';
+    let buyerToken = '';
+    let managerToken = '';
+    let cxpToken = '';
+    let supplierId = '';
+    let sourceAccountId = '';
+    let installmentId = '';
+    let invoiceId = '';
+    let batchId = '';
+    const treasury = () => ({ Authorization: `Bearer ${treasuryToken}` });
+    const buyer = () => ({ Authorization: `Bearer ${buyerToken}` });
+    const manager = () => ({ Authorization: `Bearer ${managerToken}` });
+    const cxp = () => ({ Authorization: `Bearer ${cxpToken}` });
+    const today = () => limaDate(new Date());
+
+    async function eventually<T>(read: () => Promise<T>, done: (value: T) => boolean): Promise<T> {
+      for (let attempt = 0; attempt < 50; attempt += 1) {
+        const value = await read();
+        if (done(value)) return value;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      return read();
+    }
+    const batchOf = async (id: string) =>
+      (await http().get(`/api/v1/treasury/batches/${id}`).set(treasury()).expect(200)).body;
+    const decide = async (
+      requestId: string,
+      decision: 'approve' | 'reject',
+      token: () => Record<string, string>,
+      comment?: string,
+    ) => {
+      const request = await http().get(`/api/v1/approvals/requests/${requestId}`).set(token()).expect(200);
+      return http()
+        .post(`/api/v1/approvals/requests/${requestId}/${decision}`)
+        .set(token())
+        .send({ version: request.body.version, comment });
+    };
+    const prepare = (amountCents?: number) =>
+      http()
+        .post('/api/v1/treasury/batches')
+        .set(treasury())
+        .send({
+          companyBankAccountId: sourceAccountId,
+          scheduledDate: today(),
+          lines: [{ installmentId, amountCents }],
+        });
+
+    it('da de alta a tesorería, la cuenta de la empresa y la cuenta verificada del proveedor', async () => {
+      const created = await http()
+        .post('/api/v1/users')
+        .set(admin())
+        .send({ email: 'tesoreria@empresa.pe', fullName: 'Tomás Tesorería', roles: ['treasury'] })
+        .expect(201);
+      const login = await http()
+        .post('/api/v1/auth/login')
+        .send({ email: 'tesoreria@empresa.pe', password: created.body.temporaryPassword })
+        .expect(200);
+      treasuryToken = (
+        await http()
+          .post('/api/v1/auth/password')
+          .set({ Authorization: `Bearer ${login.body.accessToken}` })
+          .send({ currentPassword: created.body.temporaryPassword, newPassword: 'la caja chica no alcanza' })
+          .expect(200)
+      ).body.accessToken;
+      const loginAs = async (email: string, password: string) =>
+        (await http().post('/api/v1/auth/login').send({ email, password }).expect(200)).body
+          .accessToken as string;
+      buyerToken = await loginAs('compras@empresa.pe', 'la llama come pasto en puno');
+      managerToken = await loginAs('gerente@empresa.pe', 'el condor pasa por el valle');
+      cxpToken = await loginAs('cxp@empresa.pe', 'el pago llega a fin de mes');
+
+      const account = {
+        bankName: 'BCP',
+        kind: 'current',
+        currency: 'PEN',
+        accountNumber: '191-7654321-0-55',
+        cci: '00219100765432105555',
+        accountingAccount: '1041',
+      };
+      await http().post('/api/v1/treasury/bank-accounts').set(treasury()).send(account).expect(403);
+      const source = await http()
+        .post('/api/v1/treasury/bank-accounts')
+        .set(admin())
+        .send(account)
+        .expect(201);
+      sourceAccountId = source.body.id;
+      const repeated = await http()
+        .post('/api/v1/treasury/bank-accounts')
+        .set(admin())
+        .send(account)
+        .expect(409);
+      expect(repeated.body.code).toBe('treasury.bank_account_exists');
+      const detraction = await http()
+        .post('/api/v1/treasury/bank-accounts')
+        .set(admin())
+        .send({ ...account, kind: 'detraction', currency: 'USD', accountNumber: '00-000-111111' })
+        .expect(422);
+      expect(detraction.body.code).toBe('treasury.invalid_currency');
+      const usd = await http()
+        .post('/api/v1/treasury/bank-accounts')
+        .set(admin())
+        .send({ ...account, currency: 'USD', accountNumber: '191-7654321-1-77', cci: undefined })
+        .expect(201);
+      await http()
+        .put(`/api/v1/treasury/bank-accounts/${usd.body.id}`)
+        .set(admin())
+        .send({ bankName: 'BCP', isActive: false })
+        .expect(200);
+      const accounts = await http().get('/api/v1/treasury/bank-accounts').set(treasury()).expect(200);
+      expect(accounts.body).toEqual([
+        expect.objectContaining({ id: sourceAccountId, isActive: true, sourceOfBatches: 0 }),
+        expect.objectContaining({ id: usd.body.id, isActive: false }),
+      ]);
+
+      const suppliers = await http()
+        .get('/api/v1/purchasing/suppliers?q=20601234565')
+        .set(buyer())
+        .expect(200);
+      supplierId = suppliers.body.items[0].id;
+      const supplier = (
+        await http().get(`/api/v1/purchasing/suppliers/${supplierId}`).set(buyer()).expect(200)
+      ).body;
+
+      // Sin cuenta verificada todavía: no se puede armar el lote.
+      const pending = await http()
+        .get(`/api/v1/treasury/installments?supplierId=${supplierId}`)
+        .set(treasury())
+        .expect(200);
+      expect(pending.body.items).toEqual([
+        expect.objectContaining({ payableToAccount: false, availableCents: 29_500 }),
+      ]);
+      installmentId = pending.body.items[0].installmentId;
+      invoiceId = pending.body.items[0].invoice.id;
+      const noAccount = await prepare().expect(422);
+      expect(noAccount.body.code).toBe('treasury.supplier_account_missing');
+
+      const added = await http()
+        .post(`/api/v1/purchasing/suppliers/${supplierId}/bank-accounts`)
+        .set(buyer())
+        .send({
+          version: supplier.version,
+          bankName: 'Interbank',
+          currency: 'PEN',
+          accountNumber: '200-3001234567',
+          cci: '00320000300123456701',
+          holderName: 'Textiles del Sur S.A.C.',
+        })
+        .expect(201);
+      await decide(added.body.approvalRequestId, 'approve', admin).then((res) =>
+        expect(res.status).toBe(200),
+      );
+      await eventually(
+        async () =>
+          (await http().get(`/api/v1/purchasing/suppliers/${supplierId}`).set(buyer()).expect(200)).body,
+        (body) => body.bankAccounts[0].verificationStatus === 'verified',
+      );
+    });
+
+    it('arma un lote parcial que reserva la cuota y no deja tomar más de su saldo', async () => {
+      const created = await prepare(10_000).expect(201);
+      expect(created.body).toMatchObject({
+        number: expect.stringMatching(/^LP-\d{6}$/),
+        status: 'draft',
+        totalCents: 10_000,
+        version: 0,
+      });
+      batchId = created.body.id;
+      const over = await prepare(20_000).expect(422);
+      expect(over.body.code).toBe('treasury.amount_exceeds_balance');
+      const installments = await http()
+        .get('/api/v1/treasury/installments?currency=PEN&dueTo=2026-12-31')
+        .set(treasury())
+        .expect(200);
+      expect(installments.body.items).toEqual([
+        expect.objectContaining({
+          installmentId,
+          reservedCents: 10_000,
+          availableCents: 19_500,
+          overdue: true,
+          payableToAccount: true,
+          invoice: { id: invoiceId, number: 'F001-123', totalCents: 29_500 },
+        }),
+      ]);
+      const batch = await batchOf(batchId);
+      expect(batch).toMatchObject({
+        status: 'draft',
+        sourceAccount: { id: sourceAccountId, bankName: 'BCP' },
+        preparedBy: { name: 'Tomás Tesorería' },
+        paymentList: [
+          {
+            number: expect.stringMatching(/^PG-\d{6}$/),
+            status: 'draft',
+            amountCents: 10_000,
+            medium: null,
+            paymentDate: null,
+            supplierAccount: { bankName: 'Interbank', holderName: 'Textiles del Sur S.A.C.' },
+            allocations: [{ installmentId, invoice: { number: 'F001-123' }, amountCents: 10_000 }],
+          },
+        ],
+      });
+      await http().post('/api/v1/treasury/batches').set(cxp()).send({}).expect(403);
+    });
+
+    it('lo aprueba otra persona con 2FA y el pago registrado baja la cuenta por pagar', async () => {
+      const submitted = await http()
+        .post(`/api/v1/treasury/batches/${batchId}/submit`)
+        .set(treasury())
+        .send({ version: 0 })
+        .expect(200);
+      expect(submitted.body).toMatchObject({ status: 'pending_approval', version: 1 });
+      const pending = await batchOf(batchId);
+      const withoutOtp = await decide(pending.approvalRequestId, 'approve', manager);
+      expect(withoutOtp.status).toBe(403);
+      await decide(pending.approvalRequestId, 'approve', admin).then((res) => expect(res.status).toBe(200));
+      const approved = await eventually(
+        () => batchOf(batchId),
+        (body) => body.status === 'approved',
+      );
+      expect(approved).toMatchObject({ version: 2, approvedAt: expect.any(String) });
+      const paymentId = approved.paymentList[0].id;
+      const path = `/api/v1/treasury/batches/${batchId}/payments/${paymentId}`;
+
+      const noOperation = await http()
+        .post(`${path}/execution`)
+        .set(treasury())
+        .send({ version: 2, paymentDate: today(), medium: 'transfer' })
+        .expect(422);
+      expect(noOperation.body.code).toBe('treasury.operation_number_required');
+      const stale = await http()
+        .post(`${path}/execution`)
+        .set(treasury())
+        .send({ version: 1, paymentDate: today(), medium: 'transfer', operationNumber: '1' })
+        .expect(409);
+      expect(stale.body.code).toBe('treasury.version_mismatch');
+      const done = await http()
+        .post(`${path}/execution`)
+        .set(treasury())
+        .send({
+          version: 2,
+          paymentDate: today(),
+          medium: 'transfer',
+          operationNumber: '00123456',
+          bankFeeCents: 500,
+        })
+        .expect(200);
+      expect(done.body).toMatchObject({ status: 'completed', version: 3 });
+      expect((await batchOf(batchId)).paymentList[0]).toMatchObject({
+        status: 'sent',
+        medium: 'transfer',
+        operationNumber: '00123456',
+        paymentDate: today(),
+        bankFeeCents: 500,
+      });
+
+      const invoice = (await http().get(`/api/v1/payables/invoices/${invoiceId}`).set(cxp()).expect(200))
+        .body;
+      expect(invoice.payable).toMatchObject({
+        paidCents: 10_000,
+        status: 'partially_paid',
+        installments: [{ paidCents: 10_000, status: 'partially_paid' }],
+      });
+      const cancel = await http()
+        .post(`/api/v1/payables/invoices/${invoiceId}/cancel`)
+        .set(cxp())
+        .send({ version: invoice.version, reason: 'La anula el proveedor' })
+        .expect(422);
+      expect(cancel.body.code).toBe('payables.invoice_has_payments');
+      const payments = await http()
+        .get(`/api/v1/treasury/payments?supplierId=${supplierId}&status=sent&from=2026-01-01&to=2099-12-31`)
+        .set(treasury())
+        .expect(200);
+      expect(payments.body.items).toEqual([
+        expect.objectContaining({ id: paymentId, amountCents: 10_000, operationNumber: '00123456' }),
+      ]);
+      await expect(
+        prisma().supplierPayment.update({ where: { id: paymentId }, data: { amountCents: 1n } }),
+      ).rejects.toThrow();
+    });
+
+    it('un lote rechazado vuelve a borrador y anulado libera la cuota', async () => {
+      const created = await prepare().expect(201);
+      expect(created.body.totalCents).toBe(19_500);
+      const id = created.body.id;
+      await http()
+        .post(`/api/v1/treasury/batches/${id}/submit`)
+        .set(treasury())
+        .send({ version: 0 })
+        .expect(200);
+      const pending = await batchOf(id);
+      const early = await http()
+        .post(`/api/v1/treasury/batches/${id}/cancel`)
+        .set(treasury())
+        .send({ version: 1, reason: 'Se paga después' })
+        .expect(409);
+      expect(early.body.code).toBe('treasury.approval_pending');
+      await decide(pending.approvalRequestId, 'reject', admin, 'Esperar la nota de crédito');
+      const rejected = await eventually(
+        () => batchOf(id),
+        (body) => body.status === 'draft',
+      );
+      expect(rejected.statusReason).toBe('Rechazado: Esperar la nota de crédito');
+      const cancelled = await http()
+        .post(`/api/v1/treasury/batches/${id}/cancel`)
+        .set(treasury())
+        .send({ version: rejected.version, reason: 'Se paga después' })
+        .expect(200);
+      expect(cancelled.body.status).toBe('cancelled');
+      const free = await http()
+        .get(`/api/v1/treasury/installments?supplierId=${supplierId}`)
+        .set(treasury())
+        .expect(200);
+      expect(free.body.items[0]).toMatchObject({ reservedCents: 0, availableCents: 19_500 });
+      const list = await http().get('/api/v1/treasury/batches?status=cancelled').set(treasury()).expect(200);
+      expect(list.body.items.map((b: { id: string }) => b.id)).toEqual([id]);
+      await http().get('/api/v1/treasury/batches/no-es-un-id').set(treasury()).expect(404);
+    });
+
+    it('un pago fallido libera la cuota y el efectivo bajo el umbral no exige operación', async () => {
+      const approvedBatch = async (amountCents: number) => {
+        const created = await prepare(amountCents).expect(201);
+        await http()
+          .post(`/api/v1/treasury/batches/${created.body.id}/submit`)
+          .set(treasury())
+          .send({ version: 0 })
+          .expect(200);
+        const pending = await batchOf(created.body.id);
+        await decide(pending.approvalRequestId, 'approve', admin).then((res) => expect(res.status).toBe(200));
+        return eventually(
+          () => batchOf(created.body.id),
+          (body) => body.status === 'approved',
+        );
+      };
+      const failing = await approvedBatch(5_000);
+      const failed = await http()
+        .post(`/api/v1/treasury/batches/${failing.id}/payments/${failing.paymentList[0].id}/failure`)
+        .set(treasury())
+        .send({ version: failing.version, reason: 'Cuenta del proveedor cerrada' })
+        .expect(200);
+      expect(failed.body.status).toBe('completed');
+      expect((await batchOf(failing.id)).paymentList[0]).toMatchObject({
+        status: 'failed',
+        failureReason: 'Cuenta del proveedor cerrada',
+        medium: null,
+        paymentDate: null,
+      });
+      const free = await http()
+        .get(`/api/v1/treasury/installments?supplierId=${supplierId}`)
+        .set(treasury())
+        .expect(200);
+      expect(free.body.items[0]).toMatchObject({ reservedCents: 0, availableCents: 19_500 });
+
+      const cash = await approvedBatch(1_000);
+      await http()
+        .post(`/api/v1/treasury/batches/${cash.id}/payments/${cash.paymentList[0].id}/execution`)
+        .set(treasury())
+        .send({ version: cash.version, paymentDate: today(), medium: 'cash' })
+        .expect(200);
+      const failedList = await http()
+        .get('/api/v1/treasury/payments?status=failed')
+        .set(treasury())
+        .expect(200);
+      expect(failedList.body.items).toEqual([expect.objectContaining({ paymentDate: null, medium: null })]);
+      const invoice = (await http().get(`/api/v1/payables/invoices/${invoiceId}`).set(cxp()).expect(200))
+        .body;
+      expect(invoice.payable).toMatchObject({ paidCents: 11_000, status: 'partially_paid' });
+      const alerts = await http().get('/api/v1/staff-alerts').set(treasury()).expect(200);
+      expect(alerts.body.alerts.map((a: { code: string }) => a.code)).not.toContain(
+        'treasury.batches_to_execute',
+      );
+    });
+  });
+
   describe('complaints (gestión interna del Libro de Reclamaciones)', () => {
     const prisma = () => app.get(PrismaService);
     const admin = () => ({ Authorization: `Bearer ${adminToken}` });

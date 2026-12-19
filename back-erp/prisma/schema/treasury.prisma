@@ -27,6 +27,7 @@ model CompanyBankAccount {
   payments   SupplierPayment[]
   receipts   CustomerReceipt[]
   statements BankStatement[]
+  batches    PaymentBatch[]
 
   @@map("company_bank_accounts")
 }
@@ -43,20 +44,27 @@ enum PaymentBatchStatus {
 }
 
 model PaymentBatch {
-  id                String             @id @default(uuid(7)) @db.Uuid
-  number            String             @unique @db.VarChar(30)
-  status            PaymentBatchStatus @default(draft)
-  scheduledDate     DateTime           @map("scheduled_date") @db.Date
-  currency          String             @default("PEN") @db.Char(3)
-  totalCents        BigInt             @default(0) @map("total_cents")
-  approvalRequestId String?            @map("approval_request_id") @db.Uuid
-  preparedByUserId  String             @map("prepared_by_user_id") @db.Uuid
-  approvedAt        DateTime?          @map("approved_at") @db.Timestamptz(6)
-  executedAt        DateTime?          @map("executed_at") @db.Timestamptz(6)
-  notes             String?
-  createdAt         DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+  id                   String             @id @default(uuid(7)) @db.Uuid
+  number               String             @unique @db.VarChar(30)
+  status               PaymentBatchStatus @default(draft)
+  scheduledDate        DateTime           @map("scheduled_date") @db.Date
+  currency             String             @default("PEN") @db.Char(3)
+  totalCents           BigInt             @default(0) @map("total_cents")
+  approvalRequestId    String?            @map("approval_request_id") @db.Uuid
+  preparedByUserId     String             @map("prepared_by_user_id") @db.Uuid
+  approvedAt           DateTime?          @map("approved_at") @db.Timestamptz(6)
+  executedAt           DateTime?          @map("executed_at") @db.Timestamptz(6)
+  notes                String?
+  createdAt            DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+  /// Cuenta propia de la que salen los pagos del lote (define la moneda).
+  companyBankAccountId String?            @map("company_bank_account_id") @db.Uuid
+  /// Motivo del rechazo, del retiro o de la anulación.
+  statusReason         String?            @map("status_reason") @db.VarChar(500)
+  cancelledAt          DateTime?          @map("cancelled_at") @db.Timestamptz(6)
+  version              Int                @default(0)
 
-  payments SupplierPayment[]
+  payments           SupplierPayment[]
+  companyBankAccount CompanyBankAccount? @relation(fields: [companyBankAccountId], references: [id])
 
   @@map("payment_batches")
 }
@@ -101,6 +109,10 @@ model SupplierPayment {
   bankFeeCents          BigInt                @default(0) @map("bank_fee_cents")
   status                OutgoingPaymentStatus @default(draft)
   notes                 String?
+  /// Por qué no se hizo (rechazo del banco u otro).
+  failureReason         String?               @map("failure_reason") @db.VarChar(250)
+  /// Cuándo se registró como hecho en el banco.
+  sentAt                DateTime?             @map("sent_at") @db.Timestamptz(6)
   createdByUserId       String                @map("created_by_user_id") @db.Uuid
   createdAt             DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt             DateTime              @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
@@ -128,6 +140,7 @@ model PaymentAllocation {
   payment     SupplierPayment    @relation(fields: [paymentId], references: [id], onDelete: Cascade)
   installment PayableInstallment @relation(fields: [payableInstallmentId], references: [id])
 
+  @@unique([paymentId, payableInstallmentId], map: "payment_allocations_payment_installment_key")
   @@index([payableInstallmentId])
   @@map("payment_allocations")
 }

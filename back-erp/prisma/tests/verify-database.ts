@@ -893,6 +893,63 @@ const cases: Case[] = [
     },
   },
   {
+    name: 'Lote de pagos aprobado sin solicitud de aprobación → rechazado',
+    expect: /ck_payment_batches_approval/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO payment_batches (id, number, status, scheduled_date, total_cents, prepared_by_user_id, approved_at)
+          VALUES (gen_random_uuid(), 'LP-000001', 'approved', '2026-12-15', 10000, gen_random_uuid(), now());`);
+    },
+  },
+  {
+    name: 'Cuenta de detracciones de la empresa en dólares → rechazado',
+    expect: /ck_company_bank_accounts/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO company_bank_accounts (id, bank_name, kind, currency, account_number)
+          VALUES (gen_random_uuid(), 'Banco de la Nación', 'detraction', 'USD', '00-000-123456');`);
+    },
+  },
+  {
+    name: 'Pago por transferencia hecho sin número de operación → rechazado',
+    expect: /ck_supplier_payments_sent/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO suppliers (id, document_number, legal_name) VALUES ('00000000-0000-7000-8000-000000000800', '20100000001', 'Proveedor SAC');
+        INSERT INTO company_bank_accounts (id, bank_name, currency, account_number) VALUES ('00000000-0000-7000-8000-000000000801', 'BCP', 'PEN', '191-0000001-0-01');
+        INSERT INTO payment_batches (id, number, status, scheduled_date, total_cents, prepared_by_user_id, company_bank_account_id, approval_request_id, approved_at)
+          VALUES ('00000000-0000-7000-8000-000000000802', 'LP-000001', 'approved', '2026-12-15', 10000, gen_random_uuid(), '00000000-0000-7000-8000-000000000801', gen_random_uuid(), now());
+        INSERT INTO supplier_payments (id, number, batch_id, supplier_id, company_bank_account_id, medium, payment_date, amount_cents, status, sent_at, created_by_user_id)
+          VALUES (gen_random_uuid(), 'PG-000001', '00000000-0000-7000-8000-000000000802', '00000000-0000-7000-8000-000000000800',
+            '00000000-0000-7000-8000-000000000801', 'transfer', '2026-12-15', 10000, 'sent', now(), gen_random_uuid());`);
+    },
+  },
+  {
+    name: 'Cambiar el monto de un pago hecho → rechazado',
+    expect: /no cambian/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO suppliers (id, document_number, legal_name) VALUES ('00000000-0000-7000-8000-000000000800', '20100000001', 'Proveedor SAC');
+        INSERT INTO company_bank_accounts (id, bank_name, currency, account_number) VALUES ('00000000-0000-7000-8000-000000000801', 'BCP', 'PEN', '191-0000001-0-01');
+        INSERT INTO payment_batches (id, number, status, scheduled_date, total_cents, prepared_by_user_id, company_bank_account_id, approval_request_id, approved_at)
+          VALUES ('00000000-0000-7000-8000-000000000802', 'LP-000001', 'approved', '2026-12-15', 10000, gen_random_uuid(), '00000000-0000-7000-8000-000000000801', gen_random_uuid(), now());
+        INSERT INTO supplier_payments (id, number, batch_id, supplier_id, company_bank_account_id, medium, operation_number, payment_date, amount_cents, status, sent_at, created_by_user_id)
+          VALUES ('00000000-0000-7000-8000-000000000803', 'PG-000001', '00000000-0000-7000-8000-000000000802', '00000000-0000-7000-8000-000000000800',
+            '00000000-0000-7000-8000-000000000801', 'transfer', '123', '2026-12-15', 10000, 'sent', now(), gen_random_uuid());
+        UPDATE supplier_payments SET amount_cents = 1 WHERE id = '00000000-0000-7000-8000-000000000803';`);
+    },
+  },
+  {
+    name: 'Reabrir un pago hecho → rechazado',
+    expect: /ya se hizo en el banco/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO suppliers (id, document_number, legal_name) VALUES ('00000000-0000-7000-8000-000000000800', '20100000001', 'Proveedor SAC');
+        INSERT INTO company_bank_accounts (id, bank_name, currency, account_number) VALUES ('00000000-0000-7000-8000-000000000801', 'BCP', 'PEN', '191-0000001-0-01');
+        INSERT INTO payment_batches (id, number, status, scheduled_date, total_cents, prepared_by_user_id, company_bank_account_id, approval_request_id, approved_at)
+          VALUES ('00000000-0000-7000-8000-000000000802', 'LP-000001', 'approved', '2026-12-15', 10000, gen_random_uuid(), '00000000-0000-7000-8000-000000000801', gen_random_uuid(), now());
+        INSERT INTO supplier_payments (id, number, batch_id, supplier_id, company_bank_account_id, medium, operation_number, payment_date, amount_cents, status, sent_at, created_by_user_id)
+          VALUES ('00000000-0000-7000-8000-000000000803', 'PG-000001', '00000000-0000-7000-8000-000000000802', '00000000-0000-7000-8000-000000000800',
+            '00000000-0000-7000-8000-000000000801', 'transfer', '123', '2026-12-15', 10000, 'sent', now(), gen_random_uuid());
+        UPDATE supplier_payments SET status = 'approved' WHERE id = '00000000-0000-7000-8000-000000000803';`);
+    },
+  },
+  {
     name: 'semilla: Ubigeo INEI completo (1892 distritos, 196 provincias, 25 departamentos) → ok',
     expect: 'ok',
     run: async (db) => {

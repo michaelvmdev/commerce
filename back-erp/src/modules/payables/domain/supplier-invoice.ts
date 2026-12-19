@@ -511,17 +511,17 @@ export class SupplierInvoice {
     if (this.state.approval === 'rejected') reasons.push(this.state.statusReason ?? 'Rechazada');
     if (this.state.conformityStatus === 'disconformity') reasons.push('Disconformidad registrada');
     const held = reasons.length > 0;
-    const payableStatus: PayableStatus = held ? 'on_hold' : 'open';
+    const payable = this.state.payable;
     this.state = {
       ...this.state,
       status: held ? 'on_hold' : 'validated',
       payable: {
-        ...this.state.payable,
-        status: payableStatus,
+        ...payable,
+        status: paymentStatusOf(payable.netToPayCents, payable.paidCents, held),
         holdReason: held ? reasons.join(' · ').slice(0, 250) : null,
-        installments: this.state.payable.installments.map((installment) => ({
+        installments: payable.installments.map((installment) => ({
           ...installment,
-          status: payableStatus,
+          status: paymentStatusOf(installment.amountCents, installment.paidCents, held),
         })),
       },
     };
@@ -534,6 +534,16 @@ export class SupplierInvoice {
   private touch(): void {
     this.state = { ...this.state, version: this.state.version + 1 };
   }
+}
+
+/**
+ * Estado de una cuota o de la cuenta por pagar según lo pagado: lo pagado por completo sigue
+ * `paid` aunque la factura se retenga; lo demás queda `on_hold` mientras haya un motivo.
+ */
+export function paymentStatusOf(amountCents: number, paidCents: number, held: boolean): PayableStatus {
+  if (paidCents >= amountCents) return 'paid';
+  if (held) return 'on_hold';
+  return paidCents > 0 ? 'partially_paid' : 'open';
 }
 
 /**
