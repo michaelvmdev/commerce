@@ -41,7 +41,7 @@ Revisión de toda la documentación (`CLAUDE.md` de las 5 carpetas y docs 01–1
 | `billing` (SUNAT) | 10, 15 | ✅ — implementado (fase 3) con un **PSE falso**: boleta/factura al recibir `OrderPaid`, nota de crédito total con `OrderCancelled`, series por canal con correlativo sin huecos, envío con reintentos y `InvoiceIssued` al e-commerce; nota de crédito parcial (07) con `RefundCompleted` de una devolución y por monto (04) en los reembolsos manuales; faltan elegir el PSE real, PDF/XML, resumen diario/comunicación de baja (los gestiona el PSE) y validar con el contador los códigos de regalos y del envío |
 | `accounting` | 16 | ✅ |
 | `complaints` (gestión) | 06 | ✅ — la respuesta se da en el backoffice del e-commerce (dueño de la hoja); el ERP lleva la bandeja con semáforo, el responsable y el historial de acciones (`complaint_cases`, `complaint_actions`) y proyecta el estado con `ComplaintUpdated` |
-| `reports` | 11 | ✅ |
+| `reports` | 11 | ✅ — implementado (fase 4) con consultas en línea: ventas y margen, valorización, inventario sin movimiento, IGV del periodo y mermas del año; faltan métricas de la tienda, rotación, exportación y vistas materializadas cuando el volumen lo pida |
 | **`settings`** (empresa, parámetros tributarios con vigencia, políticas) | — | 🟡 Implementado en `back-erp` (§3.6): empresa emisora, parámetros y políticas con vigencia versionados y auditados, `SettingsChanged` y `CompanyProfileChanged` proyectados en la tienda; faltan establecimientos, logo, régimen y flags tributarios |
 | **`approvals`** (motor común de aprobaciones) | — | ✅ Implementado en `back-erp` (§3.7): políticas, solicitudes por niveles y decisiones; lo usan las promociones del e-commerce |
 | **`files`** (adjuntos) | — | ⚠️ Disperso (§3.8) |

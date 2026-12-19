@@ -4550,6 +4550,179 @@ describe('ERP API (e2e con PostgreSQL real)', () => {
     });
   });
 
+  describe('reports (ventas y margen, inventario, IGV del periodo y mermas)', () => {
+    const prisma = () => app.get(PrismaService);
+    let managerToken = '';
+    let buyerToken = '';
+    const manager = () => ({ Authorization: `Bearer ${managerToken}` });
+    const today = () => limaDate(new Date());
+    const yearAgo = () => {
+      const date = new Date(`${today()}T12:00:00Z`);
+      date.setUTCDate(date.getUTCDate() - 365);
+      return date.toISOString().slice(0, 10);
+    };
+    const sumOf = <T>(rows: T[], field: keyof T) =>
+      rows.reduce((total, row) => total + Number(row[field]), 0);
+
+    beforeAll(async () => {
+      const loginAs = async (email: string, password: string) =>
+        (await http().post('/api/v1/auth/login').send({ email, password }).expect(200)).body
+          .accessToken as string;
+      managerToken = await loginAs('gerente@empresa.pe', 'el condor pasa por el valle');
+      buyerToken = await loginAs('compras@empresa.pe', 'la llama come pasto en puno');
+    });
+
+    it('ventas: los grupos suman los totales y cuentan los pedidos no anulados', async () => {
+      const range = `from=${yearAgo()}&to=${today()}`;
+      await http()
+        .get(`/api/v1/reports/sales?${range}`)
+        .set({ Authorization: `Bearer ${buyerToken}` })
+        .expect(403);
+      const byMonth = await http()
+        .get(`/api/v1/reports/sales?${range}&groupBy=month`)
+        .set(manager())
+        .expect(200);
+      const orders = await prisma().salesOrder.count({
+        where: {
+          status: { notIn: ['draft', 'cancelled'] },
+          placedAt: { gte: new Date(`${yearAgo()}T05:00:00Z`) },
+        },
+      });
+      expect(orders).toBeGreaterThan(0);
+      expect(byMonth.body).toMatchObject({ from: yearAgo(), to: today(), groupBy: 'month' });
+      expect(byMonth.body.totals.orders).toBe(orders);
+      for (const field of [
+        'totalCents',
+        'igvCents',
+        'discountCents',
+        'costCents',
+        'shippedNetCents',
+      ] as const) {
+        expect(sumOf(byMonth.body.rows, field)).toBe(byMonth.body.totals[field]);
+      }
+      const totals = byMonth.body.totals;
+      expect(totals.netCents).toBe(totals.totalCents - totals.igvCents);
+      expect(totals.marginCents).toBe(totals.shippedNetCents - totals.costCents);
+      expect(totals.averageOrderCents).toBe(Math.round(totals.orderTotalCents / orders));
+
+      const byProduct = await http()
+        .get(`/api/v1/reports/sales?${range}&groupBy=product`)
+        .set(manager())
+        .expect(200);
+      expect(sumOf(byProduct.body.rows, 'totalCents')).toBe(totals.totalCents);
+      const totalsInOrder = byProduct.body.rows.map((row: { totalCents: number }) => row.totalCents);
+      expect(totalsInOrder).toEqual([...totalsInOrder].sort((a: number, b: number) => b - a));
+      const byCategory = await http()
+        .get(`/api/v1/reports/sales?${range}&groupBy=category`)
+        .set(manager())
+        .expect(200);
+      expect(sumOf(byCategory.body.rows, 'units')).toBe(totals.units);
+      const byDay = await http().get(`/api/v1/reports/sales?groupBy=day`).set(manager()).expect(200);
+      expect(byDay.body.from).toBe(`${today().slice(0, 7)}-01`);
+
+      const tooLong = await http()
+        .get('/api/v1/reports/sales?from=2024-01-01&to=2025-06-01')
+        .set(manager())
+        .expect(422);
+      expect(tooLong.body.code).toBe('reports.range_too_long');
+      await http().get('/api/v1/reports/sales?groupBy=week').set(manager()).expect(422);
+    });
+
+    it('valorización: actual por categoría y almacén, a una fecha e inventario sin movimiento', async () => {
+      const current = await http().get('/api/v1/reports/inventory-valuation').set(manager()).expect(200);
+      const valued = await prisma().stockValuation.aggregate({
+        where: { quantity: { gt: 0 } },
+        _sum: { totalValueCents: true },
+        _count: true,
+      });
+      expect(current.body).toMatchObject({ date: null, groupBy: 'category' });
+      expect(current.body.total).toMatchObject({
+        valueCents: Number(valued._sum.totalValueCents),
+        skus: valued._count,
+      });
+      expect(sumOf(current.body.rows, 'valueCents')).toBe(current.body.total.valueCents);
+
+      const byWarehouse = await http()
+        .get('/api/v1/reports/inventory-valuation?groupBy=warehouse')
+        .set(manager())
+        .expect(200);
+      expect(byWarehouse.body.rows.length).toBeGreaterThan(0);
+      expect(Math.abs(byWarehouse.body.total.valueCents - current.body.total.valueCents)).toBeLessThanOrEqual(
+        byWarehouse.body.rows.length * valued._count,
+      );
+      const asOfToday = await http()
+        .get(`/api/v1/reports/inventory-valuation?date=${today()}`)
+        .set(manager())
+        .expect(200);
+      expect(asOfToday.body.total.skus).toBe(valued._count);
+      expect(Math.abs(asOfToday.body.total.valueCents - current.body.total.valueCents)).toBeLessThanOrEqual(
+        valued._count,
+      );
+      const before = await http()
+        .get('/api/v1/reports/inventory-valuation?date=2020-01-01')
+        .set(manager())
+        .expect(200);
+      expect(before.body).toMatchObject({ rows: [], total: { valueCents: 0, skus: 0 } });
+      const warehouseAtDate = await http()
+        .get('/api/v1/reports/inventory-valuation?date=2026-01-01&groupBy=warehouse')
+        .set(manager())
+        .expect(422);
+      expect(warehouseAtDate.body.code).toBe('reports.warehouse_needs_current');
+
+      // Todo lo del inventario de prueba entró hoy: nada lleva 30 días sin venderse.
+      const dead = await http().get('/api/v1/reports/dead-stock?days=30').set(manager()).expect(200);
+      expect(dead.body).toMatchObject({ days: 30, items: [], total: 0, valueCents: 0, page: 1 });
+      const invalid = await http().get('/api/v1/reports/dead-stock?days=5').set(manager()).expect(422);
+      expect(invalid.body.code).toBe('reports.invalid_days');
+    });
+
+    it('IGV del periodo: débito de lo emitido menos crédito de lo registrado', async () => {
+      const report = await http().get('/api/v1/reports/igv').set(manager()).expect(200);
+      const period = today().slice(0, 7);
+      expect(report.body).toMatchObject({ period, from: `${period}-01` });
+      const [emitted] = await prisma().$queryRaw<{ igv: bigint | null }[]>`
+        SELECT SUM(CASE WHEN doc_type = 'nota_credito' THEN -igv_cents ELSE igv_cents END) AS igv
+          FROM invoices WHERE to_char(issue_date, 'YYYY-MM') = ${period} AND status NOT IN ('draft', 'rejected')`;
+      const [registered] = await prisma().$queryRaw<{ igv: bigint | null }[]>`
+        SELECT SUM(igv_cents) AS igv FROM supplier_invoices
+         WHERE tax_period = ${period} AND status NOT IN ('draft', 'cancelled')`;
+      const { settlement } = report.body;
+      expect(settlement.debitCents).toBe(Number(emitted!.igv ?? 0n));
+      expect(settlement.creditCents).toBe(Number(registered!.igv ?? 0n));
+      expect(settlement.igvPayableCents - settlement.creditBalanceCents).toBe(
+        settlement.debitCents - settlement.creditCents,
+      );
+      expect(sumOf(report.body.sales, 'igvCents')).toBe(settlement.debitCents);
+      const future = await http().get('/api/v1/reports/igv?period=2099-01').set(manager()).expect(422);
+      expect(future.body.code).toBe('reports.invalid_period');
+    });
+
+    it('mermas y desmedros del año con el límite de 10 UIT', async () => {
+      const report = await http().get('/api/v1/reports/losses').set(manager()).expect(200);
+      const [losses] = await prisma().$queryRaw<{ value: bigint | null }[]>`
+        SELECT SUM(m.total_cost_cents) AS value FROM inventory_documents d
+          JOIN stock_movements m ON m.document_id = d.id
+         WHERE d.type IN ('shrinkage', 'damage', 'theft', 'internal_consumption')
+           AND d.status = 'posted' AND m.direction = 'out'`;
+      expect(report.body).toMatchObject({
+        year: Number(today().slice(0, 4)),
+        totalValueCents: Number(losses!.value ?? 0n),
+        desmedroLimitCents: 5_500_000,
+        notaryRequired: false,
+      });
+      expect(report.body.rows.map((row: { kind: string }) => row.kind)).toEqual([
+        'shrinkage',
+        'damage',
+        'theft',
+        'internal_consumption',
+      ]);
+      expect(
+        report.body.rows.find((row: { kind: string }) => row.kind === 'shrinkage').documents,
+      ).toBeGreaterThan(0);
+      await http().get('/api/v1/reports/losses?year=1990').set(manager()).expect(422);
+    });
+  });
+
   describe('complaints (gestión interna del Libro de Reclamaciones)', () => {
     const prisma = () => app.get(PrismaService);
     const admin = () => ({ Authorization: `Bearer ${adminToken}` });

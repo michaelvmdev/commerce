@@ -222,6 +222,8 @@ Para un e-commerce pequeño los activos son pocos (laptops, estanterías, equipo
 6. Depreciación, provisiones (cobranza dudosa, vacaciones…), **diferencia de cambio**.
 7. Asientos de destino generados.
 8. Liquidación de **IGV** del mes: débito fiscal − crédito fiscal − percepciones − retenciones = IGV a pagar (o saldo a favor). Pago a cuenta de **renta**. Reporte para la declaración mensual.
+
+   > **Implementado (fase 4, `reports`):** `GET /reports/igv?period=YYYY-MM` arma la liquidación simplificada: **débito** = IGV de las boletas, facturas y notas (las de crédito restan) emitidas en el mes, sin borradores ni rechazadas y en soles con su tipo de cambio, con cuántas siguen sin respuesta de SUNAT (la cifra puede cambiar); **crédito** = IGV de las facturas de proveedor registradas en ese periodo tributario (sin borradores ni anuladas). Da IGV a pagar o saldo a favor. **Pendiente:** saldo a favor del mes anterior, percepciones y retenciones, crédito fiscal condicionado a la bancarización y al SIRE, pago a cuenta de renta y el cronograma por último dígito del RUC.
 9. **Cerrar el periodo** (bloqueo). Reabrir solo con permiso y registro.
 
 ### 9.2 Cierre anual

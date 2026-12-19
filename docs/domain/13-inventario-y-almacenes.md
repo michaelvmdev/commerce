@@ -282,6 +282,8 @@ Diseño:
 - El ajuste de salida exige **motivo** y permite **adjuntar** el informe técnico, el acta notarial o la denuncia.
 - Reporte anual de mermas y desmedros por motivo y valor (para el contador y para controlar el umbral de 10 UIT).
 
+> **Implementado (fase 4, `reports`):** `GET /reports/losses?year=` suma las salidas contabilizadas de los documentos `shrinkage` (merma), `damage` (desmedro), `theft` y `internal_consumption` del año (fechas de Lima) a su costo, y compara los desmedros con **10 UIT** (UIT vigente el 1 de enero, de `tax_parameter` `uit`): por encima, `notaryRequired`. `GET /reports/dead-stock?days=` (30–730, por defecto 90) lista lo que tiene stock, entró antes del corte y no se vendió desde entonces, por valor; `GET /reports/inventory-valuation` da la valorización por categoría (actual o al cierre de un día, con el saldo y el promedio del último movimiento) o por almacén (actual). El kardex es `GET /inventory/movements`. **Pendiente:** sobrestock, próximos a vencer, clasificación ABC, los formatos 12.1/13.1 del registro de inventario permanente y la comunicación a SUNAT.
+
 ---
 
 ## 14. Reposición y planificación

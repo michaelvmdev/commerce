@@ -19,6 +19,7 @@ import { IntegrationModule } from './modules/integration/integration.module';
 import { ProductsModule } from './modules/products/products.module';
 import { PayablesModule } from './modules/payables/payables.module';
 import { PurchasingModule } from './modules/purchasing/purchasing.module';
+import { ReportsModule } from './modules/reports/reports.module';
 import { TreasuryModule } from './modules/treasury/treasury.module';
 import { loggerParams } from './shared/infrastructure/http/logger.config';
 import { RateLimitModule } from './shared/infrastructure/rate-limit/rate-limit.module';
@@ -42,6 +43,7 @@ import { SharedModule } from './shared/shared.module';
     PurchasingModule,
     PayablesModule,
     TreasuryModule,
+    ReportsModule,
     ReceivablesModule,
     ComplaintsModule,
     AlertsModule,

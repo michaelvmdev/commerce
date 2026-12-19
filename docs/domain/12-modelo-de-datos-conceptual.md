@@ -122,7 +122,7 @@ erDiagram
 | `billing` | `invoice_series`, `invoice_counters`, `invoices` (boleta/factura/nota de crédito/débito, referencia al original), `invoice_lines` (valor unitario, precio, base, IGV, tipo de afectación, gratuito, valor referencial), `invoice_status_events` (respuestas SUNAT/OSE) |
 | `returns` | `return_receipts`, `return_receipt_items` (inspección, condición, destino de stock) |
 | `complaints` | `complaint_cases`, `complaint_actions` |
-| `reports` | Vistas materializadas: `mv_sales_daily`, `mv_inventory_valuation`, `mv_low_stock`, `mv_igv_period` |
+| `reports` | Vistas materializadas cuando el volumen lo pida: `mv_sales_daily`, `mv_inventory_valuation`, `mv_low_stock`, `mv_igv_period` (hoy, consultas en línea acotadas; doc 11 §7) |
 
 ---
 
