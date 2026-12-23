@@ -128,6 +128,11 @@ const HITS: Record<ErpAlertCode, (ctx: AlertContext) => Prisma.Sql | null> = {
           JOIN bank_statements s ON s.id = l.statement_id
           JOIN company_bank_accounts a ON a.id = s.company_bank_account_id
          WHERE l.status = 'unreconciled'`,
+  'accounting.posting_issues': () => Prisma.sql`
+        SELECT i.id::text AS id,
+               i.reference || ' · ' || i.message AS label,
+               i.first_seen_at AS at
+          FROM posting_issues i`,
   'receivables.settlement_exceptions': () => Prisma.sql`
         SELECT s.id::text AS id,
                s.provider || ' ' || s.external_id || ' · ' || to_char(s.settlement_date, 'DD/MM/YYYY') AS label,

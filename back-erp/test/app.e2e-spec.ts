@@ -5491,6 +5491,983 @@ describe('ERP API (e2e con PostgreSQL real)', () => {
     });
   });
 
+  describe('contabilidad fase A (asientos automáticos, extornos, cierre y exportación)', () => {
+    const prisma = () => app.get(PrismaService);
+    const admin = () => ({ Authorization: `Bearer ${adminToken}` });
+    let accountantToken = '';
+    let buyerToken = '';
+    const accountant = () => ({ Authorization: `Bearer ${accountantToken}` });
+    const currentPeriod = () => limaDate(new Date()).slice(0, 7);
+    type Line = { accountCode: string; debitCents: number; creditCents: number };
+    const sum = (lines: Line[], side: 'debitCents' | 'creditCents') =>
+      lines.reduce((total, line) => total + line[side], 0);
+    const ruleBody = (rule: Record<string, unknown>) => ({
+      code: rule.code,
+      name: rule.name,
+      eventType: rule.eventType,
+      conditions: rule.conditions,
+      journalCode: rule.journalCode,
+      descriptionTemplate: rule.descriptionTemplate,
+      priority: rule.priority,
+      isActive: rule.isActive,
+      validFrom: rule.validFrom,
+      lines: (rule.lines as Record<string, unknown>[]).map(({ lineNumber: _n, ...line }) => ({
+        ...line,
+        accountCode: line.accountCode ?? undefined,
+        determinationKey: line.determinationKey ?? undefined,
+        conditions: line.conditions ?? undefined,
+      })),
+    });
+
+    beforeAll(async () => {
+      const created = await http()
+        .post('/api/v1/users')
+        .set(admin())
+        .send({ email: 'contador@empresa.pe', fullName: 'Ciro Contador', roles: ['accountant'] })
+        .expect(201);
+      const login = await http()
+        .post('/api/v1/auth/login')
+        .send({ email: 'contador@empresa.pe', password: created.body.temporaryPassword })
+        .expect(200);
+      accountantToken = (
+        await http()
+          .post('/api/v1/auth/password')
+          .set({ Authorization: `Bearer ${login.body.accessToken}` })
+          .send({ currentPassword: created.body.temporaryPassword, newPassword: 'el sol sale por el este' })
+          .expect(200)
+      ).body.accessToken;
+      buyerToken = (
+        await http()
+          .post('/api/v1/auth/login')
+          .send({ email: 'compras@empresa.pe', password: 'la llama come pasto en puno' })
+          .expect(200)
+      ).body.accessToken;
+    });
+
+    it('sin la regla de la salida por venta, esas salidas quedan pendientes con el motivo', async () => {
+      await http()
+        .get('/api/v1/accounting/entries')
+        .set({ Authorization: `Bearer ${buyerToken}` })
+        .expect(403);
+      const events = await http().get('/api/v1/accounting/event-types').set(accountant()).expect(200);
+      expect(events.body.map((e: { eventType: string }) => e.eventType)).toContain('inventory.document');
+      const rules = await http()
+        .get('/api/v1/accounting/posting-rules?eventType=inventory.document')
+        .set(accountant())
+        .expect(200);
+      const shipment = rules.body.find((r: { code: string }) => r.code === 'inventory-sale-shipment');
+      expect(shipment).toMatchObject({ journalCode: 'INV', conditions: { documentType: 'sale_shipment' } });
+      await http()
+        .put(`/api/v1/accounting/posting-rules/${shipment.id}`)
+        .set(accountant())
+        .send({ ...ruleBody(shipment), isActive: false })
+        .expect(200);
+
+      const run = await http().post('/api/v1/accounting/generation').set(accountant()).expect(200);
+      expect(run.body.posted).toBeGreaterThan(0);
+      const shipments = await prisma().inventoryDocument.count({
+        where: { type: 'sale_shipment', status: 'posted' },
+      });
+      expect(shipments).toBeGreaterThan(0);
+      const pending = await http().get('/api/v1/accounting/pending').set(accountant()).expect(200);
+      const missing = pending.body.issues.filter(
+        (i: { sourceType: string; code: string }) =>
+          i.sourceType === 'inventory_document' && i.code === 'accounting.rule_missing',
+      );
+      expect(missing).toHaveLength(shipments);
+      expect(missing[0].message).toContain('sale_shipment');
+      const alerts = await http().get('/api/v1/staff-alerts').set(accountant()).expect(200);
+      expect(alerts.body.alerts).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            code: 'accounting.posting_issues',
+            count: shipments,
+            severity: 'warning',
+          }),
+        ]),
+      );
+
+      // Reactivada, la siguiente corrida las contabiliza y limpia los pendientes.
+      await http()
+        .put(`/api/v1/accounting/posting-rules/${shipment.id}`)
+        .set(accountant())
+        .send(ruleBody(shipment))
+        .expect(200);
+      const again = await http().post('/api/v1/accounting/generation').set(accountant()).expect(200);
+      expect(again.body.posted).toBe(shipments);
+      const after = await http().get('/api/v1/accounting/pending').set(accountant()).expect(200);
+      expect(after.body.issues.filter((i: { code: string }) => i.code === 'accounting.rule_missing')).toEqual(
+        [],
+      );
+      // Idempotente: nada nuevo que contabilizar.
+      expect(
+        (await http().post('/api/v1/accounting/generation').set(accountant()).expect(200)).body,
+      ).toMatchObject({
+        posted: 0,
+        reversed: 0,
+      });
+    });
+
+    it('cada documento contabilizado tiene un solo asiento automático que cuadra', async () => {
+      const invoice = await prisma().invoice.findFirstOrThrow({
+        where: { docType: 'boleta', status: { in: ['accepted', 'observed', 'voided'] } },
+        orderBy: { createdAt: 'asc' },
+      });
+      const list = await http()
+        .get(`/api/v1/accounting/entries?sourceType=invoice&sourceId=${invoice.id}`)
+        .set(accountant())
+        .expect(200);
+      expect(list.body).toMatchObject({ total: 1, page: 1 });
+      const detail = await http()
+        .get(`/api/v1/accounting/entries/${list.body.items[0].id}`)
+        .set(accountant())
+        .expect(200);
+      expect(detail.body).toMatchObject({
+        journalCode: 'VEN',
+        status: 'posted',
+        isAutomatic: true,
+        rule: { code: 'sales-invoice' },
+        totalCents: Number(invoice.totalCents),
+      });
+      expect(detail.body.cuo).toMatch(/^VEN\d{6}$/);
+      expect(detail.body.description).toBe(
+        `Venta ${invoice.series}-${invoice.number} · ${invoice.customerName}`,
+      );
+      const lines: (Line & { thirdParty: unknown })[] = detail.body.lines;
+      expect(lines[0]).toMatchObject({ accountCode: '16821', debitCents: Number(invoice.totalCents) });
+      expect(lines[0]!.thirdParty).toMatchObject({ docType: '1', docNumber: invoice.customerDocNumber });
+      expect(lines.find((l) => l.accountCode === '40111')?.creditCents).toBe(Number(invoice.igvCents));
+      expect(sum(lines, 'debitCents')).toBe(sum(lines, 'creditCents'));
+
+      const unbalanced = await prisma().$queryRaw<{ n: bigint }[]>`
+        SELECT COUNT(*) AS n FROM journal_entries e
+         WHERE e.status = 'posted' AND e.total_debit_cents <> e.total_credit_cents`;
+      expect(Number(unbalanced[0]!.n)).toBe(0);
+      const repeated = await prisma().$queryRaw<{ n: bigint }[]>`
+        SELECT COUNT(*) AS n FROM (
+          SELECT source_type, source_id FROM journal_entries
+           WHERE is_automatic AND reversal_of_id IS NULL AND status = 'posted'
+           GROUP BY 1, 2 HAVING COUNT(*) > 1) x`;
+      expect(Number(repeated[0]!.n)).toBe(0);
+
+      const cost = await prisma().journalEntry.findFirstOrThrow({
+        where: { sourceType: 'inventory_document', postingRule: { code: 'inventory-sale-shipment' } },
+        include: { lines: { orderBy: { lineNumber: 'asc' } } },
+      });
+      expect(cost.lines.map((l) => [l.accountCode, l.debitCents > 0n ? 'D' : 'H'])).toEqual([
+        ['6911', 'D'],
+        ['2011', 'H'],
+      ]);
+      await http().get('/api/v1/accounting/entries/no-es-un-id').set(accountant()).expect(404);
+    });
+
+    it('un extorno manual invierte el asiento y la siguiente corrida vuelve a contabilizar el documento', async () => {
+      const original = await prisma().journalEntry.findFirstOrThrow({
+        where: {
+          sourceType: 'inventory_document',
+          status: 'posted',
+          isAutomatic: true,
+          postingRule: { code: 'inventory-sale-shipment' },
+        },
+        include: { lines: true },
+      });
+      await http()
+        .post(`/api/v1/accounting/entries/${original.id}/reversal`)
+        .set(accountant())
+        .send({ reason: 'x' })
+        .expect(422);
+      const reversal = await http()
+        .post(`/api/v1/accounting/entries/${original.id}/reversal`)
+        .set(accountant())
+        .send({ reason: 'Costo con la regla equivocada' })
+        .expect(201);
+      expect(reversal.body.cuo).toMatch(/^INV\d{6}$/);
+      expect(reversal.body.cuo).not.toBe(original.cuo);
+      const reversed = await http()
+        .get(`/api/v1/accounting/entries/${reversal.body.id}`)
+        .set(accountant())
+        .expect(200);
+      expect(reversed.body).toMatchObject({
+        reversalOfId: original.id,
+        description: `Extorno de ${original.cuo}: Costo con la regla equivocada`,
+        postedBy: 'Ciro Contador',
+      });
+      const debitOf = (code: string) => original.lines.find((l) => l.accountCode === code)!.debitCents;
+      expect(reversed.body.lines.find((l: Line) => l.accountCode === '2011').debitCents).toBe(
+        Number(original.lines.find((l) => l.accountCode === '2011')!.creditCents),
+      );
+      expect(debitOf('6911')).toBeGreaterThan(0n);
+
+      const again = await http()
+        .post(`/api/v1/accounting/entries/${original.id}/reversal`)
+        .set(accountant())
+        .send({ reason: 'Otra vez' })
+        .expect(409);
+      expect(again.body.code).toBe('accounting.entry_already_reversed');
+      const ofReversal = await http()
+        .post(`/api/v1/accounting/entries/${reversal.body.id}/reversal`)
+        .set(accountant())
+        .send({ reason: 'Extornar el extorno' })
+        .expect(422);
+      expect(ofReversal.body.code).toBe('accounting.entry_is_reversal');
+
+      const run = await http().post('/api/v1/accounting/generation').set(accountant()).expect(200);
+      expect(run.body.posted).toBe(1);
+      const entries = await http()
+        .get(`/api/v1/accounting/entries?sourceType=inventory_document&sourceId=${original.sourceId}`)
+        .set(accountant())
+        .expect(200);
+      expect(entries.body.items.map((e: { status: string }) => e.status).sort()).toEqual([
+        'posted',
+        'posted',
+        'reversed',
+      ]);
+    });
+
+    it('el plan de cuentas, las reglas y las determinaciones son configuración validada', async () => {
+      const created = await http()
+        .post('/api/v1/accounting/accounts')
+        .set(accountant())
+        .send({ code: '6392', name: 'Seguros', parentCode: '639' })
+        .expect(201);
+      expect(created.body).toMatchObject({
+        code: '6392',
+        level: 3,
+        element: 6,
+        nature: 'debit',
+        isPostable: true,
+      });
+      await http()
+        .post('/api/v1/accounting/accounts')
+        .set(accountant())
+        .send({ code: '6392', name: 'Seguros', parentCode: '639' })
+        .expect(409);
+      const withEntries = await http()
+        .post('/api/v1/accounting/accounts')
+        .set(accountant())
+        .send({ code: '20111', name: 'Mercaderías Lima', parentCode: '2011' })
+        .expect(422);
+      expect(withEntries.body.code).toBe('accounting.parent_has_entries');
+      await http()
+        .put('/api/v1/accounting/accounts/6392')
+        .set(accountant())
+        .send({ name: 'Seguros generales', isActive: true })
+        .expect(200);
+      const accounts = await http()
+        .get('/api/v1/accounting/accounts?q=639&postable=true')
+        .set(accountant())
+        .expect(200);
+      expect(accounts.body.items.map((a: { code: string }) => a.code)).toEqual(['6391', '6392', '6399']);
+      expect(
+        (await http().get('/api/v1/accounting/accounts?q=2011').set(accountant()).expect(200)).body.items[0],
+      ).toMatchObject({ code: '2011', hasEntries: true });
+
+      const rule = {
+        code: 'bank-concepts-insurance',
+        name: 'Prueba',
+        eventType: 'bank.concepts',
+        journalCode: 'CAJ',
+        validFrom: '2027-01-01',
+        lines: [
+          { side: 'debit', accountCode: '6392', amountSource: 'items.amountCents' },
+          { side: 'credit', determinationKey: 'bank', amountSource: 'items.amountCents' },
+        ],
+      };
+      const header = await http()
+        .post('/api/v1/accounting/posting-rules')
+        .set(accountant())
+        .send(rule)
+        .expect(201);
+      await http().post('/api/v1/accounting/posting-rules').set(accountant()).send(rule).expect(409);
+      const immutable = await http()
+        .put(`/api/v1/accounting/posting-rules/${header.body.id}`)
+        .set(accountant())
+        .send({ ...rule, eventType: 'detraction.deposited' })
+        .expect(422);
+      expect(immutable.body.code).toBe('accounting.rule_immutable');
+      const header63 = await http()
+        .post('/api/v1/accounting/posting-rules')
+        .set(accountant())
+        .send({
+          ...rule,
+          code: 'bank-concepts-header',
+          lines: [{ ...rule.lines[0], accountCode: '63' }, rule.lines[1]],
+        })
+        .expect(422);
+      expect(header63.body.code).toBe('accounting.invalid_rule');
+      await http()
+        .post('/api/v1/accounting/posting-rules')
+        .set({ Authorization: `Bearer ${buyerToken}` })
+        .send(rule)
+        .expect(403);
+
+      const determination = await http()
+        .post('/api/v1/accounting/account-determinations')
+        .set(accountant())
+        .send({
+          key: 'bank_concept',
+          dimensions: { matchType: 'insurance' },
+          accountCode: '6392',
+          validFrom: '2027-01-01',
+        })
+        .expect(201);
+      await http()
+        .put(`/api/v1/accounting/account-determinations/${determination.body.id}`)
+        .set(accountant())
+        .send({
+          key: 'bank_concept',
+          dimensions: { matchType: 'insurance' },
+          accountCode: '63',
+          validFrom: '2027-01-01',
+        })
+        .expect(422);
+      const determinations = await http()
+        .get('/api/v1/accounting/account-determinations?key=bank_concept')
+        .set(accountant())
+        .expect(200);
+      expect(determinations.body.map((d: { accountCode: string }) => d.accountCode)).toEqual(
+        expect.arrayContaining(['6391', '6412', '6392']),
+      );
+      const audit = await prisma().auditLog.count({ where: { action: { startsWith: 'accounting.' } } });
+      expect(audit).toBeGreaterThanOrEqual(5);
+    });
+
+    it('consultas con filtros, valores opcionales y lo que no existe', async () => {
+      const get = (url: string, status = 200) => http().get(url).set(accountant()).expect(status);
+      const all = await get('/api/v1/accounting/entries');
+      expect(all.body.total).toBeGreaterThan(0);
+      const sale = all.body.items.find((e: { journalCode: string }) => e.journalCode === 'VEN');
+      const period = sale.date.slice(0, 7);
+      const filtered = await get(
+        `/api/v1/accounting/entries?period=${period}&journalCode=VEN&accountCode=16821&q=${sale.cuo}`,
+      );
+      expect(filtered.body.items.map((e: { id: string }) => e.id)).toEqual([sale.id]);
+      expect((await get(`/api/v1/accounting/entries?year=${period.slice(0, 4)}`)).body.total).toBeGreaterThan(
+        0,
+      );
+      await get('/api/v1/accounting/entries?period=2026-00', 422);
+
+      const grouping = await get('/api/v1/accounting/accounts?postable=false&pageSize=100');
+      expect(grouping.body.items.every((a: { isPostable: boolean }) => !a.isPostable)).toBe(true);
+      expect((await get('/api/v1/accounting/accounts')).body.total).toBeGreaterThan(grouping.body.total);
+      expect((await get('/api/v1/accounting/posting-rules')).body.length).toBeGreaterThanOrEqual(12);
+      expect((await get('/api/v1/accounting/account-determinations')).body.length).toBeGreaterThan(5);
+      expect((await get('/api/v1/accounting/periods?year=2031')).body).toEqual([]);
+      const noPeriod = await http()
+        .post('/api/v1/accounting/periods/2025-03/close')
+        .set(accountant())
+        .send({})
+        .expect(404);
+      expect(noPeriod.body.code).toBe('accounting.period_not_found');
+
+      const missing = '0193a1b2-c3d4-7e5f-8a6b-00000000dead';
+      expect((await get(`/api/v1/accounting/entries/${missing}`, 404)).body.code).toBe(
+        'accounting.entry_not_found',
+      );
+      await http()
+        .post(`/api/v1/accounting/entries/${missing}/reversal`)
+        .set(accountant())
+        .send({ reason: 'No existe' })
+        .expect(404);
+      await http()
+        .put('/api/v1/accounting/accounts/99999')
+        .set(accountant())
+        .send({ name: 'Nada', isActive: true })
+        .expect(404);
+      const rule = {
+        code: 'bank-concepts-usd',
+        name: 'Conceptos en dólares',
+        eventType: 'bank.concepts',
+        conditions: { currency: 'USD' },
+        journalCode: 'CAJ',
+        validFrom: '2027-01-01',
+        validTo: '2027-12-31',
+        lines: [
+          {
+            side: 'debit',
+            determinationKey: 'bank_concept',
+            amountSource: 'items.amountCents',
+            conditions: { currency: 'USD' },
+            withCostCenter: true,
+          },
+          { side: 'credit', determinationKey: 'bank', amountSource: 'items.amountCents', withParty: true },
+        ],
+      };
+      await http()
+        .put(`/api/v1/accounting/posting-rules/${missing}`)
+        .set(accountant())
+        .send(rule)
+        .expect(404);
+      const created = await http()
+        .post('/api/v1/accounting/posting-rules')
+        .set(accountant())
+        .send(rule)
+        .expect(201);
+      const saved = (await get('/api/v1/accounting/posting-rules?eventType=bank.concepts')).body.find(
+        (r: { id: string }) => r.id === created.body.id,
+      );
+      expect(saved).toMatchObject({
+        conditions: { currency: 'USD' },
+        validTo: '2027-12-31',
+        lines: [
+          { lineNumber: 1, conditions: { currency: 'USD' }, withCostCenter: true, withParty: false },
+          { lineNumber: 2, conditions: null, withCostCenter: false, withParty: true },
+        ],
+      });
+      const determination = {
+        key: 'bank',
+        accountCode: '1041',
+        validFrom: '2027-01-01',
+        validTo: '2027-06-30',
+      };
+      await http()
+        .put(`/api/v1/accounting/account-determinations/${missing}`)
+        .set(accountant())
+        .send(determination)
+        .expect(404);
+      const madeDetermination = await http()
+        .post('/api/v1/accounting/account-determinations')
+        .set(accountant())
+        .send({ ...determination, priority: -1 })
+        .expect(201);
+      expect(
+        (await get('/api/v1/accounting/account-determinations?key=bank')).body.find(
+          (d: { id: string }) => d.id === madeDetermination.body.id,
+        ),
+      ).toMatchObject({ dimensions: {}, validTo: '2027-06-30', priority: -1 });
+    });
+
+    it('el mes se cierra sin pendientes, bloquea asientos y solo admin lo reabre con motivo', async () => {
+      const notOver = await http()
+        .post(`/api/v1/accounting/periods/${currentPeriod()}/close`)
+        .set(accountant())
+        .send({})
+        .expect(422);
+      expect(notOver.body.code).toBe('accounting.period_not_over');
+      await http().post('/api/v1/accounting/periods/2026-13/close').set(accountant()).send({}).expect(422);
+
+      // Un mes ya terminado sin nada pendiente (el ejercicio 2026 viene en la semilla).
+      const year = 2026;
+      let month = 0;
+      for (let m = 1; m <= 12 && `${year}-${String(m).padStart(2, '0')}` < currentPeriod(); m += 1) {
+        const pending = await http()
+          .get(`/api/v1/accounting/pending?period=${year}-${String(m).padStart(2, '0')}`)
+          .set(accountant())
+          .expect(200);
+        if (pending.body.issues.length === 0 && pending.body.waiting.length === 0) {
+          month = m;
+          break;
+        }
+      }
+      expect(month).toBeGreaterThan(0);
+      const period = `${year}-${String(month).padStart(2, '0')}`;
+      expect(
+        (
+          await http()
+            .post(`/api/v1/accounting/periods/${period}/close`)
+            .set(accountant())
+            .send({ notes: 'Revisado con el contador' })
+            .expect(200)
+        ).body,
+      ).toEqual({ period });
+      const twice = await http()
+        .post(`/api/v1/accounting/periods/${period}/close`)
+        .set(accountant())
+        .send({})
+        .expect(409);
+      expect(twice.body.code).toBe('accounting.period_closed');
+      const periods = await http()
+        .get(`/api/v1/accounting/periods?year=${year}`)
+        .set(accountant())
+        .expect(200);
+      expect(periods.body.find((p: { month: number }) => p.month === month)).toMatchObject({
+        status: 'closed',
+        closedBy: 'Ciro Contador',
+      });
+
+      await http()
+        .post(`/api/v1/accounting/periods/${period}/reopen`)
+        .set(accountant())
+        .send({ reason: 'Factura tardía' })
+        .expect(403);
+      const noReason = await http()
+        .post(`/api/v1/accounting/periods/${period}/reopen`)
+        .set(admin())
+        .send({ reason: ' ' })
+        .expect(422);
+      expect(noReason.body.code).toBe('accounting.reason_required');
+      await http()
+        .post(`/api/v1/accounting/periods/${period}/reopen`)
+        .set(admin())
+        .send({ reason: 'Factura tardía del proveedor' })
+        .expect(200);
+      const audit = await prisma().auditLog.findFirstOrThrow({
+        where: { action: 'accounting.period_reopened' },
+        orderBy: { occurredAt: 'desc' },
+      });
+      expect(audit.after).toMatchObject({ period, reason: 'Factura tardía del proveedor' });
+    });
+
+    const manualLine = (accountCode: string, debitCents: number, creditCents: number, extra = {}) => ({
+      accountCode,
+      debitCents,
+      creditCents,
+      ...extra,
+    });
+    const approve = async (entry: { approvalRequestId: string }) => {
+      const request = await http()
+        .get(`/api/v1/approvals/requests/${entry.approvalRequestId}`)
+        .set(admin())
+        .expect(200);
+      return http()
+        .post(`/api/v1/approvals/requests/${entry.approvalRequestId}/approve`)
+        .set(admin())
+        .send({ version: request.body.version, comment: 'Revisado' });
+    };
+    const manualOf = async (id: string) =>
+      (await http().get(`/api/v1/accounting/manual-entries/${id}`).set(accountant()).expect(200)).body;
+    async function settled(id: string, done: (entry: { status: string }) => boolean) {
+      for (let attempt = 0; attempt < 50; attempt += 1) {
+        const entry = await manualOf(id);
+        if (done(entry)) return entry;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      return manualOf(id);
+    }
+
+    it('un asiento manual lo aprueba otra persona y recién entonces se contabiliza', async () => {
+      const invalid = await http()
+        .post('/api/v1/accounting/manual-entries')
+        .set(accountant())
+        .send({
+          kind: 'manual',
+          date: '2026-11-30',
+          description: 'Provisión que no cuadra',
+          lines: [manualLine('6211', 1000, 0), manualLine('4111', 0, 900)],
+        })
+        .expect(422);
+      expect(invalid.body).toMatchObject({
+        code: 'accounting.invalid_manual_entry',
+        details: { debitCents: 1000, creditCents: 900 },
+      });
+      await http()
+        .post('/api/v1/accounting/manual-entries')
+        .set({ Authorization: `Bearer ${buyerToken}` })
+        .send({})
+        .expect(403);
+
+      const created = await http()
+        .post('/api/v1/accounting/manual-entries')
+        .set(accountant())
+        .send({
+          kind: 'manual',
+          date: '2026-11-30',
+          description: 'Saldo en dólares por regularizar',
+          lines: [
+            manualLine('1041', 37000, 0, {
+              currency: 'USD',
+              foreignAmountCents: 10000,
+              exchangeRate: '3.70',
+            }),
+            manualLine('5911', 0, 37000, { description: 'Contrapartida' }),
+          ],
+        })
+        .expect(201);
+      expect(created.body).toMatchObject({
+        code: expect.stringMatching(/^AM-\d{6}$/),
+        status: 'draft',
+        journalCode: 'GEN',
+        totalCents: 37000,
+        createdByName: 'Ciro Contador',
+        version: 0,
+      });
+      const id = created.body.id as string;
+      const edited = await http()
+        .put(`/api/v1/accounting/manual-entries/${id}`)
+        .set(accountant())
+        .send({
+          version: 0,
+          kind: 'manual',
+          date: '2026-11-30',
+          description: 'Saldo en dólares del banco por regularizar',
+          lines: created.body.lines,
+        })
+        .expect(200);
+      expect(edited.body).toMatchObject({
+        version: 1,
+        description: 'Saldo en dólares del banco por regularizar',
+      });
+      const stale = await http()
+        .post(`/api/v1/accounting/manual-entries/${id}/submit`)
+        .set(accountant())
+        .send({ version: 0 })
+        .expect(409);
+      expect(stale.body.code).toBe('accounting.version_mismatch');
+
+      const submitted = await http()
+        .post(`/api/v1/accounting/manual-entries/${id}/submit`)
+        .set(accountant())
+        .send({ version: 1 })
+        .expect(200);
+      expect(submitted.body).toMatchObject({
+        status: 'pending_approval',
+        approvalRequestId: expect.any(String),
+      });
+      // Quien registra no aprueba (el contador ni siquiera decide aprobaciones).
+      await http()
+        .post(`/api/v1/approvals/requests/${submitted.body.approvalRequestId}/approve`)
+        .set(accountant())
+        .send({ version: 0 })
+        .expect(403);
+      const notDraft = await http()
+        .put(`/api/v1/accounting/manual-entries/${id}`)
+        .set(accountant())
+        .send({
+          version: 2,
+          kind: 'manual',
+          date: '2026-11-30',
+          description: 'Otro cambio',
+          lines: created.body.lines,
+        })
+        .expect(409);
+      expect(notDraft.body.code).toBe('accounting.manual_entry_not_draft');
+      const notCancellable = await http()
+        .post(`/api/v1/accounting/manual-entries/${id}/cancel`)
+        .set(accountant())
+        .send({ version: 2, reason: 'Ya no va' })
+        .expect(409);
+      expect(notCancellable.body.code).toBe('accounting.manual_entry_not_cancellable');
+
+      expect((await approve(submitted.body)).status).toBe(200);
+      const posted = await settled(id, (entry) => entry.status === 'posted');
+      expect(posted).toMatchObject({ status: 'posted', cuo: expect.stringMatching(/^GEN\d{6}$/) });
+      const journal = await prisma().journalEntry.findUniqueOrThrow({
+        where: { id: posted.journalEntryId },
+        include: { lines: { orderBy: { lineNumber: 'asc' } } },
+      });
+      expect(journal).toMatchObject({
+        status: 'posted',
+        isAutomatic: false,
+        sourceType: 'manual_journal_entry',
+        sourceId: id,
+        totalDebitCents: 37000n,
+      });
+      expect(journal.lines[0]).toMatchObject({ currency: 'USD', foreignAmountCents: 10000n });
+      const users = await prisma().user.findMany({
+        where: { email: { in: ['contador@empresa.pe'] } },
+        select: { id: true },
+      });
+      expect(journal.createdByUserId).toBe(users[0]!.id);
+      expect(journal.postedByUserId).not.toBe(users[0]!.id);
+      const again = await http()
+        .post(`/api/v1/accounting/manual-entries/${id}/post`)
+        .set(accountant())
+        .send({ version: posted.version })
+        .expect(409);
+      expect(again.body.code).toBe('accounting.manual_entry_posted');
+
+      // Quien lo registra no lo aprueba aunque tenga el permiso de decidir.
+      const own = await http()
+        .post('/api/v1/accounting/manual-entries')
+        .set(admin())
+        .send({
+          kind: 'manual',
+          date: '2026-11-30',
+          description: 'Ajuste del administrador',
+          lines: [manualLine('6211', 100, 0), manualLine('4111', 0, 100)],
+        })
+        .expect(201);
+      const ownSubmitted = await http()
+        .post(`/api/v1/accounting/manual-entries/${own.body.id}/submit`)
+        .set(admin())
+        .send({ version: 0 })
+        .expect(200);
+      const ownDecision = await approve(ownSubmitted.body);
+      expect(ownDecision.status).toBe(403);
+      expect(ownDecision.body.code).toBe('approvals.own_request');
+      const request = await http()
+        .get(`/api/v1/approvals/requests/${ownSubmitted.body.approvalRequestId}`)
+        .set(admin())
+        .expect(200);
+      await http()
+        .post(`/api/v1/approvals/requests/${ownSubmitted.body.approvalRequestId}/cancel`)
+        .set(admin())
+        .send({ version: request.body.version, reason: 'Lo registra el contador' })
+        .expect(200);
+      const back = await settled(own.body.id, (entry) => entry.status === 'draft');
+      expect(back).toMatchObject({ status: 'draft', statusReason: 'Solicitud retirada' });
+      const cancelled = await http()
+        .post(`/api/v1/accounting/manual-entries/${own.body.id}/cancel`)
+        .set(admin())
+        .send({ version: back.version, reason: 'Lo registra el contador' })
+        .expect(200);
+      expect(cancelled.body).toMatchObject({ status: 'cancelled', statusReason: 'Lo registra el contador' });
+
+      const list = await http()
+        .get('/api/v1/accounting/manual-entries?status=posted&kind=manual')
+        .set(accountant())
+        .expect(200);
+      expect(list.body.items.map((e: { id: string }) => e.id)).toContain(id);
+      await http().get('/api/v1/accounting/manual-entries/no-es-uuid').set(accountant()).expect(404);
+    });
+
+    it('el resumen de planilla y los saldos de apertura se importan desde la plantilla CSV', async () => {
+      const template = await http()
+        .get('/api/v1/accounting/manual-entries/template')
+        .set(accountant())
+        .expect(200);
+      expect(template.text.startsWith('\uFEFFcuenta,debe,haber')).toBe(true);
+      const payroll = [
+        'cuenta;debe;haber;centro_costo;glosa',
+        '6211;12.000,00;;ADM;Sueldos de noviembre',
+        '6271;1.080,00;;ADM;ESSALUD',
+        '4031;;1.080,00;;ESSALUD por pagar',
+        '4171;;1.560,00;;AFP y ONP',
+        '4111;;10.440,00;;Neto por pagar',
+      ].join('\r\n');
+      const imported = await http()
+        .post('/api/v1/accounting/manual-entries/import')
+        .set(accountant())
+        .field('kind', 'payroll')
+        .field('date', '2026-11-30')
+        .field('description', 'Planilla de noviembre')
+        .attach('file', Buffer.from(payroll, 'utf8'), { filename: 'planilla.csv', contentType: 'text/csv' })
+        .expect(201);
+      expect(imported.body).toMatchObject({ kind: 'payroll', status: 'draft', totalCents: 1_308_000 });
+      expect(imported.body.lines).toHaveLength(5);
+      expect(imported.body.lines[0].costCenterId).toEqual(expect.any(String));
+      const badRows = await http()
+        .post('/api/v1/accounting/manual-entries/import')
+        .set(accountant())
+        .field('kind', 'payroll')
+        .field('date', '2026-11-30')
+        .field('description', 'Planilla con errores')
+        .attach('file', Buffer.from('cuenta,debe,centro_costo\r\n6211,abc,NOPE\r\n', 'utf8'), 'planilla.csv')
+        .expect(422);
+      expect(badRows.body.details.rows).toHaveLength(2);
+
+      // Rechazada vuelve a borrador con el motivo; se corrige y se vuelve a enviar.
+      const sent = await http()
+        .post(`/api/v1/accounting/manual-entries/${imported.body.id}/submit`)
+        .set(accountant())
+        .send({ version: 0 })
+        .expect(200);
+      const request = await http()
+        .get(`/api/v1/approvals/requests/${sent.body.approvalRequestId}`)
+        .set(admin())
+        .expect(200);
+      expect(request.body).toMatchObject({ documentType: 'manual_journal_entry', amountCents: 1_308_000 });
+      await http()
+        .post(`/api/v1/approvals/requests/${sent.body.approvalRequestId}/reject`)
+        .set(admin())
+        .send({ version: request.body.version, comment: 'Falta la renta de quinta' })
+        .expect(200);
+      const rejected = await settled(imported.body.id, (entry) => entry.status === 'draft');
+      expect(rejected.statusReason).toBe('Rechazado: Falta la renta de quinta');
+      const resent = await http()
+        .post(`/api/v1/accounting/manual-entries/${imported.body.id}/submit`)
+        .set(accountant())
+        .send({ version: rejected.version })
+        .expect(200);
+      expect((await approve(resent.body)).status).toBe(200);
+      expect((await settled(imported.body.id, (entry) => entry.status === 'posted')).cuo).toMatch(/^GEN/);
+
+      const opening = await http()
+        .post('/api/v1/accounting/manual-entries/import')
+        .set(accountant())
+        .field('kind', 'opening')
+        .field('date', '2026-03-15')
+        .field('description', 'Saldos de apertura del ejercicio')
+        .attach(
+          'file',
+          Buffer.from('cuenta,debe,haber\r\n1041,5000.00,\r\n5911,,5000.00\r\n', 'utf8'),
+          'apertura.csv',
+        )
+        .expect(201);
+      expect(opening.body).toMatchObject({ kind: 'opening', journalCode: 'APE', date: '2026-01-01' });
+      const openingSent = await http()
+        .post(`/api/v1/accounting/manual-entries/${opening.body.id}/submit`)
+        .set(accountant())
+        .send({ version: 0 })
+        .expect(200);
+      expect((await approve(openingSent.body)).status).toBe(200);
+      const openingPosted = await settled(opening.body.id, (entry) => entry.status === 'posted');
+      expect(openingPosted.cuo).toMatch(/^APE/);
+      const entry = await prisma().journalEntry.findUniqueOrThrow({
+        where: { id: openingPosted.journalEntryId },
+        include: { period: true },
+      });
+      expect(entry.period).toMatchObject({ fiscalYear: 2026, month: 0 });
+    });
+
+    it('la diferencia de cambio lleva los saldos en dólares al tipo de cierre y la lista de cierre lo controla', async () => {
+      await prisma().exchangeRate.upsert({
+        where: {
+          date_currency_source: { date: new Date('2026-11-30T00:00:00Z'), currency: 'USD', source: 'sbs' },
+        },
+        create: {
+          date: new Date('2026-11-30T00:00:00Z'),
+          currency: 'USD',
+          source: 'sbs',
+          buy: '3.800000',
+          sell: '3.820000',
+        },
+        update: { buy: '3.800000', sell: '3.820000' },
+      });
+      const before = await http()
+        .get('/api/v1/accounting/periods/2026-11/checklist')
+        .set(accountant())
+        .expect(200);
+      expect(before.body.items.map((item: { code: string }) => item.code)).toEqual([
+        'pending_postings',
+        'manual_entries',
+        'fx_revaluation',
+        'daily_sales_closings',
+        'bank_reconciliation',
+        'inventory_ledger',
+        'bridge_accounts',
+      ]);
+      expect(
+        before.body.items.find((item: { code: string }) => item.code === 'fx_revaluation'),
+      ).toMatchObject({
+        blocking: true,
+        status: 'failed',
+      });
+      const notOver = await http()
+        .post(`/api/v1/accounting/periods/${currentPeriod()}/fx-revaluation`)
+        .set(accountant())
+        .expect(422);
+      expect(notOver.body.code).toBe('accounting.period_not_over');
+
+      const run = await http()
+        .post('/api/v1/accounting/periods/2026-11/fx-revaluation')
+        .set(accountant())
+        .expect(200);
+      expect(run.body).toMatchObject({
+        entryId: expect.any(String),
+        cuo: expect.stringMatching(/^GEN/),
+        lines: expect.any(Number),
+        rate: { date: '2026-11-30', source: 'sbs', buy: '3.800000', sell: '3.820000' },
+      });
+      const rows = await prisma().fxRevaluation.findMany({ where: { journalEntryId: run.body.entryId } });
+      expect(rows.length).toBe(run.body.lines);
+      expect(rows.find((row) => row.accountCode === '1041')).toMatchObject({ rate: expect.anything() });
+      expect(rows.find((row) => row.accountCode === '1041')!.rate.toFixed(2)).toBe('3.80');
+      const fxEntry = await prisma().journalEntry.findUniqueOrThrow({ where: { id: run.body.entryId } });
+      expect(fxEntry).toMatchObject({ status: 'posted', sourceType: 'fx_revaluation', isAutomatic: false });
+      expect(fxEntry.totalDebitCents).toBe(fxEntry.totalCreditCents);
+
+      const twice = await http()
+        .post('/api/v1/accounting/periods/2026-11/fx-revaluation')
+        .set(accountant())
+        .expect(200);
+      expect(twice.body).toMatchObject({ entryId: null, lines: 0 });
+      const after = await http()
+        .get('/api/v1/accounting/periods/2026-11/checklist')
+        .set(accountant())
+        .expect(200);
+      const items = after.body.items as { code: string; blocking: boolean; status: string }[];
+      expect(items.find((item) => item.code === 'fx_revaluation')?.status).toBe('ok');
+      expect(items.find((item) => item.code === 'manual_entries')?.status).toBe('ok');
+      await http().get('/api/v1/accounting/periods/2026-00/checklist').set(accountant()).expect(422);
+
+      // Sin bloqueantes, el mes se cierra aceptando las advertencias con una explicación.
+      const blocking = items.filter((item) => item.blocking && item.status === 'failed');
+      const warnings = items.filter((item) => !item.blocking && item.status === 'failed');
+      if (blocking.length > 0) {
+        const refused = await http()
+          .post('/api/v1/accounting/periods/2026-11/close')
+          .set(accountant())
+          .send({ notes: 'Cierre de noviembre revisado' })
+          .expect(422);
+        expect(refused.body.code).toBe('accounting.period_has_pending');
+        return;
+      }
+      if (warnings.length > 0) {
+        const short = await http()
+          .post('/api/v1/accounting/periods/2026-11/close')
+          .set(accountant())
+          .send({ notes: 'ok' })
+          .expect(422);
+        expect(short.body.code).toBe('accounting.closing_notes_required');
+      }
+      await http()
+        .post('/api/v1/accounting/periods/2026-11/close')
+        .set(accountant())
+        .send({ notes: 'Cierre de noviembre revisado con el contador' })
+        .expect(200);
+      const stored = await prisma().closingChecklistItem.findMany({
+        where: { period: { fiscalYear: 2026, month: 11 } },
+      });
+      expect(stored).toHaveLength(7);
+      expect(stored.filter((item) => item.status === 'acknowledged')).toHaveLength(warnings.length);
+      const closedRevaluation = await http()
+        .post('/api/v1/accounting/periods/2026-11/fx-revaluation')
+        .set(accountant())
+        .expect(409);
+      expect(closedRevaluation.body.code).toBe('accounting.period_closed');
+      await http()
+        .post('/api/v1/accounting/periods/2026-11/reopen')
+        .set(admin())
+        .send({ reason: 'Se reabre para las pruebas siguientes' })
+        .expect(200);
+    });
+
+    it('balance de comprobación y libro diario en CSV para el contador', async () => {
+      const period = currentPeriod();
+      const balance = await http()
+        .get(`/api/v1/accounting/trial-balance?period=${period}`)
+        .set(accountant())
+        .expect(200);
+      expect(balance.body.rows.length).toBeGreaterThan(0);
+      expect(balance.body.totals.debitCents).toBe(balance.body.totals.creditCents);
+      for (const row of balance.body.rows) {
+        expect(row.closingCents).toBe(row.openingCents + row.debitCents - row.creditCents);
+      }
+      const csv = await http()
+        .get(`/api/v1/accounting/exports/journal?period=${period}`)
+        .set(accountant())
+        .expect(200);
+      expect(csv.headers['content-type']).toContain('text/csv');
+      const text = csv.text;
+      expect(text.startsWith('\uFEFFperiodo;diario;numero;cuo;fecha;glosa;linea;cuenta')).toBe(true);
+      const [year, month] = period.split('-').map(Number);
+      const lines = await prisma().journalEntryLine.count({
+        where: {
+          entry: { status: { in: ['posted', 'reversed'] }, period: { fiscalYear: year!, month: month! } },
+        },
+      });
+      expect(text.trim().split('\r\n')).toHaveLength(lines + 1);
+      await http().get('/api/v1/accounting/trial-balance?period=2026-1').set(accountant()).expect(422);
+    });
+
+    it('Vercel Cron genera con el secreto y los pendientes aparecen como aviso', async () => {
+      await http().get('/api/v1/internal/accounting/generate').expect(401);
+      const run = await http()
+        .get('/api/v1/internal/accounting/generate')
+        .set({ Authorization: `Bearer ${CRON_SECRET}` })
+        .expect(200);
+      expect(run.body).toMatchObject({ posted: 0, reversed: 0 });
+      const issues = await prisma().postingIssue.count();
+      const alerts = await http().get('/api/v1/staff-alerts').set(accountant()).expect(200);
+      const alert = alerts.body.alerts.find((a: { code: string }) => a.code === 'accounting.posting_issues');
+      // Con la semilla, todo lo que dejaron las demás secciones se contabilizó sin pendientes.
+      expect(issues).toBe(0);
+      expect(alert).toBeUndefined();
+      const kinds = await prisma().$queryRaw<{ source_type: string }[]>`
+        SELECT DISTINCT source_type FROM journal_entries WHERE is_automatic ORDER BY 1`;
+      expect(kinds.map((k) => k.source_type)).toEqual([
+        'bank_statement_line',
+        'detraction',
+        'inventory_document',
+        'invoice',
+        'psp_settlement',
+        'supplier_invoice',
+        'supplier_payment',
+      ]);
+    });
+  });
+
   describe('límite por IP', () => {
     it('bloquea el login del personal tras 10 intentos desde la misma IP (la que informa el BFF)', async () => {
       const tryLogin = (ip: string, secret = BFF_PROXY_SECRET) =>

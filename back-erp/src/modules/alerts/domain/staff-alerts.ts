@@ -163,6 +163,14 @@ export const ERP_ALERT_RULES = [
     many: 'movimientos del banco sin conciliar',
   },
   {
+    code: 'accounting.posting_issues',
+    severity: 'warning',
+    permission: 'erp:accounting.post',
+    scope: 'shared',
+    one: 'documento que no se pudo contabilizar',
+    many: 'documentos que no se pudieron contabilizar',
+  },
+  {
     code: 'integration.outbox_parked',
     severity: 'critical',
     permission: 'erp:settings.manage',

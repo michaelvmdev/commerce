@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { LoggerModule } from 'nestjs-pino';
 import { AppConfig } from './config/app-config';
+import { AccountingModule } from './modules/accounting/accounting.module';
 import { AlertsModule } from './modules/alerts/alerts.module';
 import { ApprovalsModule } from './modules/approvals/approvals.module';
 import { FilesModule } from './modules/files/files.module';
@@ -44,6 +45,7 @@ import { SharedModule } from './shared/shared.module';
     PayablesModule,
     TreasuryModule,
     ReportsModule,
+    AccountingModule,
     ReceivablesModule,
     ComplaintsModule,
     AlertsModule,

@@ -91,6 +91,8 @@ model Account {
   isMonetary         Boolean       @default(false) @map("is_monetary")
   currency           String?       @db.Char(3)
   isActive           Boolean       @default(true) @map("is_active")
+  /// Cuenta puente (por identificar, transitoria): debe quedar en cero al cierre (doc 16 §12).
+  isBridge           Boolean       @default(false) @map("is_bridge")
 
   parent                 Account?                  @relation("AccountTree", fields: [parentCode], references: [code])
   children               Account[]                 @relation("AccountTree")
@@ -150,8 +152,9 @@ model Journal {
   sunatBookCode String? @map("sunat_book_code") @db.VarChar(10)
   isActive      Boolean @default(true) @map("is_active")
 
-  entries JournalEntry[]
-  rules   PostingRule[]
+  entries       JournalEntry[]
+  rules         PostingRule[]
+  manualEntries ManualJournalEntry[]
 
   @@map("journals")
 }
@@ -200,12 +203,48 @@ model JournalEntry {
   lines          JournalEntryLine[]
   depreciations  DepreciationEntry[]
   fxRevaluations FxRevaluation[]
+  manualEntry    ManualJournalEntry?
 
   @@unique([periodId, journalCode, entryNumber])
   @@unique([periodId, cuo])
   @@index([sourceType, sourceId])
   @@index([entryDate])
   @@map("journal_entries")
+}
+
+/// Asiento manual (doc 16 §4.3 y §12): ajuste, saldos de apertura o resumen de planilla. Es una
+/// propuesta (`draft` → `pending_approval` → `approved` → `posted`, o `cancelled`) que otra persona
+/// aprueba; el asiento del libro diario nace al contabilizarse. Contabilizado o anulado es final.
+model ManualJournalEntry {
+  id                String    @id @db.Uuid
+  number            Int       @unique @default(autoincrement())
+  /// manual | opening | payroll
+  kind              String    @db.VarChar(10)
+  journalCode       String    @map("journal_code") @db.VarChar(5)
+  entryDate         DateTime  @map("entry_date") @db.Date
+  description       String    @db.VarChar(250)
+  totalCents        BigInt    @map("total_cents")
+  /// Líneas validadas (cuenta, debe, haber, moneda, tercero, comprobante, centro de costo, glosa).
+  lines             Json
+  /// draft | pending_approval | approved | posted | cancelled
+  status            String    @default("draft") @db.VarChar(20)
+  statusReason      String?   @map("status_reason") @db.VarChar(500)
+  approvalRequestId String?   @map("approval_request_id") @db.Uuid
+  journalEntryId    String?   @unique @map("journal_entry_id") @db.Uuid
+  createdByUserId   String    @map("created_by_user_id") @db.Uuid
+  version           Int       @default(0)
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  postedAt          DateTime? @map("posted_at") @db.Timestamptz(6)
+  cancelledAt       DateTime? @map("cancelled_at") @db.Timestamptz(6)
+
+  journal      Journal       @relation(fields: [journalCode], references: [code])
+  journalEntry JournalEntry? @relation(fields: [journalEntryId], references: [id])
+  createdBy    User          @relation("ManualJournalEntryCreatedBy", fields: [createdByUserId], references: [id])
+
+  @@index([status])
+  @@index([entryDate])
+  @@map("manual_journal_entries")
 }
 
 /// Línea: debe XOR haber (CHECK). Montos en moneda funcional (PEN) + original.
@@ -283,6 +322,24 @@ model PostingRuleLine {
 
   @@unique([ruleId, lineNumber])
   @@map("posting_rule_lines")
+}
+
+/// Documento que no se pudo contabilizar (falta regla, cuenta, periodo cerrado…). Se reintenta en
+/// cada corrida del generador y se borra al contabilizarse.
+model PostingIssue {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  sourceType  String   @map("source_type") @db.VarChar(40)
+  sourceId    String   @map("source_id") @db.Uuid
+  sourceDate  DateTime @map("source_date") @db.Date
+  reference   String   @db.VarChar(250)
+  code        String   @db.VarChar(80)
+  message     String   @db.VarChar(500)
+  firstSeenAt DateTime @default(now()) @map("first_seen_at") @db.Timestamptz(6)
+  lastSeenAt  DateTime @default(now()) @map("last_seen_at") @db.Timestamptz(6)
+
+  @@unique([sourceType, sourceId])
+  @@index([sourceDate])
+  @@map("posting_issues")
 }
 
 /// Selección de cuenta por dimensiones ({"productCategory":"ROPA"} → 70111…).
@@ -459,9 +516,11 @@ model AccountStatementMapping {
 model ClosingChecklistItem {
   id                String    @id @default(uuid(7)) @db.Uuid
   periodId          String    @map("period_id") @db.Uuid
+  /// Código del control (`pending_postings`, `fx_revaluation`, `bank_reconciliation`…).
   item              String    @db.VarChar(80)
-  /// pending | done | not_applicable
+  /// pending | done | not_applicable | acknowledged (advertencia aceptada con explicación)
   status            String    @default("pending") @db.VarChar(16)
+  blocking          Boolean   @default(false)
   completedByUserId String?   @map("completed_by_user_id") @db.Uuid
   completedAt       DateTime? @map("completed_at") @db.Timestamptz(6)
   notes             String?

@@ -62,13 +62,20 @@ const STATEMENT = `
 
 const WAREHOUSE = `(SELECT id FROM warehouses WHERE code = 'ALM01')`;
 const GENERAL = `(SELECT l.id FROM locations l JOIN warehouses w ON w.id = l.warehouse_id WHERE w.code = 'ALM01' AND l.code = 'GENERAL')`;
+const MANUAL = '00000000-0000-7000-8000-000000000901';
+const manualEntry = (kind = `'manual'`, journal = `'GEN'`, date = `'2026-12-31'`) => `
+  INSERT INTO manual_journal_entries (id, kind, journal_code, entry_date, description, total_cents, lines, created_by_user_id)
+  VALUES ('${MANUAL}', ${kind}, ${journal}, ${date}, 'Provisión de vacaciones', 500, '[{}, {}]',
+          (SELECT id FROM users ORDER BY id LIMIT 1));`;
+
 const DEC_2026 = `(SELECT id FROM accounting_periods WHERE fiscal_year = 2026 AND month = 12)`;
 const JAN_2026 = `(SELECT id FROM accounting_periods WHERE fiscal_year = 2026 AND month = 1)`;
 
 const ACCOUNTS = `
   INSERT INTO accounts (code, name, parent_code, level, element, nature, type, is_postable) VALUES
     ('1041', 'Cuentas corrientes operativas', '10', 3, 1, 'debit',  'asset',  true),
-    ('7011', 'Mercaderías – venta local',     '70', 3, 7, 'credit', 'income', true);`;
+    ('7011', 'Mercaderías – venta local',     '70', 3, 7, 'credit', 'income', true)
+  ON CONFLICT (code) DO NOTHING;`;
 
 const entry = (id: string, period: string, number: number) => `
   INSERT INTO journal_entries (id, period_id, journal_code, entry_number, cuo, entry_date, description)
@@ -79,6 +86,7 @@ const line = (entryId: string, n: number, account: string, debit: number, credit
   VALUES (gen_random_uuid(), '${entryId}', ${n}, '${account}', ${debit}, ${credit});`;
 
 const E1 = '00000000-0000-7000-8000-000000000100';
+const E2 = '00000000-0000-7000-8000-000000000101';
 
 const BALANCED_POSTED =
   ACCOUNTS +
@@ -140,7 +148,7 @@ const cases: Case[] = [
       assertEqual((await one<{ n: number }>(db, 'SELECT count(*)::int AS n FROM roles')).n, 12, 'roles');
       assertEqual(
         (await one<{ n: number }>(db, 'SELECT count(*)::int AS n FROM permissions')).n,
-        54,
+        56,
         'permisos',
       );
       assertEqual(
@@ -150,7 +158,7 @@ const cases: Case[] = [
             "SELECT count(*)::int AS n FROM role_permissions rp JOIN roles r ON r.id = rp.role_id WHERE r.code = 'admin'",
           )
         ).n,
-        54,
+        56,
         'permisos del admin',
       );
       assertEqual(
@@ -350,10 +358,61 @@ const cases: Case[] = [
     },
   },
   {
-    name: 'Marcar un asiento contabilizado como extornado → permitido',
-    expect: 'ok',
+    name: 'Marcar un asiento extornado sin su extorno → rechazado',
+    expect: /con su extorno contabilizado/,
     run: async (db) => {
       await db.exec(BALANCED_POSTED + `UPDATE journal_entries SET status = 'reversed' WHERE id = '${E1}';`);
+    },
+  },
+  {
+    name: 'Extorno contabilizado y original marcado extornado → permitido',
+    expect: 'ok',
+    run: async (db) => {
+      await db.exec(
+        BALANCED_POSTED +
+          entry(E2, DEC_2026, 2) +
+          `UPDATE journal_entries SET reversal_of_id = '${E1}' WHERE id = '${E2}';` +
+          line(E2, 1, '7011', 11800, 0) +
+          line(E2, 2, '1041', 0, 11800) +
+          `UPDATE journal_entries SET status = 'posted' WHERE id = '${E2}';` +
+          `UPDATE journal_entries SET status = 'reversed' WHERE id = '${E1}';`,
+      );
+    },
+  },
+  {
+    name: 'Extornar un asiento en borrador → rechazado',
+    expect: /Solo se extorna un asiento contabilizado/,
+    run: async (db) => {
+      await db.exec(
+        ACCOUNTS +
+          entry(E1, DEC_2026, 1) +
+          entry(E2, DEC_2026, 2) +
+          `UPDATE journal_entries SET reversal_of_id = '${E1}' WHERE id = '${E2}';`,
+      );
+    },
+  },
+  {
+    name: 'Línea en una cuenta no imputable → rechazada',
+    expect: /no es imputable/,
+    run: async (db) => {
+      await db.exec(ACCOUNTS + entry(E1, DEC_2026, 1) + line(E1, 1, '10', 100, 0));
+    },
+  },
+  {
+    name: 'Quitar imputable a una cuenta con asientos → rechazado',
+    expect: /debe seguir siendo imputable/,
+    run: async (db) => {
+      await db.exec(BALANCED_POSTED + `UPDATE accounts SET is_postable = false WHERE code = '1041';`);
+    },
+  },
+  {
+    name: 'Dos asientos automáticos vigentes del mismo documento → rechazado',
+    expect: /journal_entries_automatic_source_key/,
+    run: async (db) => {
+      const automatic = (id: string, n: number) => `
+        INSERT INTO journal_entries (id, period_id, journal_code, entry_number, cuo, entry_date, description, is_automatic, source_type, source_id)
+        VALUES ('${id}', ${DEC_2026}, 'VEN', ${n}, 'A${n}', '2026-12-01', 'Venta', true, 'invoice', '00000000-0000-7000-8000-000000000999');`;
+      await db.exec(automatic(E1, 1) + automatic(E2, 2));
     },
   },
   {
@@ -361,7 +420,7 @@ const cases: Case[] = [
     expect: /periodo cerrado/,
     run: async (db) => {
       await db.exec(
-        `UPDATE accounting_periods SET status = 'closed' WHERE fiscal_year = 2026 AND month = 1;`,
+        `UPDATE accounting_periods SET status = 'closed', closed_at = now() WHERE fiscal_year = 2026 AND month = 1;`,
       );
       await db.exec(
         ACCOUNTS +
@@ -1036,6 +1095,86 @@ const cases: Case[] = [
           VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000811', 'bank_fee', -10000);
         UPDATE bank_statement_lines SET status = 'reconciled' WHERE id = '00000000-0000-7000-8000-000000000811';
         DELETE FROM bank_statements WHERE id = '00000000-0000-7000-8000-000000000810';`);
+    },
+  },
+  {
+    name: 'accounting: asiento manual de apertura fuera del diario APE → rechazado',
+    expect: /ck_manual_journal_entries_opening/,
+    run: async (db) => {
+      await db.exec(USERS + manualEntry(`'opening'`, `'GEN'`, `'2026-01-01'`));
+    },
+  },
+  {
+    name: 'accounting: asiento manual contabilizado sin asiento del diario → rechazado',
+    expect: /ck_manual_journal_entries_posted/,
+    run: async (db) => {
+      await db.exec(
+        USERS +
+          manualEntry() +
+          `UPDATE manual_journal_entries SET status = 'approved', approval_request_id = gen_random_uuid() WHERE id = '${MANUAL}';
+           UPDATE manual_journal_entries SET status = 'posted', posted_at = now() WHERE id = '${MANUAL}';`,
+      );
+    },
+  },
+  {
+    name: 'accounting: contabilizar un asiento manual sin aprobar → rechazado',
+    expect: /Solo se contabiliza un asiento manual aprobado/,
+    run: async (db) => {
+      await db.exec(
+        BALANCED_POSTED +
+          USERS +
+          manualEntry() +
+          `UPDATE manual_journal_entries SET status = 'posted', posted_at = now(), journal_entry_id = '${E1}',
+             approval_request_id = gen_random_uuid() WHERE id = '${MANUAL}';`,
+      );
+    },
+  },
+  {
+    name: 'accounting: editar las líneas de un asiento manual por aprobar → rechazado',
+    expect: /Solo un borrador se edita/,
+    run: async (db) => {
+      await db.exec(
+        USERS +
+          manualEntry() +
+          `UPDATE manual_journal_entries SET status = 'pending_approval', approval_request_id = gen_random_uuid() WHERE id = '${MANUAL}';
+           UPDATE manual_journal_entries SET total_cents = 99 WHERE id = '${MANUAL}';`,
+      );
+    },
+  },
+  {
+    name: 'accounting: cambiar o borrar un asiento manual anulado → rechazado',
+    expect: /ya está cancelled/,
+    run: async (db) => {
+      await db.exec(
+        USERS +
+          manualEntry() +
+          `UPDATE manual_journal_entries SET status = 'cancelled', cancelled_at = now(), status_reason = 'Duplicado' WHERE id = '${MANUAL}';
+           UPDATE manual_journal_entries SET status = 'draft', cancelled_at = NULL WHERE id = '${MANUAL}';`,
+      );
+    },
+  },
+  {
+    name: 'accounting: borrar un asiento manual → rechazado',
+    expect: /no se borra/,
+    run: async (db) => {
+      await db.exec(USERS + manualEntry() + `DELETE FROM manual_journal_entries WHERE id = '${MANUAL}';`);
+    },
+  },
+  {
+    name: 'accounting: revaluación cuya diferencia no cuadra → rechazada',
+    expect: /ck_fx_revaluations_difference/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO fx_revaluations (id, period_id, account_code, currency, foreign_balance_cents, rate,
+          previous_pen_cents, new_pen_cents, difference_cents)
+        VALUES (gen_random_uuid(), ${DEC_2026}, '1041', 'USD', 1000, 3.7, 3600, 3700, 50);`);
+    },
+  },
+  {
+    name: 'accounting: aceptar un control bloqueante del cierre → rechazado',
+    expect: /ck_closing_checklist_items_blocking/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO closing_checklist_items (id, period_id, item, status, blocking)
+        VALUES (gen_random_uuid(), ${DEC_2026}, 'fx_revaluation', 'acknowledged', true);`);
     },
   },
   {

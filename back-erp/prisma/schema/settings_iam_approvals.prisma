@@ -120,12 +120,13 @@ model User {
   updatedAt           DateTime   @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
   version             Int        @default(0)
 
-  roles             UserRole[]
-  refreshTokens     UserRefreshToken[]
-  approvalRequests  ApprovalRequest[]
-  approvalDecisions ApprovalDecision[]
-  complaintCases    ComplaintCase[]    @relation("ComplaintCaseAssignee")
-  complaintActions  ComplaintAction[]  @relation("ComplaintActionAuthor")
+  roles                UserRole[]
+  refreshTokens        UserRefreshToken[]
+  approvalRequests     ApprovalRequest[]
+  approvalDecisions    ApprovalDecision[]
+  complaintCases       ComplaintCase[]      @relation("ComplaintCaseAssignee")
+  complaintActions     ComplaintAction[]    @relation("ComplaintActionAuthor")
+  manualJournalEntries ManualJournalEntry[] @relation("ManualJournalEntryCreatedBy")
 
   @@map("users")
 }
