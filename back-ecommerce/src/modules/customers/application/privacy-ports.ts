@@ -32,6 +32,9 @@ export interface PersonalDataExport {
   readonly complaints: readonly Record<string, unknown>[];
   /** Reseñas de producto escritas por el titular, con su estado de moderación. */
   readonly reviews: readonly Record<string, unknown>[];
+  /** Preguntas de producto que hizo y respuestas que dio como comprador. */
+  readonly questions: readonly Record<string, unknown>[];
+  readonly answers: readonly Record<string, unknown>[];
   readonly dataRequests: readonly Record<string, unknown>[];
 }
 

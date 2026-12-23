@@ -29,10 +29,27 @@ import {
   WriteReviewHandler,
 } from './application/review-commands';
 import {
+  AnswerAsBuyerHandler,
+  AskQuestionHandler,
+  DeleteMyQuestionHandler,
+  GetBackofficeQuestionHandler,
+  GetProductQuestionsHandler,
+  ListBackofficeQuestionsHandler,
+  ListMyQuestionsHandler,
+  ManageQuestionHandler,
+  QuestionAnswerNotifications,
+} from './application/question-commands';
+import { QUESTION_QUERIES, QUESTION_REPOSITORY } from './application/question-ports';
+import {
   REVIEW_REQUEST_SETTINGS,
   type ReviewRequestSettings,
   SendReviewRequestsHandler,
 } from './application/review-requests';
+import {
+  BackofficeQuestionsController,
+  CustomerQuestionsController,
+  StoreQuestionsController,
+} from './infrastructure/http/questions.controllers';
 import {
   BackofficeReviewsController,
   CustomerReviewsController,
@@ -46,11 +63,16 @@ import {
   PrismaReviewRepository,
   PrismaReviewRequestStore,
 } from './infrastructure/persistence/prisma-reviews';
+import {
+  PrismaQuestionQueries,
+  PrismaQuestionRepository,
+} from './infrastructure/persistence/prisma-questions';
 
 /**
  * Reseñas de producto (doc 07 §1): solo compradores verificados (línea entregada), moderación con
  * filtros automáticos que marcan, respuesta pública de la tienda, votos de utilidad, reportes,
  * valoración desnormalizada con promedio bayesiano y el correo que pide reseñar tras la entrega.
+ * También las preguntas y respuestas de producto (doc 07 §2).
  */
 @Module({
   imports: [CqrsModule, CustomersModule],
@@ -59,6 +81,9 @@ import {
     CustomerReviewsController,
     BackofficeReviewsController,
     ReviewMaintenanceController,
+    StoreQuestionsController,
+    CustomerQuestionsController,
+    BackofficeQuestionsController,
   ],
   providers: [
     { provide: REVIEW_REPOSITORY, useClass: PrismaReviewRepository },
@@ -66,6 +91,8 @@ import {
     { provide: REVIEW_QUERIES, useClass: PrismaReviewQueries },
     { provide: RATING_SETTINGS_STORE, useClass: PrismaRatingSettingsStore },
     { provide: REVIEW_REQUEST_STORE, useClass: PrismaReviewRequestStore },
+    { provide: QUESTION_REPOSITORY, useClass: PrismaQuestionRepository },
+    { provide: QUESTION_QUERIES, useClass: PrismaQuestionQueries },
     {
       provide: REVIEW_REQUEST_SETTINGS,
       inject: [AppConfig],
@@ -90,6 +117,15 @@ import {
     RemoveRatingSettingsHandler,
     RecomputeRatingsHandler,
     SendReviewRequestsHandler,
+    QuestionAnswerNotifications,
+    GetProductQuestionsHandler,
+    AskQuestionHandler,
+    ListMyQuestionsHandler,
+    DeleteMyQuestionHandler,
+    AnswerAsBuyerHandler,
+    ListBackofficeQuestionsHandler,
+    GetBackofficeQuestionHandler,
+    ManageQuestionHandler,
   ],
 })
 export class ReviewsModule {}

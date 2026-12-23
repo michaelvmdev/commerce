@@ -50,6 +50,19 @@ const HITS: Record<EcommerceAlertCode, (ctx: AlertContext) => Prisma.Sql> = {
         JOIN products p ON p.id = r.product_id
        WHERE r.status = 'pending'
           OR (r.status = 'flagged' AND EXISTS (SELECT 1 FROM review_reports rr WHERE rr.review_id = r.id AND rr.status = 'open'))`,
+  'questions.to_handle': () => Prisma.sql`
+      SELECT q.id::text AS id,
+             p.title || CASE WHEN q.status = 'pending' THEN ' · por moderar'
+                             WHEN q.answers_count = 0 THEN ' · sin responder'
+                             ELSE ' · respuesta por moderar' END AS label,
+             coalesce((SELECT min(a.created_at) FROM product_answers a
+                        WHERE a.question_id = q.id AND a.status = 'pending'), q.created_at) AS at
+        FROM product_questions q
+        JOIN products p ON p.id = q.product_id
+       WHERE q.status = 'pending'
+          OR (q.status = 'approved' AND q.answers_count = 0)
+          OR (q.status = 'approved' AND EXISTS (SELECT 1 FROM product_answers a
+                                                 WHERE a.question_id = q.id AND a.status = 'pending'))`,
   'returns.to_refund': () => Prisma.sql`
       SELECT r.id::text AS id, 'Devolución #' || r.number || ' · pedido #' || o.number AS label, r.inspected_at AS at
         FROM return_requests r

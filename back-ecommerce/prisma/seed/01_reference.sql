@@ -140,6 +140,7 @@ INSERT INTO notification_templates (id, code, name, channel, category) VALUES
   (gen_random_uuid(), 'complaint_acknowledgment','Constancia del reclamo',             'email', 'transactional'),
   (gen_random_uuid(), 'complaint_response',     'Respuesta al reclamo',                'email', 'transactional'),
   (gen_random_uuid(), 'review_request',         'Solicitud de reseña',                 'email', 'transactional'),
+  (gen_random_uuid(), 'question_answered',      'Respuesta a tu pregunta',             'email', 'transactional'),
   (gen_random_uuid(), 'nps_survey',             'Encuesta NPS',                        'email', 'transactional'),
   (gen_random_uuid(), 'back_in_stock',          'Volvió a stock (solicitado)',         'email', 'transactional'),
   (gen_random_uuid(), 'welcome',                'Bienvenida',                          'email', 'marketing'),

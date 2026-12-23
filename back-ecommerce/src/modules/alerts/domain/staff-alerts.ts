@@ -45,6 +45,14 @@ export const ECOMMERCE_ALERT_RULES = [
     many: 'reseñas por moderar',
   },
   {
+    code: 'questions.to_handle',
+    severity: 'warning',
+    permission: 'ecommerce:reviews.moderate',
+    scope: 'shared',
+    one: 'pregunta de producto por atender',
+    many: 'preguntas de producto por atender',
+  },
+  {
     code: 'returns.to_refund',
     severity: 'warning',
     permission: 'ecommerce:payments.refund',

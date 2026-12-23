@@ -89,6 +89,13 @@ const REVIEW = `${CUSTOMER} ${PRODUCT}
   VALUES ('00000000-0000-7000-8000-0000000000a0', '00000000-0000-7000-8000-000000000010', '00000000-0000-7000-8000-000000000001',
     '00000000-0000-7000-8000-000000000021', 5, 'La tela es suave y no se encogió al lavarla.', 'Ana P.');`;
 
+/** Ana preguntó por el polo; la pregunta espera moderación. */
+const QUESTION = `${CUSTOMER} ${PRODUCT}
+  INSERT INTO product_questions (id, product_id, customer_id, display_name, body)
+  VALUES ('00000000-0000-7000-8000-0000000000b0', '00000000-0000-7000-8000-000000000010',
+    '00000000-0000-7000-8000-000000000001', 'Ana P.', '¿La talla M le queda a alguien de 1,70 m?');`;
+const STAFF_ID = '00000000-0000-7000-8000-0000000000c0';
+
 const cases: Case[] = [
   {
     name: 'Semillas cargadas e idempotentes',
@@ -101,7 +108,7 @@ const cases: Case[] = [
       );
       assertEqual(
         (await one<{ n: number }>(db, 'SELECT count(*)::int AS n FROM notification_templates')).n,
-        27,
+        28,
         'plantillas',
       );
       assertEqual(
@@ -331,6 +338,63 @@ const cases: Case[] = [
       await db.exec(`${REVIEW}
         INSERT INTO review_reports (id, review_id, reporter_customer_id, reason, status)
         VALUES (gen_random_uuid(), '00000000-0000-7000-8000-0000000000a0', '00000000-0000-7000-8000-000000000001', 'spam', 'upheld');`);
+    },
+  },
+  {
+    name: 'Preguntas: publicada, respondida por la tienda y por un comprador',
+    expect: 'ok',
+    run: async (db) => {
+      await db.exec(`${QUESTION}
+        UPDATE product_questions SET status = 'approved', published_at = now(), moderated_at = now(),
+          moderated_by_staff_id = '${STAFF_ID}', answers_count = 1;
+        INSERT INTO product_answers (id, question_id, author_type, author_id, display_name, body, status,
+          published_at, moderated_at, moderated_by_staff_id)
+        VALUES (gen_random_uuid(), '00000000-0000-7000-8000-0000000000b0', 'staff', '${STAFF_ID}', 'Tienda',
+          'Sí, la M es para 1,68 a 1,74 m.', 'approved', now(), now(), '${STAFF_ID}');
+        INSERT INTO product_answers (id, question_id, author_type, author_id, display_name, body, is_verified_buyer)
+        VALUES (gen_random_uuid(), '00000000-0000-7000-8000-0000000000b0', 'customer',
+          '00000000-0000-7000-8000-000000000001', 'Ana P.', 'A mí me quedó bien.', true);`);
+    },
+  },
+  {
+    name: 'Pregunta demasiado corta → rechazada',
+    expect: /ck_product_questions_texts/,
+    run: async (db) => {
+      await db.exec(`${QUESTION} UPDATE product_questions SET body = '¿Talla?';`);
+    },
+  },
+  {
+    name: 'Pregunta publicada sin moderador → rechazada',
+    expect: /ck_product_questions_moderation/,
+    run: async (db) => {
+      await db.exec(`${QUESTION} UPDATE product_questions SET status = 'approved', published_at = now();`);
+    },
+  },
+  {
+    name: 'Pregunta rechazada sin código de la guía → rechazada',
+    expect: /ck_product_questions_moderation/,
+    run: async (db) => {
+      await db.exec(`${QUESTION} UPDATE product_questions SET status = 'rejected', moderated_at = now(),
+        moderated_by_staff_id = '${STAFF_ID}';`);
+    },
+  },
+  {
+    name: 'Respuesta de la tienda sin publicar → rechazada',
+    expect: /ck_product_answers_author/,
+    run: async (db) => {
+      await db.exec(`${QUESTION}
+        INSERT INTO product_answers (id, question_id, author_type, author_id, display_name, body)
+        VALUES (gen_random_uuid(), '00000000-0000-7000-8000-0000000000b0', 'staff', '${STAFF_ID}', 'Tienda', 'Hola');`);
+    },
+  },
+  {
+    name: 'Respuesta de un cliente que no compró → rechazada',
+    expect: /ck_product_answers_author/,
+    run: async (db) => {
+      await db.exec(`${QUESTION}
+        INSERT INTO product_answers (id, question_id, author_type, author_id, display_name, body)
+        VALUES (gen_random_uuid(), '00000000-0000-7000-8000-0000000000b0', 'customer',
+          '00000000-0000-7000-8000-000000000001', 'Ana P.', 'Creo que sí');`);
     },
   },
   {

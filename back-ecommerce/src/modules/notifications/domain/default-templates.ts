@@ -263,6 +263,34 @@ Publicamos todas las reseñas, positivas o negativas, que cumplan nuestra guía 
     },
   },
   {
+    code: 'question_answered',
+    mandatory: false,
+    required: ['productTitle', 'answer', 'productUrl'],
+    sample: {
+      customerName: 'Ana',
+      productTitle: 'Polo de algodón para niño',
+      question: '¿La talla 8 le queda a un niño de 1,30 m?',
+      answer: 'Sí: la talla 8 es para 1,26 a 1,32 m. Revisa la tabla de tallas en la ficha.',
+      answeredByStore: true,
+      productUrl: 'https://tienda.pe/productos/polo-nino-algodon#preguntas',
+    },
+    content: {
+      subject: 'Respondieron tu pregunta sobre {{productTitle}}',
+      bodyHtml:
+        page(`<p>Hola {{customerName}}, {{#if answeredByStore}}la tienda respondió{{else}}alguien que compró el producto respondió{{/if}} tu pregunta sobre <strong>{{productTitle}}</strong>.</p>
+<p style="color:#555">«{{question}}»</p>
+<p>{{answer}}</p>
+<p><a href="{{productUrl}}">Ver la pregunta en la tienda</a></p>`),
+      bodyText: `Hola {{customerName}}, {{#if answeredByStore}}la tienda respondió{{else}}alguien que compró el producto respondió{{/if}} tu pregunta sobre {{productTitle}}.
+
+«{{question}}»
+
+{{answer}}
+
+Ver la pregunta en la tienda: {{productUrl}}`,
+    },
+  },
+  {
     code: 'invoice_issued',
     mandatory: true,
     required: ['documentName', 'documentNumber', 'orderNumber'],

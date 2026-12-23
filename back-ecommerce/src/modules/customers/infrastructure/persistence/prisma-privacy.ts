@@ -221,7 +221,7 @@ export class PrismaPersonalDataVault implements PersonalDataVault {
               companies: true,
             },
           });
-    const [consents, orders, complaints, requests, reviews] = await Promise.all([
+    const [consents, orders, complaints, requests, reviews, questions, answers] = await Promise.all([
       db.consent.findMany({
         where: byCustomerOrEmail(subject, 'email'),
         orderBy: { occurredAt: 'asc' },
@@ -251,6 +251,20 @@ export class PrismaPersonalDataVault implements PersonalDataVault {
             where: { customerId: subject.customerId },
             orderBy: { createdAt: 'asc' },
             include: { product: { select: { title: true } } },
+          }),
+      subject.customerId === null
+        ? Promise.resolve([])
+        : db.productQuestion.findMany({
+            where: { customerId: subject.customerId },
+            orderBy: { createdAt: 'asc' },
+            include: { product: { select: { title: true } } },
+          }),
+      subject.customerId === null
+        ? Promise.resolve([])
+        : db.productAnswer.findMany({
+            where: { authorType: 'customer', authorId: subject.customerId },
+            orderBy: { createdAt: 'asc' },
+            include: { question: { select: { body: true, product: { select: { title: true } } } } },
           }),
     ]);
     return {
@@ -371,6 +385,23 @@ export class PrismaPersonalDataVault implements PersonalDataVault {
         publishedAt: r.publishedAt,
         editedAt: r.editedAt,
       })),
+      questions: questions.map((q) => ({
+        product: q.product.title,
+        displayName: q.displayName,
+        body: q.body,
+        status: q.status,
+        createdAt: q.createdAt,
+        publishedAt: q.publishedAt,
+      })),
+      answers: answers.map((a) => ({
+        product: a.question.product.title,
+        question: a.question.body,
+        displayName: a.displayName,
+        body: a.body,
+        status: a.status,
+        createdAt: a.createdAt,
+        publishedAt: a.publishedAt,
+      })),
       dataRequests: requests.map((r) => ({
         type: r.type,
         status: r.status,
@@ -489,6 +520,12 @@ export class PrismaPersonalDataVault implements PersonalDataVault {
         await tx.wishlist.deleteMany({ where: { customerId } });
         // Las reseñas quedan (son opinión sobre el producto, no identifican) pero sin el nombre.
         await tx.review.updateMany({ where: { customerId }, data: { displayName: 'Cliente' } });
+        // Igual las preguntas y las respuestas que dio como comprador.
+        await tx.productQuestion.updateMany({ where: { customerId }, data: { displayName: 'Cliente' } });
+        await tx.productAnswer.updateMany({
+          where: { authorType: 'customer', authorId: customerId },
+          data: { displayName: 'Cliente' },
+        });
         await tx.customer.updateMany({
           where: { id: customerId, status: { not: 'anonymized' } },
           data: {

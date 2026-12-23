@@ -125,6 +125,8 @@ class FakeVault implements PersonalDataVault {
       returns: [],
       complaints: [],
       reviews: [],
+      questions: [],
+      answers: [],
       dataRequests: [],
     };
   }

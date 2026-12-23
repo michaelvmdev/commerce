@@ -88,6 +88,18 @@ Publicar `AggregateRating` y `Review` (schema.org) **solo con reseñas reales** 
 - Notificar al que preguntó cuando hay respuesta.
 - Las preguntas frecuentes de un producto indican información faltante en la ficha → mejorar la descripción.
 
+### 2.1 Decisiones de implementación (2026-12-23, módulo `reviews` de `back-ecommerce`)
+
+- **Quién pregunta**: cualquier cliente con cuenta, sobre una ficha publicada (10 a 500 caracteres). Se muestra con el mismo nombre visible que las reseñas («Marta R.»).
+- **Moderación**: la pregunta nace `pending` con las marcas de los filtros automáticos (los mismos de §1) y se publica cuando la aprueba el personal. Se rechaza con un código de la guía de contenido y el cliente ve el motivo. No hay estado «reportada»: las preguntas no se reportan por ahora.
+- **Respuesta de la tienda**: se publica al darla y, si la pregunta esperaba moderación, la publica también (quien responde ya la leyó). Se puede quitar, pero no rechazar.
+- **Respuesta de compradores**: solo quien recibió el producto (misma línea entregada que exige una reseña), una por persona, nunca a su propia pregunta, sobre una pregunta ya publicada. Queda `pending` hasta moderarla. Hasta 20 respuestas por pregunta.
+- **Aviso al que preguntó**: correo `question_answered` (no obligatorio) por cada respuesta que queda publicada, con clave `question_answered:<respuesta>`, solo si su cuenta sigue activa.
+- **Orden en la tienda**: preguntas por fecha de publicación (o las más respondidas) y, en cada una, la respuesta de la tienda primero y después las de compradores por fecha.
+- **Aviso al personal** `questions.to_handle`: preguntas por moderar, publicadas sin respuesta y respuestas de compradores por moderar.
+- **ARCO**: la descarga incluye las preguntas y las respuestas; la anonimización las deja con el nombre «Cliente».
+- **Pendiente**: votos de utilidad en las respuestas, reportes de preguntas, búsqueda dentro de las preguntas y el informe de preguntas frecuentes por producto para merchandising.
+
 ---
 
 ## 3. Valoración de la experiencia de compra (tienda)
@@ -164,6 +176,6 @@ En vez de tablas por tipo de encuesta, un motor simple:
 - `product_rating_summary` (o columnas en `products`): count, average, bayesian, histograma, fit summary.
 - `rating_settings` (m y C por categoría).
 - `review_requests` (una solicitud de reseña por pedido, con el resultado del envío).
-- `product_questions`, `product_answers`.
+- `product_questions`, `product_answers` (nombre visible, marcas, motivo de rechazo, moderador, `publishedAt`; la pregunta con `version` y `answers_count` de las publicadas).
 - `surveys`, `survey_questions`, `survey_invitations`, `survey_responses`, `survey_follow_ups`, `survey_themes`.
 - Índice único `(customerId, productId)` en reseñas; índice por `(productId, status, publishedAt)`.

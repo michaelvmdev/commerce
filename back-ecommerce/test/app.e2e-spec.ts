@@ -5238,6 +5238,242 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
     });
   });
 
+  describe('preguntas y respuestas de producto: moderación, respuesta de la tienda y de compradores', () => {
+    const prisma = () => app.get(PrismaService);
+    const PRODUCT_ID = '0193a1b2-c3d4-7e5f-8a6b-00000000f101';
+    const SLUG = 'polera-con-preguntas';
+    const MODERATE = 'ecommerce:reviews.moderate';
+    const QUESTION = '¿La talla M le queda a alguien de 1,70 m? Escríbanme a marta@correo.pe';
+    const as = (token: string) => ({ Authorization: `Bearer ${token}` });
+    let asker: { token: string; id: string };
+    let buyer: { token: string; id: string };
+    let moderator: string;
+    let questionId = '';
+    let buyerAnswerId = '';
+
+    const register = async (email: string, firstName: string, lastName: string) => {
+      const res = await http()
+        .post('/api/v1/customers/auth/register')
+        .send({
+          email,
+          password: 'brisa marina en chorrillos',
+          firstName,
+          lastName,
+          acceptTerms: true,
+          acceptPrivacy: true,
+        })
+        .expect(201);
+      return { token: res.body.accessToken as string, id: res.body.customerId as string };
+    };
+
+    beforeAll(async () => {
+      await prisma().product.create({
+        data: {
+          id: PRODUCT_ID,
+          title: 'Polera con preguntas',
+          slug: SLUG,
+          publicationStatus: 'published',
+          publishedAt: new Date(),
+        },
+      });
+      asker = await register('preguntas.autora@correo.pe', 'Marta', 'ríos');
+      buyer = await register('preguntas.compradora@correo.pe', 'Lucía', 'Paz');
+      moderator = await issuer.sign({ permissions: [MODERATE] });
+      const deliveredAt = new Date(Date.now() - 86_400_000);
+      const order = await prisma().order.create({
+        data: {
+          customerId: buyer.id,
+          email: 'preguntas.compradora@correo.pe',
+          customerName: 'Lucía Paz',
+          status: 'confirmed',
+          paymentStatus: 'paid',
+          fulfillmentStatus: 'delivered',
+          itemsSubtotalCents: 5_000n,
+          totalCents: 5_000n,
+          paidAt: deliveredAt,
+          lines: {
+            create: [
+              {
+                productId: PRODUCT_ID,
+                position: 0,
+                sku: 'PREG-0',
+                productTitle: 'Polera con preguntas',
+                quantity: 1,
+                unitPriceCents: 5_000n,
+                lineSubtotalCents: 5_000n,
+                totalCents: 5_000n,
+              },
+            ],
+          },
+        },
+        include: { lines: true },
+      });
+      await prisma().orderShipment.create({
+        data: {
+          id: crypto.randomUUID(),
+          orderId: order.id,
+          number: `WEB-${order.number}-1`,
+          status: 'delivered',
+          dispatchedAt: new Date(deliveredAt.getTime() - 86_400_000),
+          deliveredAt,
+          items: order.lines.map((line) => ({ orderLineId: line.id, sku: line.sku, quantity: 1 })),
+        },
+      });
+    });
+
+    it('un cliente pregunta; la pregunta espera moderación con sus marcas', async () => {
+      await http().post(`/api/v1/store/products/${SLUG}/questions`).send({ body: QUESTION }).expect(401);
+      const short = await http()
+        .post(`/api/v1/store/products/${SLUG}/questions`)
+        .set(as(asker.token))
+        .send({ body: '¿Talla?' })
+        .expect(422);
+      expect(short.body.code).toBe('questions.invalid_question');
+      await http()
+        .post('/api/v1/store/products/no-existe/questions')
+        .set(as(asker.token))
+        .send({ body: QUESTION })
+        .expect(404);
+      const res = await http()
+        .post(`/api/v1/store/products/${SLUG}/questions`)
+        .set(as(asker.token))
+        .send({ body: QUESTION })
+        .expect(201);
+      questionId = res.body.id;
+      expect(res.body).toMatchObject({ status: 'pending', productSlug: SLUG, version: 0, answers: [] });
+
+      const store = await http().get(`/api/v1/store/products/${SLUG}/questions`).expect(200);
+      expect(store.headers['cache-control']).toContain('s-maxage=60');
+      expect(store.body).toMatchObject({ productId: PRODUCT_ID, total: 0, items: [], sort: 'recent' });
+      const mine = await http().get('/api/v1/customers/me/questions').set(as(asker.token)).expect(200);
+      expect(mine.body).toEqual([expect.objectContaining({ id: questionId, status: 'pending' })]);
+    });
+
+    it('la tienda responde: publica la pregunta y la respuesta y avisa por correo', async () => {
+      await http()
+        .get('/api/v1/backoffice/questions')
+        .set(as(await issuer.sign()))
+        .expect(403);
+      const inbox = await http()
+        .get(`/api/v1/backoffice/questions?status=pending&productId=${PRODUCT_ID}`)
+        .set(as(moderator))
+        .expect(200);
+      expect(inbox.body.items).toEqual([
+        expect.objectContaining({
+          id: questionId,
+          flags: ['personal_data'],
+          customerEmail: 'preguntas.autora@correo.pe',
+          displayName: 'Marta R.',
+        }),
+      ]);
+      const alerts = await http().get('/api/v1/backoffice/staff-alerts').set(as(moderator)).expect(200);
+      expect(alerts.body.alerts).toEqual(
+        expect.arrayContaining([expect.objectContaining({ code: 'questions.to_handle', count: 1 })]),
+      );
+
+      const stale = await http()
+        .post(`/api/v1/backoffice/questions/${questionId}/answers`)
+        .set(as(moderator))
+        .send({ version: 4, body: 'Sí, la M es para 1,68 a 1,74 m.' })
+        .expect(409);
+      expect(stale.body.code).toBe('questions.version_mismatch');
+      const answered = await http()
+        .post(`/api/v1/backoffice/questions/${questionId}/answers`)
+        .set(as(moderator))
+        .send({ version: 0, body: 'Sí, la M es para 1,68 a 1,74 m.' })
+        .expect(200);
+      expect(answered.body).toMatchObject({
+        status: 'approved',
+        version: 1,
+        answers: [
+          expect.objectContaining({ authorType: 'staff', displayName: 'Tienda', status: 'approved' }),
+        ],
+      });
+
+      const store = await http().get(`/api/v1/store/products/${SLUG}/questions`).expect(200);
+      expect(store.body.items).toEqual([
+        expect.objectContaining({
+          id: questionId,
+          displayName: 'Marta R.',
+          answers: [expect.objectContaining({ isStore: true, body: 'Sí, la M es para 1,68 a 1,74 m.' })],
+        }),
+      ]);
+      const mails = await prisma().notificationLog.findMany({
+        where: {
+          recipient: 'preguntas.autora@correo.pe',
+          idempotencyKey: { startsWith: 'question_answered:' },
+        },
+      });
+      expect(mails).toEqual([expect.objectContaining({ status: 'sent' })]);
+    });
+
+    it('responde una compradora verificada; se publica al moderarla', async () => {
+      const body = { body: 'Mido 1,71 y la M me quedó perfecta.' };
+      const stranger = await register('preguntas.curioso@correo.pe', 'Raúl', 'Vega');
+      const notBuyer = await http()
+        .post(`/api/v1/store/questions/${questionId}/answers`)
+        .set(as(stranger.token))
+        .send(body)
+        .expect(422);
+      expect(notBuyer.body.code).toBe('questions.not_verified_purchase');
+      const res = await http()
+        .post(`/api/v1/store/questions/${questionId}/answers`)
+        .set(as(buyer.token))
+        .send(body)
+        .expect(201);
+      buyerAnswerId = res.body.id;
+      expect(res.body).toEqual({ id: expect.any(String), status: 'pending' });
+      const again = await http()
+        .post(`/api/v1/store/questions/${questionId}/answers`)
+        .set(as(buyer.token))
+        .send(body)
+        .expect(409);
+      expect(again.body.code).toBe('questions.already_answered');
+
+      const pending = await http()
+        .get('/api/v1/backoffice/questions?pendingAnswers=true')
+        .set(as(moderator))
+        .expect(200);
+      expect(pending.body.items).toEqual([expect.objectContaining({ id: questionId, pendingAnswers: 1 })]);
+      const approved = await http()
+        .post(`/api/v1/backoffice/questions/${questionId}/answers/${buyerAnswerId}/approve`)
+        .set(as(moderator))
+        .send({ version: 2 })
+        .expect(200);
+      expect(approved.body.version).toBe(3);
+      const store = await http().get(`/api/v1/store/products/${SLUG}/questions`).expect(200);
+      expect(store.body.items[0].answers).toEqual([
+        expect.objectContaining({ isStore: true }),
+        expect.objectContaining({ isStore: false, isVerifiedBuyer: true, displayName: 'Lucía P.' }),
+      ]);
+      const mails = await prisma().notificationLog.count({
+        where: { idempotencyKey: `question_answered:${buyerAnswerId}` },
+      });
+      expect(mails).toBe(1);
+    });
+
+    it('entra en la descarga ARCO y quien preguntó la retira', async () => {
+      const asked = await http().get('/api/v1/customers/me/data-export').set(as(asker.token)).expect(200);
+      expect(asked.body.questions).toEqual([
+        expect.objectContaining({ product: 'Polera con preguntas', status: 'approved' }),
+      ]);
+      const answered = await http().get('/api/v1/customers/me/data-export').set(as(buyer.token)).expect(200);
+      expect(answered.body.answers).toEqual([
+        expect.objectContaining({ product: 'Polera con preguntas', status: 'approved' }),
+      ]);
+      await http()
+        .delete(`/api/v1/customers/me/questions/${questionId}?version=0`)
+        .set(as(asker.token))
+        .expect(409);
+      await http()
+        .delete(`/api/v1/customers/me/questions/${questionId}?version=3`)
+        .set(as(asker.token))
+        .expect(204);
+      const store = await http().get(`/api/v1/store/products/${SLUG}/questions`).expect(200);
+      expect(store.body.total).toBe(0);
+    });
+  });
+
   describe('avisos al personal (bandeja y foto diaria para el ERP, ADR 0005)', () => {
     const prisma = () => app.get(PrismaService);
     const PARKED_ID = '0193a1b2-c3d4-7e5f-8a6b-0000000a1e31';

@@ -97,6 +97,7 @@ Además de FK, únicos e índices, la migración `constraints_and_triggers` impo
 - **Solo inserción**: `audit_logs`, `consents`, `order_events`, `value_transactions`.
 - Textos legales: una versión publicada es **inmutable**.
 - Reseñas (migración `20261228000000_reviews`): una compra verificada apunta a una línea de un pedido **del mismo cliente y producto** (trigger `trg_reviews_guard`; producto y cliente no cambian); publicada ⇔ fecha de publicación y moderador; rechazada ⇔ código de la guía; respuesta con texto, fecha y autor juntos; un reporte por cliente y reseña; una solicitud de reseña por pedido (`review_requests`).
+- Preguntas y respuestas (migración `20261229000000_product_questions`): pregunta de 10 a 500 caracteres y respuesta de 2 a 2 000; publicada ⇔ fecha de publicación, rechazada ⇔ código de la guía, moderada ⇔ moderador; la respuesta del personal está siempre publicada por quien la escribió, y la de un cliente es siempre de un comprador verificado.
 
 **erp_db**
 - **Stock nunca negativo**; reservado ≤ disponible por almacén; una ubicación por defecto por almacén; saldo único por (SKU, ubicación, lote, estado).
@@ -106,7 +107,7 @@ Además de FK, únicos e índices, la migración `constraints_and_triggers` impo
 - **Separación de funciones**: nadie decide su propia solicitud de aprobación.
 - Empresa única (`company.id = 1`), liquidaciones de Culqi cuadradas, pagos ≤ cuotas, etc.
 
-`pnpm db:verify` comprueba estas reglas: 58 casos en `ecommerce_db` y 23 en `erp_db`.
+`pnpm db:verify` comprueba estas reglas: 64 casos en `ecommerce_db` y 23 en `erp_db`.
 
 ## 5. Patrones de uso (para los repositorios)
 
