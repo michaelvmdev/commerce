@@ -15,6 +15,7 @@ import { PaymentsModule } from './modules/payments/payments.module';
 import { ComplaintsModule } from './modules/complaints/complaints.module';
 import { ReturnsModule } from './modules/returns/returns.module';
 import { ReviewsModule } from './modules/reviews/reviews.module';
+import { FeedbackModule } from './modules/feedback/feedback.module';
 import { RetentionModule } from './modules/retention/retention.module';
 import { AlertsModule } from './modules/alerts/alerts.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
@@ -42,6 +43,7 @@ import { SharedModule } from './shared/shared.module';
     ComplaintsModule,
     ReturnsModule,
     ReviewsModule,
+    FeedbackModule,
     CartModule,
     IntegrationModule,
     RetentionModule,

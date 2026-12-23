@@ -50,6 +50,16 @@ const HITS: Record<EcommerceAlertCode, (ctx: AlertContext) => Prisma.Sql> = {
         JOIN products p ON p.id = r.product_id
        WHERE r.status = 'pending'
           OR (r.status = 'flagged' AND EXISTS (SELECT 1 FROM review_reports rr WHERE rr.review_id = r.id AND rr.status = 'open'))`,
+  'feedback.follow_ups_open': () => Prisma.sql`
+      SELECT f.id::text AS id,
+             s.name || ' · ' || r.score || ' pts · ' || i.email
+               || CASE WHEN f.due_at < now() THEN ' · vencido' ELSE '' END AS label,
+             f.created_at AS at
+        FROM survey_follow_ups f
+        JOIN survey_responses r ON r.id = f.response_id
+        JOIN surveys s ON s.id = r.survey_id
+        JOIN survey_invitations i ON i.id = r.invitation_id
+       WHERE f.status = 'open'`,
   'questions.to_handle': () => Prisma.sql`
       SELECT q.id::text AS id,
              p.title || CASE WHEN q.status = 'pending' THEN ' · por moderar'

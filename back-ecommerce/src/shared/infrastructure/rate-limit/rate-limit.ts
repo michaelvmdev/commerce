@@ -34,6 +34,8 @@ export const RATE_LIMITS = {
   reviewVote: { limit: 60, windowSeconds: 600 },
   /** Preguntas y respuestas de producto: preguntar y responder como comprador. */
   questionWrite: { limit: 10, windowSeconds: 3_600 },
+  /** Encuestas: abrir y responder con el enlace del correo (el token ya es imposible de adivinar). */
+  surveyResponse: { limit: 30, windowSeconds: 600 },
 } as const satisfies Record<string, RateLimitRule>;
 
 /** Nombre del único throttler registrado (los límites van por ruta con `@RateLimit`). */

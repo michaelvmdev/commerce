@@ -45,6 +45,14 @@ export const ECOMMERCE_ALERT_RULES = [
     many: 'reseñas por moderar',
   },
   {
+    code: 'feedback.follow_ups_open',
+    severity: 'warning',
+    permission: 'ecommerce:feedback.manage',
+    scope: 'shared',
+    one: 'cliente insatisfecho por contactar (encuestas)',
+    many: 'clientes insatisfechos por contactar (encuestas)',
+  },
+  {
     code: 'questions.to_handle',
     severity: 'warning',
     permission: 'ecommerce:reviews.moderate',

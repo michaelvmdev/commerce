@@ -221,7 +221,7 @@ export class PrismaPersonalDataVault implements PersonalDataVault {
               companies: true,
             },
           });
-    const [consents, orders, complaints, requests, reviews, questions, answers] = await Promise.all([
+    const [consents, orders, complaints, requests, reviews, questions, answers, surveys] = await Promise.all([
       db.consent.findMany({
         where: byCustomerOrEmail(subject, 'email'),
         orderBy: { occurredAt: 'asc' },
@@ -266,6 +266,11 @@ export class PrismaPersonalDataVault implements PersonalDataVault {
             orderBy: { createdAt: 'asc' },
             include: { question: { select: { body: true, product: { select: { title: true } } } } },
           }),
+      db.surveyResponse.findMany({
+        where: { invitation: byCustomerOrEmail(subject, 'email') as Prisma.SurveyInvitationWhereInput },
+        orderBy: { respondedAt: 'asc' },
+        include: { survey: { select: { name: true } } },
+      }),
     ]);
     return {
       generatedAt: now.toISOString(),
@@ -402,6 +407,12 @@ export class PrismaPersonalDataVault implements PersonalDataVault {
         createdAt: a.createdAt,
         publishedAt: a.publishedAt,
       })),
+      surveyResponses: surveys.map((r) => ({
+        survey: r.survey.name,
+        score: r.score,
+        comment: r.comment,
+        respondedAt: r.respondedAt,
+      })),
       dataRequests: requests.map((r) => ({
         type: r.type,
         status: r.status,
@@ -493,6 +504,11 @@ export class PrismaPersonalDataVault implements PersonalDataVault {
       await tx.notificationLog.updateMany({
         where: notifications,
         data: { recipient: replacementEmail, variables: Prisma.DbNull, subject: null },
+      });
+      // Las respuestas a encuestas quedan (miden la tienda), sin el correo de la invitación.
+      await tx.surveyInvitation.updateMany({
+        where: byCustomerOrEmail(subject, 'email') as Prisma.SurveyInvitationWhereInput,
+        data: { email: replacementEmail },
       });
       await tx.customerLoginAttempt.deleteMany({
         where: byCustomerOrEmail(subject, 'email') as Prisma.CustomerLoginAttemptWhereInput,

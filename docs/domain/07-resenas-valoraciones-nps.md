@@ -167,6 +167,17 @@ En vez de tablas por tipo de encuesta, un motor simple:
 - `SurveyResponse` (invitación, puntaje, comentario, temas, respondida en).
 - `SurveyFollowUp` (acción de cierre de ciclo: responsable, nota, estado).
 
+### 6.1 Decisiones de implementación (2026-12-23, módulo `feedback` de `back-ecommerce`)
+
+- **Tipos**: NPS (0–10), CSAT (1–5) y CES (1–7), con una pregunta con escala y una abierta opcional. `custom` queda en el modelo pero no se implementa. CSAT = % de 4–5 y CES = % de 5–7, con un decimal; NPS entero. Las métricas siempre traen la cantidad de respuestas y la tasa de respuesta (§4.5).
+- **Disparador**: por ahora solo la entrega (`order.delivered+Nd`, N de 1 a 60): pedido confirmado o completado con **todos** sus despachos entregados, contando desde la última entrega. Se invita hasta 14 días después del disparador (más tarde la experiencia ya está lejos). Relacional y por devolución quedan pendientes.
+- **No sobre-encuestar** (§4.3): una invitación por pedido entre **todas** las encuestas; un mismo correo no recibe otra encuesta **del mismo tipo** antes de `frequencyDays` (90 en la semilla) ni dos invitaciones en una corrida; se respeta la baja de encuestas (`notification_preferences`, canal `email`, tema `surveys`). Con un reclamo **abierto** (`filed`/`in_review`) con ese correo no se encuesta; si se cierra dentro de la ventana, el pedido se invita después.
+- **Invitados** también reciben la encuesta (correo del pedido); el correo es transaccional (plantilla `nps_survey`, no obligatoria: la supresión por rebote se respeta).
+- **Enlace**: token aleatorio de 32 bytes (en la BD solo su SHA-256) que vence a los **30 días**; cada número de la escala es un enlace con el puntaje preseleccionado y la página permite sumar el comentario. Una sola respuesta por invitación (también lo exige un trigger).
+- **Cerrar el ciclo** (§4.4): un detractor NPS, un CSAT ≤ 2 o un CES ≤ 3 abren un **seguimiento** con plazo de **48 h**, visible como aviso al personal (`feedback.follow_ups_open`, permiso `ecommerce:feedback.manage`); se toma y se cierra con la nota de lo hecho (≥ 5 caracteres). Un promotor (o el máximo de CSAT/CES) **con cuenta** recibe `nextStep: 'review'` para que el front lo invite a reseñar; referidos, cuando exista fidelización.
+- **Temas**: los clasifica el personal a mano con una lista cerrada (`delivery`, `packaging`, `price`, `quality`, `product`, `service`, `web`, `returns`, `other`) en `survey_responses.themes`; no hace falta la tabla `survey_themes`. El etiquetado automático queda para después.
+- **ARCO**: la descarga incluye las respuestas; la anonimización cambia el correo de las invitaciones y **conserva** las respuestas (miden la tienda, no identifican).
+
 ---
 
 ## 7. Implicancias para la base de datos (ecommerce_db)
@@ -177,5 +188,5 @@ En vez de tablas por tipo de encuesta, un motor simple:
 - `rating_settings` (m y C por categoría).
 - `review_requests` (una solicitud de reseña por pedido, con el resultado del envío).
 - `product_questions`, `product_answers` (nombre visible, marcas, motivo de rechazo, moderador, `publishedAt`; la pregunta con `version` y `answers_count` de las publicadas).
-- `surveys`, `survey_questions`, `survey_invitations`, `survey_responses`, `survey_follow_ups`, `survey_themes`.
+- `surveys`, `survey_questions`, `survey_invitations`, `survey_responses` (con `themes`), `survey_follow_ups` (ver §6.1: sin `survey_themes`).
 - Índice único `(customerId, productId)` en reseñas; índice por `(productId, status, publishedAt)`.

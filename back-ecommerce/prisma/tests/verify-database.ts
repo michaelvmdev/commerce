@@ -96,6 +96,19 @@ const QUESTION = `${CUSTOMER} ${PRODUCT}
     '00000000-0000-7000-8000-000000000001', 'Ana P.', '¿La talla M le queda a alguien de 1,70 m?');`;
 const STAFF_ID = '00000000-0000-7000-8000-0000000000c0';
 
+/** Ana recibió la encuesta NPS de la semilla por su pedido y la respondió. */
+const SURVEY_INVITATION = `${CUSTOMER} ${ORDER}
+  INSERT INTO survey_invitations (id, survey_id, customer_id, email, context_type, context_id, token_hash,
+    expires_at, responded_at, send_status)
+  SELECT '00000000-0000-7000-8000-0000000000d0', id, '00000000-0000-7000-8000-000000000001', 'ana@example.com',
+    'order', '00000000-0000-7000-8000-000000000020', repeat('a', 64), now() + interval '30 days', now(), 'sent'
+  FROM surveys WHERE code = 'nps_post_delivery';`;
+const SURVEY_RESPONSE = (score: number, category: string, extra = '') => `${SURVEY_INVITATION}
+  INSERT INTO survey_responses (id, invitation_id, survey_id, customer_id, score, nps_category, comment ${extra === '' ? '' : ', themes'})
+  SELECT '00000000-0000-7000-8000-0000000000d1', '00000000-0000-7000-8000-0000000000d0', id,
+    '00000000-0000-7000-8000-000000000001', ${score}, '${category}', 'Llegó tarde' ${extra === '' ? '' : `, ${extra}`}
+  FROM surveys WHERE code = 'nps_post_delivery';`;
+
 const cases: Case[] = [
   {
     name: 'Semillas cargadas e idempotentes',
@@ -395,6 +408,77 @@ const cases: Case[] = [
         INSERT INTO product_answers (id, question_id, author_type, author_id, display_name, body)
         VALUES (gen_random_uuid(), '00000000-0000-7000-8000-0000000000b0', 'customer',
           '00000000-0000-7000-8000-000000000001', 'Ana P.', 'Creo que sí');`);
+    },
+  },
+  {
+    name: 'Encuestas: detractor con seguimiento cerrado con nota',
+    expect: 'ok',
+    run: async (db) => {
+      await db.exec(`${SURVEY_RESPONSE(4, 'detractor', "ARRAY['delivery']")}
+        INSERT INTO survey_follow_ups (id, response_id, due_at)
+        VALUES ('00000000-0000-7000-8000-0000000000d2', '00000000-0000-7000-8000-0000000000d1', now() + interval '48 hours');
+        UPDATE survey_follow_ups SET status = 'resolved', resolved_at = now(), resolved_by_staff_id = '${STAFF_ID}',
+          note = 'Llamamos y le reenviamos el pedido', version = 1;`);
+    },
+  },
+  {
+    name: 'Encuesta con código inválido → rechazada',
+    expect: /ck_surveys_values/,
+    run: async (db) => {
+      await db.exec(
+        `INSERT INTO surveys (id, code, type, name, trigger) VALUES (gen_random_uuid(), 'NPS Mal', 'nps', 'NPS', 'order.delivered+7d');`,
+      );
+    },
+  },
+  {
+    name: 'Invitación con correo en mayúsculas → rechazada',
+    expect: /ck_survey_invitations_values/,
+    run: async (db) => {
+      await db.exec(`${SURVEY_INVITATION} UPDATE survey_invitations SET email = 'Ana@example.com';`);
+    },
+  },
+  {
+    name: 'Dos invitaciones de la misma encuesta para un pedido → rechazado',
+    expect: /survey_invitations_survey_id_context_type_context_id_key/,
+    run: async (db) => {
+      await db.exec(`${SURVEY_INVITATION}
+        INSERT INTO survey_invitations (id, survey_id, email, context_type, context_id, token_hash, expires_at)
+        SELECT gen_random_uuid(), id, 'ana@example.com', 'order', '00000000-0000-7000-8000-000000000020',
+          repeat('b', 64), now() + interval '30 days'
+        FROM surveys WHERE code = 'nps_post_delivery';`);
+    },
+  },
+  {
+    name: 'Categoría NPS que no corresponde al puntaje → rechazada',
+    expect: /ck_survey_responses_values/,
+    run: async (db) => {
+      await db.exec(SURVEY_RESPONSE(9, 'detractor'));
+    },
+  },
+  {
+    name: 'Respuesta con un tema fuera de la guía → rechazada',
+    expect: /ck_survey_responses_values/,
+    run: async (db) => {
+      await db.exec(SURVEY_RESPONSE(4, 'detractor', "ARRAY['clima']"));
+    },
+  },
+  {
+    name: 'Respuesta a una invitación sin responder → rechazada',
+    expect: /la invitación no está respondida/,
+    run: async (db) => {
+      await db.exec(`${SURVEY_INVITATION} UPDATE survey_invitations SET responded_at = NULL;
+        INSERT INTO survey_responses (id, invitation_id, survey_id, customer_id, score, nps_category)
+        SELECT gen_random_uuid(), '00000000-0000-7000-8000-0000000000d0', id, '00000000-0000-7000-8000-000000000001', 9, 'promoter'
+        FROM surveys WHERE code = 'nps_post_delivery';`);
+    },
+  },
+  {
+    name: 'Seguimiento cerrado sin nota → rechazado',
+    expect: /ck_survey_follow_ups_values/,
+    run: async (db) => {
+      await db.exec(`${SURVEY_RESPONSE(4, 'detractor')}
+        INSERT INTO survey_follow_ups (id, response_id, status, resolved_at, resolved_by_staff_id)
+        VALUES (gen_random_uuid(), '00000000-0000-7000-8000-0000000000d1', 'resolved', now(), '${STAFF_ID}');`);
     },
   },
   {

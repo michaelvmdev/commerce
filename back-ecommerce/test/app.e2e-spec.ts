@@ -5474,6 +5474,287 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
     });
   });
 
+  describe('encuestas NPS: invitación por Cron, respuesta con el enlace y cierre del ciclo', () => {
+    const prisma = () => app.get(PrismaService);
+    const DAY = 86_400_000;
+    const MANAGE = 'ecommerce:feedback.manage';
+    const CUSTOMER_EMAIL = 'encuestas.cliente@correo.pe';
+    const GUEST_EMAIL = 'encuestas.invitado@correo.pe';
+    const COMPLAINER_EMAIL = 'encuestas.reclamo@correo.pe';
+    const as = (token: string) => ({ Authorization: `Bearer ${token}` });
+    const cron = () =>
+      http()
+        .get('/api/v1/internal/feedback/invitations')
+        .set('Authorization', `Bearer ${CRON_SECRET}`)
+        .expect(200);
+    let customer: { token: string; id: string };
+    let manager: string;
+    const orders: Record<'first' | 'second' | 'guest' | 'complainer', string> = {
+      first: '',
+      second: '',
+      guest: '',
+      complainer: '',
+    };
+
+    /** Pedido pagado y entregado hace `daysAgo` días (de cliente o de invitado). */
+    const deliveredOrder = async (email: string, customerId: string | null, daysAgo: number) => {
+      const deliveredAt = new Date(Date.now() - daysAgo * DAY);
+      const order = await prisma().order.create({
+        data: {
+          customerId,
+          email,
+          customerName: 'Lucía Torres',
+          status: 'confirmed',
+          paymentStatus: 'paid',
+          fulfillmentStatus: 'delivered',
+          itemsSubtotalCents: 5_000n,
+          totalCents: 5_000n,
+          paidAt: new Date(deliveredAt.getTime() - 2 * DAY),
+        },
+      });
+      await prisma().orderShipment.create({
+        data: {
+          id: crypto.randomUUID(),
+          orderId: order.id,
+          number: `WEB-${order.number}-1`,
+          status: 'delivered',
+          dispatchedAt: new Date(deliveredAt.getTime() - DAY),
+          deliveredAt,
+          items: [],
+        },
+      });
+      return order.id;
+    };
+
+    const tokenOf = async (orderId: string) => {
+      const invitation = await prisma().surveyInvitation.findFirstOrThrow({
+        where: { contextType: 'order', contextId: orderId },
+      });
+      const mail = await prisma().notificationLog.findUniqueOrThrow({
+        where: { idempotencyKey: `survey_invitation:${invitation.id}` },
+      });
+      const url = (mail.variables as { surveyUrl: string }).surveyUrl;
+      return new URL(url).searchParams.get('token') as string;
+    };
+
+    beforeAll(async () => {
+      const res = await http()
+        .post('/api/v1/customers/auth/register')
+        .send({
+          email: CUSTOMER_EMAIL,
+          password: 'brisa marina en chorrillos',
+          firstName: 'Lucía',
+          lastName: 'Torres',
+          acceptTerms: true,
+          acceptPrivacy: true,
+        })
+        .expect(201);
+      customer = { token: res.body.accessToken as string, id: res.body.customerId as string };
+      manager = await issuer.sign({ permissions: [MANAGE] });
+      // 25 días tras la entrega: ningún otro pedido de las pruebas cae en esa ventana.
+      orders.first = await deliveredOrder(CUSTOMER_EMAIL, customer.id, 26);
+      orders.second = await deliveredOrder(CUSTOMER_EMAIL, customer.id, 27);
+      orders.guest = await deliveredOrder(GUEST_EMAIL, null, 26);
+      orders.complainer = await deliveredOrder(COMPLAINER_EMAIL, null, 26);
+      await prisma().$executeRaw`
+        INSERT INTO complaints (id, year, sequence, code, kind, consumer_name, consumer_document_type,
+          consumer_document_number, consumer_address, consumer_email, good_type, good_description, detail,
+          consumer_request, due_at)
+        VALUES (gen_random_uuid(), 2025, 9001, '2025-009001', 'claim', 'Rita Rojas', 'dni', '12345678',
+          'Av. Arequipa 123, Lima', ${COMPLAINER_EMAIL}, 'product', 'Polo', 'Llegó roto', 'Cambio', '2027-01-06')`;
+    });
+
+    it('el backoffice crea la encuesta inactiva y la activa con su versión', async () => {
+      await http().get('/api/v1/backoffice/feedback/surveys').expect(401);
+      const created = await http()
+        .post('/api/v1/backoffice/feedback/surveys')
+        .set(as(manager))
+        .send({
+          code: 'nps_e2e',
+          type: 'nps',
+          name: 'NPS de prueba',
+          delayDays: 25,
+          frequencyDays: 90,
+          question: 'Del 0 al 10, ¿qué tan probable es que nos recomiendes?',
+          commentQuestion: '¿Cuál es la principal razón de tu puntaje?',
+        })
+        .expect(201);
+      expect(created.body).toMatchObject({ code: 'nps_e2e', isActive: false, version: 0 });
+      const body = { ...created.body, version: 0, isActive: true };
+      delete body.id;
+      delete body.code;
+      delete body.type;
+      await http()
+        .put('/api/v1/backoffice/feedback/surveys/nps_e2e')
+        .set(as(manager))
+        .send({ ...body, version: 3 })
+        .expect(409);
+      const updated = await http()
+        .put('/api/v1/backoffice/feedback/surveys/nps_e2e')
+        .set(as(manager))
+        .send(body)
+        .expect(200);
+      expect(updated.body).toMatchObject({ isActive: true, version: 1, delayDays: 25 });
+      const list = await http().get('/api/v1/backoffice/feedback/surveys').set(as(manager)).expect(200);
+      expect(list.body.map((s: { code: string }) => s.code)).toEqual(
+        expect.arrayContaining(['nps_e2e', 'nps_post_delivery']),
+      );
+    });
+
+    it('el Cron invita una vez por correo, a invitados también, y no a quien tiene un reclamo abierto', async () => {
+      await http().get('/api/v1/internal/feedback/invitations').expect(401);
+      await cron();
+      const invited = await prisma().surveyInvitation.findMany({
+        where: { contextId: { in: Object.values(orders) } },
+      });
+      expect(invited.map((i) => i.contextId).sort()).toEqual([orders.second, orders.guest].sort());
+      expect(invited.every((i) => i.sendStatus === 'sent' && i.sentAt !== null)).toBe(true);
+      const mail = await prisma().notificationLog.findFirstOrThrow({
+        where: {
+          idempotencyKey: `survey_invitation:${invited.find((i) => i.contextId === orders.second)?.id}`,
+        },
+      });
+      expect(mail).toMatchObject({ recipient: CUSTOMER_EMAIL, status: 'sent' });
+      expect((mail.variables as { scores: unknown[] }).scores).toHaveLength(11);
+
+      // La frecuencia (90 días por tipo) deja fuera el otro pedido del mismo correo.
+      await cron();
+      expect(await prisma().surveyInvitation.count({ where: { contextId: orders.first } })).toBe(0);
+    });
+
+    it('el cliente abre el enlace y responde una sola vez; un detractor abre el seguimiento', async () => {
+      await http().get('/api/v1/store/surveys/token-que-no-existe-0123456789').expect(404);
+      const token = await tokenOf(orders.second);
+      const view = await http().get(`/api/v1/store/surveys/${token}`).expect(200);
+      expect(view.body).toMatchObject({ type: 'nps', scale: { min: 0, max: 10 }, status: 'open' });
+      await http().post(`/api/v1/store/surveys/${token}/response`).send({ score: 11 }).expect(422);
+      const answered = await http()
+        .post(`/api/v1/store/surveys/${token}/response`)
+        .send({ score: 3, comment: 'Llegó tarde y la caja venía rota' })
+        .expect(200);
+      expect(answered.body).toEqual({ npsCategory: 'detractor', nextStep: 'none' });
+      const again = await http()
+        .post(`/api/v1/store/surveys/${token}/response`)
+        .send({ score: 9 })
+        .expect(409);
+      expect(again.body.code).toBe('feedback.already_answered');
+      expect((await http().get(`/api/v1/store/surveys/${token}`).expect(200)).body.status).toBe('answered');
+
+      const guestToken = await tokenOf(orders.guest);
+      const guest = await http()
+        .post(`/api/v1/store/surveys/${guestToken}/response`)
+        .send({ score: 10 })
+        .expect(200);
+      expect(guest.body).toEqual({ npsCategory: 'promoter', nextStep: 'none' });
+    });
+
+    it('atención al cliente ve el aviso, clasifica, toma el caso y lo cierra', async () => {
+      const alerts = await http().get('/api/v1/backoffice/staff-alerts').set(as(manager)).expect(200);
+      expect(alerts.body.alerts).toEqual([
+        expect.objectContaining({ code: 'feedback.follow_ups_open', severity: 'warning' }),
+      ]);
+
+      const responses = await http()
+        .get('/api/v1/backoffice/feedback/responses?survey=nps_e2e&needsFollowUp=true')
+        .set(as(manager))
+        .expect(200);
+      expect(responses.body.total).toBe(1);
+      const [response] = responses.body.items;
+      expect(response).toMatchObject({
+        score: 3,
+        npsCategory: 'detractor',
+        email: CUSTOMER_EMAIL,
+        followUpStatus: 'open',
+      });
+      expect(response.orderNumber).toEqual(expect.any(Number));
+
+      const themes = await http()
+        .put(`/api/v1/backoffice/feedback/responses/${response.id}/themes`)
+        .set(as(manager))
+        .send({ themes: ['packaging', 'delivery'] })
+        .expect(200);
+      expect(themes.body).toEqual({ themes: ['delivery', 'packaging'] });
+
+      const detail = await http()
+        .get(`/api/v1/backoffice/feedback/responses/${response.id}`)
+        .set(as(manager))
+        .expect(200);
+      expect(detail.body).toMatchObject({
+        customerName: 'Lucía Torres',
+        orderId: orders.second,
+        themes: ['delivery', 'packaging'],
+        followUp: { status: 'open', overdue: false, version: 0 },
+      });
+      const followUpId = detail.body.followUp.id as string;
+
+      const open = await http()
+        .get('/api/v1/backoffice/feedback/follow-ups?status=open')
+        .set(as(manager))
+        .expect(200);
+      expect(open.body.items.map((f: { id: string }) => f.id)).toContain(followUpId);
+
+      const taken = await http()
+        .post(`/api/v1/backoffice/feedback/follow-ups/${followUpId}/assign`)
+        .set(as(manager))
+        .send({ version: 0, assignToMe: true })
+        .expect(200);
+      expect(taken.body).toEqual({ id: followUpId, status: 'open', version: 1 });
+      const mine = await http()
+        .get('/api/v1/backoffice/feedback/follow-ups?mine=true')
+        .set(as(manager))
+        .expect(200);
+      expect(mine.body.items.map((f: { id: string }) => f.id)).toEqual([followUpId]);
+      await http()
+        .post(`/api/v1/backoffice/feedback/follow-ups/${followUpId}/resolve`)
+        .set(as(manager))
+        .send({ version: 0, note: 'Llamamos a la clienta' })
+        .expect(409);
+      const resolved = await http()
+        .post(`/api/v1/backoffice/feedback/follow-ups/${followUpId}/resolve`)
+        .set(as(manager))
+        .send({ version: 1, note: 'Llamamos a la clienta y le enviamos un polo nuevo' })
+        .expect(200);
+      expect(resolved.body).toEqual({ id: followUpId, status: 'resolved', version: 2 });
+      const after = await http().get('/api/v1/backoffice/staff-alerts').set(as(manager)).expect(200);
+      expect(after.body.alerts).toEqual([]);
+    });
+
+    it('las métricas dan el NPS del periodo con la tasa de respuesta y los temas', async () => {
+      await http()
+        .get('/api/v1/backoffice/feedback/surveys/nps_e2e/metrics?from=2027-13-01')
+        .set(as(manager))
+        .expect(422);
+      const metrics = await http()
+        .get('/api/v1/backoffice/feedback/surveys/nps_e2e/metrics')
+        .set(as(manager))
+        .expect(200);
+      expect(metrics.body).toMatchObject({
+        invitations: 2,
+        responseRate: 100,
+        total: { responses: 2, score: 0, promoters: 1, passives: 0, detractors: 1 },
+        themes: [
+          { theme: 'delivery', count: 1 },
+          { theme: 'packaging', count: 1 },
+        ],
+      });
+      expect(metrics.body.months).toHaveLength(1);
+    });
+
+    it('la respuesta entra en la descarga ARCO', async () => {
+      const exported = await http()
+        .get('/api/v1/customers/me/data-export')
+        .set(as(customer.token))
+        .expect(200);
+      expect(exported.body.surveyResponses).toEqual([
+        expect.objectContaining({
+          survey: 'NPS de prueba',
+          score: 3,
+          comment: 'Llegó tarde y la caja venía rota',
+        }),
+      ]);
+    });
+  });
+
   describe('avisos al personal (bandeja y foto diaria para el ERP, ADR 0005)', () => {
     const prisma = () => app.get(PrismaService);
     const PARKED_ID = '0193a1b2-c3d4-7e5f-8a6b-0000000a1e31';

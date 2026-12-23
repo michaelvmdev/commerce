@@ -225,6 +225,8 @@ model Survey {
   frequencyDays Int?       @map("frequency_days")
   isActive      Boolean    @default(true) @map("is_active")
   createdAt     DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime   @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  version       Int        @default(0)
 
   questions   SurveyQuestion[]
   invitations SurveyInvitation[]
@@ -249,23 +251,29 @@ model SurveyQuestion {
 }
 
 model SurveyInvitation {
-  id          String    @id @default(uuid(7)) @db.Uuid
-  surveyId    String    @map("survey_id") @db.Uuid
-  customerId  String?   @map("customer_id") @db.Uuid
-  email       String    @db.VarChar(254)
-  contextType String?   @map("context_type") @db.VarChar(40)
-  contextId   String?   @map("context_id") @db.Uuid
-  tokenHash   String    @unique @map("token_hash") @db.Char(64)
-  sentAt      DateTime? @map("sent_at") @db.Timestamptz(6)
-  expiresAt   DateTime  @map("expires_at") @db.Timestamptz(6)
-  respondedAt DateTime? @map("responded_at") @db.Timestamptz(6)
-  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  id                String    @id @default(uuid(7)) @db.Uuid
+  surveyId          String    @map("survey_id") @db.Uuid
+  customerId        String?   @map("customer_id") @db.Uuid
+  email             String    @db.VarChar(254)
+  contextType       String?   @map("context_type") @db.VarChar(40)
+  contextId         String?   @map("context_id") @db.Uuid
+  tokenHash         String    @unique @map("token_hash") @db.Char(64)
+  sentAt            DateTime? @map("sent_at") @db.Timestamptz(6)
+  expiresAt         DateTime  @map("expires_at") @db.Timestamptz(6)
+  respondedAt       DateTime? @map("responded_at") @db.Timestamptz(6)
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  /// Resultado del envío: sent | duplicate | suppressed | failed (el reintento lo hace notifications).
+  sendStatus        String?   @map("send_status") @db.VarChar(12)
+  notificationLogId String?   @map("notification_log_id") @db.Uuid
 
   survey   Survey          @relation(fields: [surveyId], references: [id])
   customer Customer?       @relation(fields: [customerId], references: [id])
   response SurveyResponse?
 
+  /// Una invitación por encuesta y contexto (pedido, devolución…).
+  @@unique([surveyId, contextType, contextId])
   @@index([customerId, surveyId, createdAt])
+  @@index([email, createdAt])
   @@map("survey_invitations")
 }
 
@@ -296,14 +304,19 @@ model SurveyFollowUp {
   id                String    @id @default(uuid(7)) @db.Uuid
   responseId        String    @map("response_id") @db.Uuid
   assignedToStaffId String?   @map("assigned_to_staff_id") @db.Uuid
+  /// open | resolved
   status            String    @default("open") @db.VarChar(20)
+  /// Acción tomada al cerrar el ciclo (contacto, solución, resultado).
   note              String?
   dueAt             DateTime? @map("due_at") @db.Timestamptz(6)
   resolvedAt        DateTime? @map("resolved_at") @db.Timestamptz(6)
+  resolvedByStaffId String?   @map("resolved_by_staff_id") @db.Uuid
   createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  version           Int       @default(0)
 
   response SurveyResponse @relation(fields: [responseId], references: [id], onDelete: Cascade)
 
+  @@unique([responseId])
   @@index([status, dueAt])
   @@map("survey_follow_ups")
 }

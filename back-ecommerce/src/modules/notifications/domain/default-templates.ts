@@ -291,6 +291,42 @@ Ver la pregunta en la tienda: {{productUrl}}`,
     },
   },
   {
+    code: 'nps_survey',
+    mandatory: false,
+    required: ['question', 'surveyUrl'],
+    sample: {
+      customerName: 'Ana',
+      orderNumber: '#10458',
+      surveyName: 'NPS después de la entrega',
+      question: 'Del 0 al 10, ¿qué tan probable es que nos recomiendes a un amigo o familiar?',
+      minLabel: 'Nada probable',
+      maxLabel: 'Muy probable',
+      scores: [
+        { value: '0', url: 'https://tienda.pe/encuesta?token=EJEMPLO&puntaje=0' },
+        { value: '10', url: 'https://tienda.pe/encuesta?token=EJEMPLO&puntaje=10' },
+      ],
+      surveyUrl: 'https://tienda.pe/encuesta?token=EJEMPLO',
+      expiresOn: '15/02/2027',
+    },
+    content: {
+      subject: '{{customerName}}, ¿cómo fue tu experiencia con tu pedido {{orderNumber}}?',
+      bodyHtml:
+        page(`<p>Hola {{customerName}}, gracias por tu compra. Nos ayudaría mucho saber cómo te fue.</p>
+<p><strong>{{question}}</strong></p>
+<p>{{#each scores}}<a href="{{url}}" style="display:inline-block;min-width:28px;padding:6px 4px;margin:2px;border:1px solid #ccc;border-radius:4px;text-align:center;text-decoration:none">{{value}}</a>{{/each}}</p>
+<p style="color:#555">{{minLabel}} · {{maxLabel}}</p>
+<p>Toma un clic. Si quieres, en la página puedes contarnos el motivo. Si los números no funcionan, <a href="{{surveyUrl}}">abre la encuesta aquí</a>. El enlace vence el {{expiresOn}}.</p>`),
+      bodyText: `Hola {{customerName}}, gracias por tu compra. Nos ayudaría mucho saber cómo te fue.
+
+{{question}}
+({{minLabel}} · {{maxLabel}})
+
+Responde aquí: {{surveyUrl}}
+
+El enlace vence el {{expiresOn}}.`,
+    },
+  },
+  {
     code: 'invoice_issued',
     mandatory: true,
     required: ['documentName', 'documentNumber', 'orderNumber'],

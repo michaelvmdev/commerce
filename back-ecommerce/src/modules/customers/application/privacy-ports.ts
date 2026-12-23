@@ -35,6 +35,7 @@ export interface PersonalDataExport {
   /** Preguntas de producto que hizo y respuestas que dio como comprador. */
   readonly questions: readonly Record<string, unknown>[];
   readonly answers: readonly Record<string, unknown>[];
+  readonly surveyResponses: readonly Record<string, unknown>[];
   readonly dataRequests: readonly Record<string, unknown>[];
 }
 
