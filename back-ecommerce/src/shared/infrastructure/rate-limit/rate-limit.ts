@@ -29,6 +29,9 @@ export const RATE_LIMITS = {
   couponApply: { limit: 10, windowSeconds: 600 },
   /** Prueba de tarjetas robadas (carding) contra Culqi. */
   paymentAttempt: { limit: 10, windowSeconds: 600 },
+  /** Reseñas: escribir, editar y reportar (con cuenta, pero contra cuentas creadas en masa). */
+  reviewWrite: { limit: 20, windowSeconds: 3_600 },
+  reviewVote: { limit: 60, windowSeconds: 600 },
 } as const satisfies Record<string, RateLimitRule>;
 
 /** Nombre del único throttler registrado (los límites van por ruta con `@RateLimit`). */

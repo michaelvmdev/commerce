@@ -233,6 +233,36 @@ Ver mi pedido: {{orderUrl}}{{/if}}`,
     },
   },
   {
+    code: 'review_request',
+    mandatory: false,
+    required: ['orderNumber', 'reviewUrl'],
+    sample: {
+      customerName: 'Ana',
+      orderNumber: '#10458',
+      products: [
+        { title: 'Polo de algodón para niño', url: 'https://tienda.pe/cuenta/resenas?producto=EJEMPLO' },
+      ],
+      reviewUrl: 'https://tienda.pe/cuenta/resenas',
+    },
+    content: {
+      subject: '¿Qué te pareció tu compra? Cuéntanos sobre tu pedido {{orderNumber}}',
+      bodyHtml:
+        page(`<p>Hola {{customerName}}, esperamos que estés disfrutando lo que recibiste con tu pedido <strong>{{orderNumber}}</strong>.</p>
+<p>Tu opinión ayuda a otros clientes a elegir. ¿Nos cuentas qué te pareció?</p>
+<ul>{{#each products}}<li><a href="{{url}}">{{title}}</a></li>{{/each}}</ul>
+<p><a href="{{reviewUrl}}">Escribir mi reseña</a></p>
+<p style="color:#555">Publicamos todas las reseñas, positivas o negativas, que cumplan nuestra guía de contenido.</p>`),
+      bodyText: `Hola {{customerName}}, esperamos que estés disfrutando lo que recibiste con tu pedido {{orderNumber}}.
+Tu opinión ayuda a otros clientes a elegir. ¿Nos cuentas qué te pareció?
+
+{{#each products}}- {{title}}: {{url}}
+{{/each}}
+Escribir mi reseña: {{reviewUrl}}
+
+Publicamos todas las reseñas, positivas o negativas, que cumplan nuestra guía de contenido.`,
+    },
+  },
+  {
     code: 'invoice_issued',
     mandatory: true,
     required: ['documentName', 'documentNumber', 'orderNumber'],

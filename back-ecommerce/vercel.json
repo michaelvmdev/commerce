@@ -8,6 +8,7 @@
     { "path": "/api/v1/internal/outbox/relay", "schedule": "*/5 * * * *" },
     { "path": "/api/v1/internal/retention/purge", "schedule": "0 9 * * *" },
     { "path": "/api/v1/internal/payments/reconcile", "schedule": "0 10 * * *" },
-    { "path": "/api/v1/internal/staff-alerts/report", "schedule": "45 11 * * *" }
+    { "path": "/api/v1/internal/staff-alerts/report", "schedule": "45 11 * * *" },
+    { "path": "/api/v1/internal/reviews/requests", "schedule": "0 15 * * *" }
   ]
 }

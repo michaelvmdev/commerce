@@ -4,7 +4,7 @@ Dos bases PostgreSQL independientes (una por bounded context), modeladas con **P
 
 | Base | Proyecto | Tablas | Enums | Archivos de esquema |
 |------|----------|--------|-------|---------------------|
-| `ecommerce_db` | `back-ecommerce/prisma` | 119 | 63 | 15 (uno por módulo) |
+| `ecommerce_db` | `back-ecommerce/prisma` | 121 | 63 | 15 (uno por módulo) |
 | `erp_db` | `back-erp/prisma` | 148 | 65 | 11 (uno o dos módulos por archivo) |
 
 ## 1. Estructura
@@ -96,6 +96,7 @@ Además de FK, únicos e índices, la migración `constraints_and_triggers` impo
 - Saldo a favor / gift card nunca negativos; una cuenta de puntos y una de saldo por cliente.
 - **Solo inserción**: `audit_logs`, `consents`, `order_events`, `value_transactions`.
 - Textos legales: una versión publicada es **inmutable**.
+- Reseñas (migración `20261228000000_reviews`): una compra verificada apunta a una línea de un pedido **del mismo cliente y producto** (trigger `trg_reviews_guard`; producto y cliente no cambian); publicada ⇔ fecha de publicación y moderador; rechazada ⇔ código de la guía; respuesta con texto, fecha y autor juntos; un reporte por cliente y reseña; una solicitud de reseña por pedido (`review_requests`).
 
 **erp_db**
 - **Stock nunca negativo**; reservado ≤ disponible por almacén; una ubicación por defecto por almacén; saldo único por (SKU, ubicación, lote, estado).
@@ -105,7 +106,7 @@ Además de FK, únicos e índices, la migración `constraints_and_triggers` impo
 - **Separación de funciones**: nadie decide su propia solicitud de aprobación.
 - Empresa única (`company.id = 1`), liquidaciones de Culqi cuadradas, pagos ≤ cuotas, etc.
 
-`pnpm db:verify` comprueba estas reglas: 15 casos en `ecommerce_db` y 23 en `erp_db`.
+`pnpm db:verify` comprueba estas reglas: 58 casos en `ecommerce_db` y 23 en `erp_db`.
 
 ## 5. Patrones de uso (para los repositorios)
 

@@ -27,7 +27,13 @@ model Review {
   fit                String?          @db.VarChar(20)
   wouldRecommend     Boolean?         @map("would_recommend")
   status             ModerationStatus @default(pending)
+  /// Lo que encontraron los filtros automáticos (personal_data, link, profanity, spam): no rechazan solos.
+  moderationFlags    String[]         @default([]) @map("moderation_flags")
+  /// Motivo según la guía de contenido: offensive | personal_data | spam | unrelated | other.
+  rejectionCode      String?          @map("rejection_code") @db.VarChar(20)
   rejectionReason    String?          @map("rejection_reason") @db.VarChar(250)
+  moderatedAt        DateTime?        @map("moderated_at") @db.Timestamptz(6)
+  moderatedByStaffId String?          @map("moderated_by_staff_id") @db.Uuid
   isVerifiedPurchase Boolean          @default(true) @map("is_verified_purchase")
   isIncentivized     Boolean          @default(false) @map("is_incentivized")
   displayName        String           @map("display_name") @db.VarChar(80)
@@ -94,18 +100,41 @@ model ReviewVote {
 }
 
 model ReviewReport {
-  id                 String   @id @default(uuid(7)) @db.Uuid
-  reviewId           String   @map("review_id") @db.Uuid
-  reporterCustomerId String?  @map("reporter_customer_id") @db.Uuid
-  reason             String   @db.VarChar(60)
+  id                 String    @id @default(uuid(7)) @db.Uuid
+  reviewId           String    @map("review_id") @db.Uuid
+  reporterCustomerId String?   @map("reporter_customer_id") @db.Uuid
+  reason             String    @db.VarChar(60)
   details            String?
-  status             String   @default("open") @db.VarChar(20)
-  createdAt          DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  /// open | dismissed (la reseña se mantiene) | upheld (se rechazó)
+  status             String    @default("open") @db.VarChar(20)
+  resolvedAt         DateTime? @map("resolved_at") @db.Timestamptz(6)
+  resolvedByStaffId  String?   @map("resolved_by_staff_id") @db.Uuid
+  createdAt          DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
 
   review Review @relation(fields: [reviewId], references: [id], onDelete: Cascade)
 
+  /// Un reporte por cliente y reseña (los anónimos, sin cliente, no chocan: NULL no es igual a NULL).
+  @@unique([reviewId, reporterCustomerId], map: "review_reports_reporter_key")
   @@index([status])
   @@map("review_reports")
+}
+
+/// Correo que pide reseñar lo entregado (doc 07 §1.3): uno por pedido.
+model ReviewRequest {
+  orderId           String   @id @map("order_id") @db.Uuid
+  customerId        String   @map("customer_id") @db.Uuid
+  /// Resultado del envío: sent | duplicate | suppressed | failed.
+  status            String   @db.VarChar(20)
+  /// Productos por reseñar que llevaba el correo.
+  productCount      Int      @map("product_count") @db.SmallInt
+  notificationLogId String?  @map("notification_log_id") @db.Uuid
+  requestedAt       DateTime @default(now()) @map("requested_at") @db.Timestamptz(6)
+
+  order    Order    @relation(fields: [orderId], references: [id])
+  customer Customer @relation(fields: [customerId], references: [id])
+
+  @@index([customerId])
+  @@map("review_requests")
 }
 
 /// Parámetros del promedio bayesiano por ámbito ("global" o id de categoría).

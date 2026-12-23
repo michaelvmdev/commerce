@@ -79,6 +79,16 @@ const RETURN_REQUEST = `${ORDER}
   INSERT INTO return_request_items (id, return_request_id, order_line_id, quantity, refund_cents, tax_cents)
   VALUES ('00000000-0000-7000-8000-000000000091', '00000000-0000-7000-8000-000000000090', '00000000-0000-7000-8000-000000000021', 1, 5000, 763);`;
 
+/** Ana compró el polo (pedido suyo con una línea del producto) y escribió su reseña, pendiente. */
+const REVIEW = `${CUSTOMER} ${PRODUCT}
+  INSERT INTO orders (id, customer_id, email, customer_name, items_subtotal_cents, total_cents)
+  VALUES ('00000000-0000-7000-8000-000000000020', '00000000-0000-7000-8000-000000000001', 'ana@example.com', 'Ana Pérez', 5000, 5000);
+  INSERT INTO order_lines (id, order_id, product_id, sku, product_title, quantity, unit_price_cents, line_subtotal_cents, total_cents)
+  VALUES ('00000000-0000-7000-8000-000000000021', '00000000-0000-7000-8000-000000000020', '00000000-0000-7000-8000-000000000010', 'POLO-ROJ-M', 'Polo básico', 1, 5000, 5000, 5000);
+  INSERT INTO reviews (id, product_id, customer_id, order_line_id, rating, body, display_name)
+  VALUES ('00000000-0000-7000-8000-0000000000a0', '00000000-0000-7000-8000-000000000010', '00000000-0000-7000-8000-000000000001',
+    '00000000-0000-7000-8000-000000000021', 5, 'La tela es suave y no se encogió al lavarla.', 'Ana P.');`;
+
 const cases: Case[] = [
   {
     name: 'Semillas cargadas e idempotentes',
@@ -222,8 +232,105 @@ const cases: Case[] = [
     run: async (db) => {
       await db.exec(CUSTOMER);
       await db.exec(PRODUCT);
-      await db.exec(`INSERT INTO reviews (id, product_id, customer_id, rating, display_name)
-        VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000010', '00000000-0000-7000-8000-000000000001', 6, 'Ana P.');`);
+      await db.exec(`INSERT INTO reviews (id, product_id, customer_id, rating, display_name, is_verified_purchase)
+        VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000010', '00000000-0000-7000-8000-000000000001', 6, 'Ana P.', false);`);
+    },
+  },
+  {
+    name: 'Reseñas: compra verificada → publicada → respondida → reportada y resuelta',
+    expect: 'ok',
+    run: async (db) => {
+      await db.exec(`${REVIEW}
+        UPDATE reviews SET status = 'approved', published_at = now(), moderated_at = now(),
+          moderated_by_staff_id = gen_random_uuid(), moderation_flags = '{link}'
+          WHERE id = '00000000-0000-7000-8000-0000000000a0';
+        UPDATE reviews SET response_body = '¡Gracias, Ana!', responded_at = now(), responded_by_staff_id = gen_random_uuid()
+          WHERE id = '00000000-0000-7000-8000-0000000000a0';
+        INSERT INTO customers (id, email, email_normalized, first_name, last_name) VALUES ('00000000-0000-7000-8000-000000000002', 'luis@example.com', 'luis@example.com', 'Luis', 'Rojas');
+        INSERT INTO review_reports (id, review_id, reporter_customer_id, reason)
+        VALUES (gen_random_uuid(), '00000000-0000-7000-8000-0000000000a0', '00000000-0000-7000-8000-000000000002', 'spam');
+        UPDATE reviews SET status = 'flagged' WHERE id = '00000000-0000-7000-8000-0000000000a0';
+        UPDATE review_reports SET status = 'dismissed', resolved_at = now(), resolved_by_staff_id = gen_random_uuid();
+        INSERT INTO review_requests (order_id, customer_id, status, product_count)
+        VALUES ('00000000-0000-7000-8000-000000000020', '00000000-0000-7000-8000-000000000001', 'sent', 1);`);
+    },
+  },
+  {
+    name: 'Reseñas: compra verificada de un producto que no compró → rechazado',
+    expect: /la línea no es una compra/,
+    run: async (db) => {
+      await db.exec(`${REVIEW}
+        INSERT INTO products (id, title, slug) VALUES ('00000000-0000-7000-8000-000000000012', 'Short', 'short');
+        INSERT INTO reviews (id, product_id, customer_id, order_line_id, rating, display_name)
+        VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000012', '00000000-0000-7000-8000-000000000001',
+          '00000000-0000-7000-8000-000000000021', 4, 'Ana P.');`);
+    },
+  },
+  {
+    name: 'Reseñas: compra verificada sin línea del pedido → rechazado',
+    expect: /necesita la línea/,
+    run: async (db) => {
+      await db.exec(`${CUSTOMER} ${PRODUCT}
+        INSERT INTO reviews (id, product_id, customer_id, rating, display_name)
+        VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000010', '00000000-0000-7000-8000-000000000001', 4, 'Ana P.');`);
+    },
+  },
+  {
+    name: 'Reseñas: cambiar el producto de una reseña → rechazado',
+    expect: /no cambian/,
+    run: async (db) => {
+      await db.exec(`${REVIEW}
+        INSERT INTO products (id, title, slug) VALUES ('00000000-0000-7000-8000-000000000012', 'Short', 'short');
+        UPDATE reviews SET product_id = '00000000-0000-7000-8000-000000000012';`);
+    },
+  },
+  {
+    name: 'Reseñas: publicada sin fecha ni moderador → rechazado',
+    expect: /ck_reviews_published/,
+    run: async (db) => {
+      await db.exec(`${REVIEW} UPDATE reviews SET status = 'approved';`);
+    },
+  },
+  {
+    name: 'Reseñas: rechazada sin código de la guía → rechazado',
+    expect: /ck_reviews_rejected/,
+    run: async (db) => {
+      await db.exec(`${REVIEW} UPDATE reviews SET status = 'rejected', rejection_reason = 'Spam',
+        moderated_at = now(), moderated_by_staff_id = gen_random_uuid();`);
+    },
+  },
+  {
+    name: 'Reseñas: cuerpo de menos de 20 caracteres o marca desconocida → rechazado',
+    expect: /ck_reviews_texts/,
+    run: async (db) => {
+      await db.exec(`${REVIEW} UPDATE reviews SET moderation_flags = '{other}';`);
+    },
+  },
+  {
+    name: 'Reseñas: respuesta sin quién la dio → rechazado',
+    expect: /ck_reviews_response/,
+    run: async (db) => {
+      await db.exec(`${REVIEW} UPDATE reviews SET response_body = 'Gracias', responded_at = now();`);
+    },
+  },
+  {
+    name: 'Reseñas: el mismo cliente reporta dos veces → rechazado',
+    expect: /review_reports_reporter_key/,
+    run: async (db) => {
+      await db.exec(`${REVIEW}
+        INSERT INTO customers (id, email, email_normalized, first_name, last_name) VALUES ('00000000-0000-7000-8000-000000000002', 'luis@example.com', 'luis@example.com', 'Luis', 'Rojas');
+        INSERT INTO review_reports (id, review_id, reporter_customer_id, reason)
+        VALUES (gen_random_uuid(), '00000000-0000-7000-8000-0000000000a0', '00000000-0000-7000-8000-000000000002', 'spam'),
+               (gen_random_uuid(), '00000000-0000-7000-8000-0000000000a0', '00000000-0000-7000-8000-000000000002', 'fake');`);
+    },
+  },
+  {
+    name: 'Reseñas: reporte resuelto sin fecha → rechazado',
+    expect: /ck_review_reports_values/,
+    run: async (db) => {
+      await db.exec(`${REVIEW}
+        INSERT INTO review_reports (id, review_id, reporter_customer_id, reason, status)
+        VALUES (gen_random_uuid(), '00000000-0000-7000-8000-0000000000a0', '00000000-0000-7000-8000-000000000001', 'spam', 'upheld');`);
     },
   },
   {

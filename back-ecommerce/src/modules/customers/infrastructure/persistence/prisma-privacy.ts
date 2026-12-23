@@ -221,7 +221,7 @@ export class PrismaPersonalDataVault implements PersonalDataVault {
               companies: true,
             },
           });
-    const [consents, orders, complaints, requests] = await Promise.all([
+    const [consents, orders, complaints, requests, reviews] = await Promise.all([
       db.consent.findMany({
         where: byCustomerOrEmail(subject, 'email'),
         orderBy: { occurredAt: 'asc' },
@@ -245,6 +245,13 @@ export class PrismaPersonalDataVault implements PersonalDataVault {
         where: byCustomerOrEmail(subject, 'email') as Prisma.DataSubjectRequestWhereInput,
         orderBy: { createdAt: 'asc' },
       }),
+      subject.customerId === null
+        ? Promise.resolve([])
+        : db.review.findMany({
+            where: { customerId: subject.customerId },
+            orderBy: { createdAt: 'asc' },
+            include: { product: { select: { title: true } } },
+          }),
     ]);
     return {
       generatedAt: now.toISOString(),
@@ -350,6 +357,19 @@ export class PrismaPersonalDataVault implements PersonalDataVault {
         kind: c.kind,
         status: c.status,
         filedAt: c.filedAt,
+      })),
+      reviews: reviews.map((r) => ({
+        product: r.product.title,
+        displayName: r.displayName,
+        rating: r.rating,
+        title: r.title,
+        body: r.body,
+        fit: r.fit,
+        wouldRecommend: r.wouldRecommend,
+        status: r.status,
+        createdAt: r.createdAt,
+        publishedAt: r.publishedAt,
+        editedAt: r.editedAt,
       })),
       dataRequests: requests.map((r) => ({
         type: r.type,
@@ -467,6 +487,8 @@ export class PrismaPersonalDataVault implements PersonalDataVault {
         await tx.segmentMembership.deleteMany({ where: { customerId } });
         await tx.customerNote.deleteMany({ where: { customerId } });
         await tx.wishlist.deleteMany({ where: { customerId } });
+        // Las reseñas quedan (son opinión sobre el producto, no identifican) pero sin el nombre.
+        await tx.review.updateMany({ where: { customerId }, data: { displayName: 'Cliente' } });
         await tx.customer.updateMany({
           where: { id: customerId, status: { not: 'anonymized' } },
           data: {

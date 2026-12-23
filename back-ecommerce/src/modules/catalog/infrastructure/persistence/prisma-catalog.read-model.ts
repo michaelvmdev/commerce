@@ -12,6 +12,8 @@ import {
   type PriceRangeView,
   type PriceView,
   type StoreProductLookup,
+  type StoreRatingDetailView,
+  type StoreRatingView,
   type StoreSearch,
   type StoreSearchResult,
 } from '../../application/queries';
@@ -222,6 +224,7 @@ export class PrismaCatalogReadModel implements CatalogReadModel {
           image: row.media[0] ? { url: row.media[0].url, altText: row.media[0].altText } : null,
           price: priceRange(onSale.map((offer) => offer.price)),
           availability: productAvailability(onSale.map((offer) => offer.availability)),
+          rating: ratingOf(row),
         },
       ];
     });
@@ -327,6 +330,7 @@ export class PrismaCatalogReadModel implements CatalogReadModel {
             orderable: offer.orderable,
           })),
         ),
+        rating: ratingDetailOf(row),
       },
     };
   }
@@ -380,12 +384,38 @@ const EMPTY_FACETS: FacetsRow = {
 };
 
 /** Los agotados siempre al final; después, el orden elegido; el id desempata. */
+const ratingOf = (row: { ratingCount: number; ratingAverage: Prisma.Decimal | null }): StoreRatingView => ({
+  count: row.ratingCount,
+  average: row.ratingCount === 0 || row.ratingAverage === null ? null : Number(row.ratingAverage),
+});
+
+const STARS = ['1', '2', '3', '4', '5'] as const;
+
+function ratingDetailOf(row: {
+  ratingCount: number;
+  ratingAverage: Prisma.Decimal | null;
+  ratingHistogram: Prisma.JsonValue;
+  fitSummary: Prisma.JsonValue;
+}): StoreRatingDetailView {
+  const stored = (row.ratingHistogram ?? {}) as Record<string, unknown>;
+  const histogram = Object.fromEntries(STARS.map((star) => [star, Number(stored[star] ?? 0)])) as Record<
+    (typeof STARS)[number],
+    number
+  >;
+  return {
+    ...ratingOf(row),
+    histogram,
+    fit: (row.fitSummary as StoreRatingDetailView['fit']) ?? null,
+  };
+}
+
 const ORDER_BY: Record<StoreSort, Prisma.Sql> = {
   relevance: Prisma.sql`orderable DESC, rank DESC, published_at DESC NULLS LAST, id`,
   newest: Prisma.sql`orderable DESC, published_at DESC NULLS LAST, id`,
   price_asc: Prisma.sql`orderable DESC, min_price ASC NULLS LAST, id`,
   price_desc: Prisma.sql`orderable DESC, min_price DESC NULLS LAST, id`,
   name: Prisma.sql`orderable DESC, lower(title), id`,
+  rating: Prisma.sql`orderable DESC, rating_bayesian DESC NULLS LAST, rating_count DESC, id`,
 };
 
 /**
@@ -437,7 +467,8 @@ function storeSearchSql(criteria: StoreSearch, categoryIds: string[] | null, now
        GROUP BY v.product_id
     ),
     base AS (
-      SELECT p.id, p.title, p.published_at, p.brand_id, b.slug AS brand_slug, b.name AS brand_name,
+      SELECT p.id, p.title, p.published_at, p.rating_bayesian, p.rating_count,
+             p.brand_id, b.slug AS brand_slug, b.name AS brand_name,
              o.min_price, coalesce(o.orderable, false) AS orderable, coalesce(o.on_sale, false) AS on_sale,
              ${rank} AS rank
         FROM products p

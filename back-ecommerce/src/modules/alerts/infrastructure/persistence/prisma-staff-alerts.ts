@@ -40,6 +40,16 @@ const HITS: Record<EcommerceAlertCode, (ctx: AlertContext) => Prisma.Sql> = {
         FROM return_requests r
         JOIN orders o ON o.id = r.order_id
        WHERE r.status = 'requested'`,
+  'reviews.to_moderate': () => Prisma.sql`
+      SELECT r.id::text AS id,
+             r.rating || '★ · ' || p.title || CASE WHEN r.status = 'flagged' THEN ' · reportada' ELSE '' END AS label,
+             CASE WHEN r.status = 'flagged'
+                  THEN (SELECT min(rr.created_at) FROM review_reports rr WHERE rr.review_id = r.id AND rr.status = 'open')
+                  ELSE coalesce(r.edited_at, r.created_at) END AS at
+        FROM reviews r
+        JOIN products p ON p.id = r.product_id
+       WHERE r.status = 'pending'
+          OR (r.status = 'flagged' AND EXISTS (SELECT 1 FROM review_reports rr WHERE rr.review_id = r.id AND rr.status = 'open'))`,
   'returns.to_refund': () => Prisma.sql`
       SELECT r.id::text AS id, 'Devolución #' || r.number || ' · pedido #' || o.number AS label, r.inspected_at AS at
         FROM return_requests r

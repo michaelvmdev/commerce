@@ -71,6 +71,7 @@ model Customer {
   returnRequests      ReturnRequest[]
   reviews             Review[]
   reviewVotes         ReviewVote[]
+  reviewRequests      ReviewRequest[]
   productQuestions    ProductQuestion[]
   surveyInvitations   SurveyInvitation[]
   valueAccounts       ValueAccount[]

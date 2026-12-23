@@ -34,7 +34,7 @@ export function prefixQuery(terms: readonly string[]): string {
 
 // ─── Orden ───────────────────────────────────────────────────────────────────
 
-export const STORE_SORTS = ['relevance', 'newest', 'price_asc', 'price_desc', 'name'] as const;
+export const STORE_SORTS = ['relevance', 'newest', 'price_asc', 'price_desc', 'name', 'rating'] as const;
 export type StoreSort = (typeof STORE_SORTS)[number];
 
 /** Sin texto no hay relevancia que medir: los más nuevos primero. */

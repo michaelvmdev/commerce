@@ -37,6 +37,14 @@ export const ECOMMERCE_ALERT_RULES = [
     many: 'devoluciones por aprobar',
   },
   {
+    code: 'reviews.to_moderate',
+    severity: 'warning',
+    permission: 'ecommerce:reviews.moderate',
+    scope: 'shared',
+    one: 'reseña por moderar',
+    many: 'reseñas por moderar',
+  },
+  {
     code: 'returns.to_refund',
     severity: 'warning',
     permission: 'ecommerce:payments.refund',

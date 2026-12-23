@@ -30,6 +30,8 @@ export interface PersonalDataExport {
   readonly orders: readonly Record<string, unknown>[];
   readonly returns: readonly Record<string, unknown>[];
   readonly complaints: readonly Record<string, unknown>[];
+  /** Reseñas de producto escritas por el titular, con su estado de moderación. */
+  readonly reviews: readonly Record<string, unknown>[];
   readonly dataRequests: readonly Record<string, unknown>[];
 }
 

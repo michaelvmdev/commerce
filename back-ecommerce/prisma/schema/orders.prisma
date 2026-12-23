@@ -107,6 +107,7 @@ model Order {
   refunds           Refund[]
   redemptions       Redemption[]
   returnRequests    ReturnRequest[]
+  reviewRequest     ReviewRequest?
   valueTransactions ValueTransaction[]
 
   @@index([customerId, placedAt])

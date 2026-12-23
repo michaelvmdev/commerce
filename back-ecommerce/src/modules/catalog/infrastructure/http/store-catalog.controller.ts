@@ -108,7 +108,8 @@ class StoreSearchQueryDto extends PaginationQueryDto {
 
   @ApiPropertyOptional({
     enum: STORE_SORTS,
-    description: 'Por defecto `relevance` con texto y `newest` sin él. Los agotados siempre van al final',
+    description:
+      'Por defecto `relevance` con texto y `newest` sin él; `rating` por promedio bayesiano de las reseñas. Los agotados siempre van al final',
   })
   @IsOptional()
   @IsIn(STORE_SORTS)

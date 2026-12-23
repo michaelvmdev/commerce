@@ -68,6 +68,17 @@ Ordenar **reseñas** dentro del producto: "más útiles" usando el **límite inf
 ### 1.7 SEO
 Publicar `AggregateRating` y `Review` (schema.org) **solo con reseñas reales** del producto.
 
+### 1.8 Decisiones de implementación (2026-12-23, módulo `reviews` de `back-ecommerce`)
+- **Solo compradores verificados** (§1.2, la recomendada): hace falta una línea **entregada** (despacho `delivered` de `ShipmentDelivered`), sin regalos, de un pedido no cancelado de la cuenta. Un trigger de la BD exige que `order_line_id` sea de ese producto y de ese cliente.
+- **Toda reseña nueva o editada espera moderación** (`pending`), también las que no tienen marcas: los filtros automáticos (§1.4) solo dicen dónde mirar (`moderation_flags`: `personal_data`, `link`, `profanity`, `spam`). La lista de groserías **no** incluye palabras de una queja legítima («basura», «estafa»).
+- **Rechazo** solo con un código de la guía (`offensive`, `personal_data`, `spam`, `unrelated`, `other` con nota), visible para el autor, que puede editarla y vuelve a moderación.
+- **Reportada** (`flagged`) **sigue visible** hasta que se revisa: publicarla de nuevo descarta los reportes (conserva su fecha de publicación) y rechazarla los da por ciertos. Un reporte por cliente y reseña.
+- **Respuesta de la tienda**: columnas de `reviews` (una por reseña, reemplazable), no una tabla aparte.
+- **Agregados** (§1.6) en columnas de `products`, recalculados en la misma transacción que cada decisión, edición o retiro, con la fila del producto bloqueada. `m` y `C` en `rating_settings` (global o por categoría principal); el backoffice muestra los sugeridos (promedio del catálogo y mediana de reseñas por producto) y recalcula todo al cambiarlos.
+- **Solicitud por correo** (§1.3): Vercel Cron diario, a los **5 días** de la última entrega y hasta los 30, **un correo por pedido** con lo que aún no reseñó (`review_requests`); **sin recordatorio** por ahora.
+- **ARCO**: la anonimización deja la reseña con el nombre visible «Cliente» (es opinión sobre el producto); la descarga de datos incluye las reseñas.
+- Pendiente: fotos y videos (`review_media`), orden «con fotos», reseñas incentivadas, recordatorio, JSON-LD (§1.7, en el front), preguntas y respuestas (§2) y encuestas (§3–6).
+
 ---
 
 ## 2. Preguntas y respuestas (Q&A)
@@ -152,6 +163,7 @@ En vez de tablas por tipo de encuesta, un motor simple:
 - `review_aspect_ratings`, `review_media`, `review_votes` (único por usuario y reseña), `review_reports`, `review_responses`.
 - `product_rating_summary` (o columnas en `products`): count, average, bayesian, histograma, fit summary.
 - `rating_settings` (m y C por categoría).
+- `review_requests` (una solicitud de reseña por pedido, con el resultado del envío).
 - `product_questions`, `product_answers`.
 - `surveys`, `survey_questions`, `survey_invitations`, `survey_responses`, `survey_follow_ups`, `survey_themes`.
 - Índice único `(customerId, productId)` en reseñas; índice por `(productId, status, publishedAt)`.

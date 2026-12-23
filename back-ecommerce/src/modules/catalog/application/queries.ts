@@ -130,6 +130,24 @@ export interface PriceRangeView {
   readonly currency: string;
 }
 
+/** Valoración de las reseñas publicadas (la calcula `reviews`; `average` null sin reseñas). */
+export interface StoreRatingView {
+  readonly count: number;
+  readonly average: number | null;
+}
+
+export interface StoreRatingDetailView extends StoreRatingView {
+  /** Reseñas por estrellas, de `'1'` a `'5'`. */
+  readonly histogram: Readonly<Record<'1' | '2' | '3' | '4' | '5', number>>;
+  /** Ajuste de talla que reportan los compradores (solo si alguien lo indicó). */
+  readonly fit: {
+    readonly small: number;
+    readonly trueToSize: number;
+    readonly large: number;
+    readonly verdict: 'small' | 'true_to_size' | 'large' | null;
+  } | null;
+}
+
 export interface StoreProductSummary {
   readonly id: string;
   readonly title: string;
@@ -140,6 +158,7 @@ export interface StoreProductSummary {
   readonly price: PriceRangeView | null;
   /** El mejor estado entre las variantes a la venta; los agotados van al final de la lista. */
   readonly availability: AvailabilityStatus;
+  readonly rating: StoreRatingView;
 }
 
 export interface StoreVariantView {
@@ -172,6 +191,7 @@ export interface StoreProductView {
   /** De las variantes a la venta, haya o no stock (un agotado muestra su precio). */
   readonly price: PriceRangeView | null;
   readonly availability: AvailabilityStatus;
+  readonly rating: StoreRatingDetailView;
 }
 
 export type StoreProductLookup =

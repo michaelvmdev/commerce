@@ -1605,6 +1605,7 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
               image: { url: ids.mainUrl, altText: 'Casaca azul con capucha' },
               price: { minCents: 15990, maxCents: 19990, compareAtPriceCents: null, currency: 'PEN' },
               availability: 'in_stock',
+              rating: { count: 0, average: null },
             },
           ],
           facets: {
@@ -4891,6 +4892,349 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
         .expect(200);
       expect(await prisma().outboxEvent.count({ where: { eventType: 'CustomerAnonymized' } })).toBe(before);
       await http().get(`${BASE}/0193a1b2-c3d4-7e5f-8a6b-0000000aa999`).set(as(officer)).expect(404);
+    });
+  });
+
+  describe('reseñas de producto: compra verificada, moderación, valoración y solicitud por correo', () => {
+    const prisma = () => app.get(PrismaService);
+    const REVIEWED = '0193a1b2-c3d4-7e5f-8a6b-00000000f001';
+    const REQUESTED = '0193a1b2-c3d4-7e5f-8a6b-00000000f002';
+    const MODERATE = 'ecommerce:reviews.moderate';
+    const DAY = 86_400_000;
+    const BODY = 'La tela es suave y no se encogió después de varias lavadas.';
+    const as = (token: string) => ({ Authorization: `Bearer ${token}` });
+    let author: { token: string; id: string };
+    let reader: { token: string; id: string };
+    let moderator: string;
+    let reviewId = '';
+
+    const register = async (email: string, firstName: string, lastName: string) => {
+      const res = await http()
+        .post('/api/v1/customers/auth/register')
+        .send({
+          email,
+          password: 'brisa marina en chorrillos',
+          firstName,
+          lastName,
+          acceptTerms: true,
+          acceptPrivacy: true,
+        })
+        .expect(201);
+      return { token: res.body.accessToken as string, id: res.body.customerId as string };
+    };
+
+    /** Pedido pagado del cliente, entregado hace `daysAgo` días, con una línea por producto. */
+    const deliveredOrder = async (customerId: string, productIds: string[], daysAgo: number) => {
+      const deliveredAt = new Date(Date.now() - daysAgo * DAY);
+      const order = await prisma().order.create({
+        data: {
+          customerId,
+          email: 'resenas.autora@correo.pe',
+          customerName: 'Rosa Huamán',
+          status: 'confirmed',
+          paymentStatus: 'paid',
+          fulfillmentStatus: 'delivered',
+          itemsSubtotalCents: 5_000n,
+          totalCents: 5_000n,
+          paidAt: deliveredAt,
+          lines: {
+            create: productIds.map((productId, position) => ({
+              productId,
+              position,
+              sku: `RES-${position}`,
+              productTitle: 'Producto reseñado',
+              variantTitle: 'M / Azul',
+              quantity: 1,
+              unitPriceCents: 2_500n,
+              lineSubtotalCents: 2_500n,
+              totalCents: 2_500n,
+            })),
+          },
+        },
+        include: { lines: true },
+      });
+      await prisma().orderShipment.create({
+        data: {
+          id: crypto.randomUUID(),
+          orderId: order.id,
+          number: `WEB-${order.number}-1`,
+          status: 'delivered',
+          dispatchedAt: new Date(deliveredAt.getTime() - DAY),
+          deliveredAt,
+          items: order.lines.map((line) => ({ orderLineId: line.id, sku: line.sku, quantity: 1 })),
+        },
+      });
+      return order;
+    };
+
+    beforeAll(async () => {
+      const publishedAt = new Date();
+      for (const [id, slug] of [
+        [REVIEWED, 'polo-con-resenas'],
+        [REQUESTED, 'short-por-resenar'],
+      ] as const) {
+        await prisma().product.create({
+          data: { id, title: `Ficha ${slug}`, slug, publicationStatus: 'published', publishedAt },
+        });
+      }
+      author = await register('resenas.autora@correo.pe', 'Rosa', 'huamán');
+      reader = await register('resenas.lector@correo.pe', 'Pedro', 'Salas');
+      moderator = await issuer.sign({ permissions: [MODERATE] });
+      await deliveredOrder(author.id, [REVIEWED], 2);
+    });
+
+    it('el comprador ve lo que recibió y escribe su reseña, que espera moderación', async () => {
+      const pending = await http()
+        .get('/api/v1/customers/me/reviews/pending')
+        .set(as(author.token))
+        .expect(200);
+      expect(pending.body).toEqual([
+        expect.objectContaining({ productId: REVIEWED, slug: 'polo-con-resenas', variantTitle: 'M / Azul' }),
+      ]);
+
+      const invalid = await http()
+        .post('/api/v1/customers/me/reviews')
+        .set(as(author.token))
+        .send({ productId: REVIEWED, rating: 5, body: 'Corto' })
+        .expect(422);
+      expect(invalid.body.code).toBe('reviews.invalid_review');
+
+      const res = await http()
+        .post('/api/v1/customers/me/reviews')
+        .set(as(author.token))
+        .send({
+          productId: REVIEWED,
+          rating: 5,
+          title: 'Muy buena tela',
+          body: `${BODY} Más info en www.mi-blog.pe`,
+          fit: 'small',
+          aspects: [{ aspect: 'quality', rating: 5 }],
+        })
+        .expect(201);
+      reviewId = res.body.id;
+      expect(res.body).toMatchObject({ status: 'pending', rating: 5, variantTitle: 'M / Azul', version: 0 });
+
+      const again = await http()
+        .post('/api/v1/customers/me/reviews')
+        .set(as(author.token))
+        .send({ productId: REVIEWED, rating: 4 })
+        .expect(409);
+      expect(again.body.code).toBe('reviews.already_reviewed');
+
+      const notBuyer = await http()
+        .post('/api/v1/customers/me/reviews')
+        .set(as(reader.token))
+        .send({ productId: REVIEWED, rating: 1 })
+        .expect(422);
+      expect(notBuyer.body.code).toBe('reviews.not_verified_purchase');
+
+      const store = await http().get('/api/v1/store/products/polo-con-resenas/reviews').expect(200);
+      expect(store.body).toMatchObject({ total: 0, items: [], summary: { count: 0, average: null } });
+      await http().get('/api/v1/store/products/no-existe/reviews').expect(404);
+    });
+
+    it('el moderador la ve con las marcas y la publica; la valoración se recalcula', async () => {
+      await http()
+        .get('/api/v1/backoffice/reviews')
+        .set(as(await issuer.sign()))
+        .expect(403);
+      const inbox = await http()
+        .get('/api/v1/backoffice/reviews?status=pending')
+        .set(as(moderator))
+        .expect(200);
+      expect(inbox.body.items).toEqual([
+        expect.objectContaining({ id: reviewId, flags: ['link'], customerEmail: 'resenas.autora@correo.pe' }),
+      ]);
+      const alerts = await http().get('/api/v1/backoffice/staff-alerts').set(as(moderator)).expect(200);
+      expect(alerts.body.alerts).toEqual([
+        expect.objectContaining({ code: 'reviews.to_moderate', count: 1 }),
+      ]);
+
+      const stale = await http()
+        .post(`/api/v1/backoffice/reviews/${reviewId}/approve`)
+        .set(as(moderator))
+        .send({ version: 3 })
+        .expect(409);
+      expect(stale.body.code).toBe('reviews.version_mismatch');
+      const approved = await http()
+        .post(`/api/v1/backoffice/reviews/${reviewId}/approve`)
+        .set(as(moderator))
+        .send({ version: 0 })
+        .expect(200);
+      expect(approved.body).toMatchObject({ status: 'approved', version: 1 });
+
+      const store = await http().get('/api/v1/store/products/polo-con-resenas/reviews').expect(200);
+      expect(store.headers['cache-control']).toContain('s-maxage=60');
+      expect(store.body).toMatchObject({
+        total: 1,
+        summary: {
+          count: 1,
+          average: 5,
+          bayesian: 4.273,
+          histogram: { '5': 1 },
+          fit: { small: 1, verdict: 'small' },
+        },
+        items: [{ id: reviewId, displayName: 'Rosa H.', isVerifiedPurchase: true, variantTitle: 'M / Azul' }],
+      });
+      const product = await http().get('/api/v1/store/products/polo-con-resenas').expect(200);
+      expect(product.body.rating).toMatchObject({ count: 1, average: 5, histogram: { '5': 1 } });
+    });
+
+    it('otro cliente vota y reporta; el reporte la deja visible para revisión', async () => {
+      const own = await http()
+        .put(`/api/v1/store/reviews/${reviewId}/vote`)
+        .set(as(author.token))
+        .send({ helpful: true })
+        .expect(422);
+      expect(own.body.code).toBe('reviews.own_review');
+      const vote = await http()
+        .put(`/api/v1/store/reviews/${reviewId}/vote`)
+        .set(as(reader.token))
+        .send({ helpful: true })
+        .expect(200);
+      expect(vote.body).toEqual({ helpfulYes: 1, helpfulNo: 0 });
+      const changed = await http()
+        .put(`/api/v1/store/reviews/${reviewId}/vote`)
+        .set(as(reader.token))
+        .send({ helpful: false })
+        .expect(200);
+      expect(changed.body).toEqual({ helpfulYes: 0, helpfulNo: 1 });
+      await http().delete(`/api/v1/store/reviews/${reviewId}/vote`).set(as(reader.token)).expect(200);
+      await http().put(`/api/v1/store/reviews/${reviewId}/vote`).send({ helpful: true }).expect(401);
+
+      await http()
+        .post(`/api/v1/store/reviews/${reviewId}/reports`)
+        .set(as(reader.token))
+        .send({ reason: 'spam' })
+        .expect(204);
+      const twice = await http()
+        .post(`/api/v1/store/reviews/${reviewId}/reports`)
+        .set(as(reader.token))
+        .send({ reason: 'fake' })
+        .expect(409);
+      expect(twice.body.code).toBe('reviews.already_reported');
+
+      const store = await http().get('/api/v1/store/products/polo-con-resenas/reviews').expect(200);
+      expect(store.body.total).toBe(1);
+      const detail = await http()
+        .get(`/api/v1/backoffice/reviews/${reviewId}`)
+        .set(as(moderator))
+        .expect(200);
+      expect(detail.body).toMatchObject({
+        status: 'flagged',
+        version: 2,
+        reports: [{ reason: 'spam', status: 'open' }],
+      });
+      const reported = await http()
+        .get('/api/v1/backoffice/reviews?reported=true')
+        .set(as(moderator))
+        .expect(200);
+      expect(reported.body.items.map((item: { id: string }) => item.id)).toEqual([reviewId]);
+    });
+
+    it('la tienda responde y el moderador la rechaza: sale de la valoración y el autor ve el motivo', async () => {
+      const answer = await http()
+        .put(`/api/v1/backoffice/reviews/${reviewId}/response`)
+        .set(as(moderator))
+        .send({ version: 2, body: '¡Gracias por tu compra, Rosa!' })
+        .expect(200);
+      expect(answer.body.response.body).toBe('¡Gracias por tu compra, Rosa!');
+      const rejected = await http()
+        .post(`/api/v1/backoffice/reviews/${reviewId}/reject`)
+        .set(as(moderator))
+        .send({ version: 3, code: 'unrelated' })
+        .expect(200);
+      expect(rejected.body.status).toBe('rejected');
+
+      const detail = await http()
+        .get(`/api/v1/backoffice/reviews/${reviewId}`)
+        .set(as(moderator))
+        .expect(200);
+      expect(detail.body.reports).toEqual([expect.objectContaining({ status: 'upheld' })]);
+      const store = await http().get('/api/v1/store/products/polo-con-resenas/reviews').expect(200);
+      expect(store.body).toMatchObject({ total: 0, summary: { count: 0, bayesian: null } });
+      const mine = await http().get('/api/v1/customers/me/reviews').set(as(author.token)).expect(200);
+      expect(mine.body).toEqual([
+        expect.objectContaining({ id: reviewId, status: 'rejected', rejectionReason: expect.any(String) }),
+      ]);
+    });
+
+    it('el autor la corrige (vuelve a moderación) y el moderador ajusta m y C', async () => {
+      const edited = await http()
+        .put(`/api/v1/customers/me/reviews/${reviewId}`)
+        .set(as(author.token))
+        .send({ version: 4, rating: 4, body: BODY })
+        .expect(200);
+      expect(edited.body).toMatchObject({ status: 'pending', rating: 4, rejectionReason: null, version: 5 });
+      await http()
+        .post(`/api/v1/backoffice/reviews/${reviewId}/approve`)
+        .set(as(moderator))
+        .send({ version: 5 })
+        .expect(200);
+
+      const settings = await http()
+        .get('/api/v1/backoffice/reviews/rating-settings')
+        .set(as(moderator))
+        .expect(200);
+      expect(settings.body.settings).toEqual([expect.objectContaining({ scope: 'global', meanRating: 4.2 })]);
+      const set = await http()
+        .put('/api/v1/backoffice/reviews/rating-settings/global')
+        .set(as(moderator))
+        .send({ meanRating: 3.5, confidenceWeight: 1 })
+        .expect(200);
+      expect(set.body.recomputed).toBeGreaterThanOrEqual(1);
+      const store = await http().get('/api/v1/store/products/polo-con-resenas/reviews').expect(200);
+      expect(store.body.summary).toMatchObject({ count: 1, average: 4, bayesian: 3.75 });
+      await http().delete('/api/v1/backoffice/reviews/rating-settings/global').set(as(moderator)).expect(422);
+      await http()
+        .put('/api/v1/backoffice/reviews/rating-settings/global')
+        .set(as(moderator))
+        .send({ meanRating: 4.2, confidenceWeight: 10 })
+        .expect(200);
+
+      const sorted = await http().get('/api/v1/store/products?sort=rating&pageSize=100').expect(200);
+      expect(sorted.body.sort).toBe('rating');
+    });
+
+    it('el Cron pide reseñar lo entregado hace 5 días, una sola vez por pedido', async () => {
+      const order = await deliveredOrder(author.id, [REQUESTED, REVIEWED], 6);
+      await deliveredOrder(author.id, [REQUESTED], 2);
+      await http().get('/api/v1/internal/reviews/requests').expect(401);
+      const run = await http()
+        .get('/api/v1/internal/reviews/requests')
+        .set('Authorization', `Bearer ${CRON_SECRET}`)
+        .expect(200);
+      expect(run.body).toEqual({ candidates: 1, sent: 1, skipped: 0, failed: 0 });
+      const mail = await prisma().notificationLog.findUniqueOrThrow({
+        where: { idempotencyKey: `review_request:${order.id}` },
+      });
+      expect(mail).toMatchObject({ recipient: 'resenas.autora@correo.pe', status: 'sent' });
+      // Solo lo que aún no reseñó.
+      expect((mail.variables as { products: { title: string }[] }).products).toEqual([
+        expect.objectContaining({ title: 'Ficha short-por-resenar' }),
+      ]);
+      const again = await http()
+        .get('/api/v1/internal/reviews/requests')
+        .set('Authorization', `Bearer ${CRON_SECRET}`)
+        .expect(200);
+      expect(again.body.candidates).toBe(0);
+    });
+
+    it('la reseña entra en la descarga ARCO y el autor la puede retirar', async () => {
+      const exported = await http().get('/api/v1/customers/me/data-export').set(as(author.token)).expect(200);
+      expect(exported.body.reviews).toEqual([
+        expect.objectContaining({ product: 'Ficha polo-con-resenas', rating: 4, status: 'approved' }),
+      ]);
+      await http()
+        .delete(`/api/v1/customers/me/reviews/${reviewId}?version=0`)
+        .set(as(author.token))
+        .expect(409);
+      await http()
+        .delete(`/api/v1/customers/me/reviews/${reviewId}?version=6`)
+        .set(as(author.token))
+        .expect(204);
+      const store = await http().get('/api/v1/store/products/polo-con-resenas/reviews').expect(200);
+      expect(store.body.summary.count).toBe(0);
     });
   });
 
