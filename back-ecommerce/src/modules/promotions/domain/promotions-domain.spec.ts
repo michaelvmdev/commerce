@@ -217,9 +217,57 @@ describe('definición de promoción', () => {
       },
       'promotions.too_many_customers',
     ],
+    [
+      'segmentos que no son ids',
+      {
+        eligibility: {
+          requiresAccount: false,
+          firstOrderOnly: false,
+          customerIds: [],
+          ubigeoPrefixes: [],
+          segmentIds: ['vip'],
+        },
+      },
+      'promotions.invalid_eligibility',
+    ],
+    [
+      'demasiados segmentos',
+      {
+        eligibility: {
+          requiresAccount: false,
+          firstOrderOnly: false,
+          customerIds: [],
+          ubigeoPrefixes: [],
+          segmentIds: Array.from(
+            { length: 21 },
+            (_, i) => `0193a1b2-c3d4-7e5f-8a6b-${String(i).padStart(12, '0')}`,
+          ),
+        },
+      },
+      'promotions.invalid_eligibility',
+    ],
   ])('rechaza %s', (_, overrides, code) => {
     const result = validateDefinition(definition(overrides));
     expect(!result.ok && result.error.code).toBe(code);
+  });
+
+  it('por segmento exige cuenta y normaliza los ids', () => {
+    const id = '0193A1B2-C3D4-7E5F-8A6B-000000000001';
+    const result = validateDefinition(
+      definition({
+        eligibility: {
+          requiresAccount: false,
+          firstOrderOnly: false,
+          customerIds: [],
+          ubigeoPrefixes: [],
+          segmentIds: [id, id.toLowerCase()],
+        },
+      }),
+    );
+    expect(result.ok && result.value.eligibility).toMatchObject({
+      requiresAccount: true,
+      segmentIds: [id.toLowerCase()],
+    });
   });
 
   it('acepta escalones por porcentaje crecientes', () => {
@@ -740,6 +788,19 @@ describe('elegibilidad y cupones', () => {
     return result.ok ? null : result.problem;
   };
 
+  it('un miembro de alguno de los segmentos puede usarla', () => {
+    const props = promotion({
+      eligibility: {
+        requiresAccount: true,
+        firstOrderOnly: false,
+        customerIds: [],
+        ubigeoPrefixes: [],
+        segmentIds: ['seg-a', 'seg-vip'],
+      },
+    });
+    expect(problemOf(props, code(), { ...customer, segmentIds: new Set(['seg-vip']) })).toBeNull();
+  });
+
   it('normaliza códigos', () => {
     expect(normalizeCouponCode(' vrn-7kq2 m9xp ')).toBe('VRN7KQ2M9XP');
     expect(normalizeCouponCode('ab')).toBeNull();
@@ -826,6 +887,43 @@ describe('elegibilidad y cupones', () => {
           }),
         ),
       'promotions.code_not_found',
+    ],
+    [
+      'no está en el segmento',
+      () =>
+        problemOf(
+          promotion({
+            eligibility: {
+              requiresAccount: true,
+              firstOrderOnly: false,
+              customerIds: [],
+              ubigeoPrefixes: [],
+              segmentIds: ['seg-vip'],
+            },
+          }),
+          code(),
+          { ...customer, segmentIds: new Set(['seg-otro']) },
+        ),
+      'promotions.segment_only',
+      'El código no está disponible para tu cuenta',
+    ],
+    [
+      'sin segmentos cargados',
+      () =>
+        problemOf(
+          promotion({
+            eligibility: {
+              requiresAccount: true,
+              firstOrderOnly: false,
+              customerIds: [],
+              ubigeoPrefixes: [],
+              segmentIds: ['seg-vip'],
+            },
+          }),
+          null,
+        ),
+      'promotions.segment_only',
+      'La promoción no está disponible para tu cuenta',
     ],
     [
       'no es su primera compra',

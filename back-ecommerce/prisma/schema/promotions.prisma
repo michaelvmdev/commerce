@@ -214,6 +214,7 @@ model PromotionEligibility {
   promotion Promotion @relation(fields: [promotionId], references: [id], onDelete: Cascade)
 
   @@index([promotionId])
+  @@index([value], where: raw("kind = 'segment'"), map: "promotion_eligibility_segment_idx")
   @@map("promotion_eligibility")
 }
 

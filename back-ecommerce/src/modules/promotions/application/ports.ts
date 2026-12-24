@@ -123,6 +123,8 @@ export interface PromotionQueries {
   /** ¿Existe y está publicada esa versión de un texto legal (T&C de la promoción)? */
   publishedTermsExist(termsVersionId: string): Promise<boolean>;
   customerExists(customerId: string): Promise<boolean>;
+  /** Los ids que no son segmentos (para la elegibilidad por segmento). */
+  missingSegments(segmentIds: readonly string[]): Promise<string[]>;
 }
 
 export const PROMOTION_REPOSITORY = Symbol('PromotionRepository');

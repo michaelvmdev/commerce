@@ -593,6 +593,65 @@ const cases: Case[] = [
     },
   },
   {
+    name: 'segmentos: código con mayúsculas o espacios → rechazado',
+    expect: /ck_segments_code/,
+    run: async (db) => {
+      await db.exec(
+        `INSERT INTO segments (id, code, name, type) VALUES (gen_random_uuid(), 'VIP 2027', 'VIP', 'static');`,
+      );
+    },
+  },
+  {
+    name: 'segmentos: dinámico sin reglas o estático con reglas → rechazado',
+    expect: /ck_segments_rules/,
+    run: async (db) => {
+      await db.exec(
+        `INSERT INTO segments (id, code, name, type) VALUES (gen_random_uuid(), 'vip', 'VIP', 'dynamic');`,
+      );
+    },
+  },
+  {
+    name: 'segmentos: dinámico con reglas y miembro estático con autor → ok',
+    expect: 'ok',
+    run: async (db) => {
+      await db.exec(CUSTOMER);
+      await db.exec(`INSERT INTO segments (id, code, name, type, rules)
+          VALUES ('00000000-0000-7000-8000-0000000000f1', 'vip', 'VIP', 'dynamic',
+                  '{"match":"all","conditions":[{"field":"orders_count","op":"gte","value":2}]}');
+        INSERT INTO segments (id, code, name, type) VALUES ('00000000-0000-7000-8000-0000000000f2', 'feria', 'Feria', 'static');
+        INSERT INTO segment_memberships (segment_id, customer_id, added_by)
+          VALUES ('00000000-0000-7000-8000-0000000000f2', '00000000-0000-7000-8000-000000000001', gen_random_uuid());`);
+    },
+  },
+  {
+    name: 'segmentos: RFM incompleto o fuera de 1–5 → rechazado',
+    expect: /ck_customer_metrics_rfm/,
+    run: async (db) => {
+      await db.exec(CUSTOMER);
+      await db.exec(`INSERT INTO customer_metrics (customer_id, orders_count, rfm_recency, rfm_frequency, rfm_monetary)
+        VALUES ('00000000-0000-7000-8000-000000000001', 1, 6, 1, 1);`);
+    },
+  },
+  {
+    name: 'segmentos: más pedidos en el año que en total → rechazado',
+    expect: /ck_customer_metrics_values/,
+    run: async (db) => {
+      await db.exec(CUSTOMER);
+      await db.exec(`INSERT INTO customer_metrics (customer_id, orders_count, orders_last_365_days)
+        VALUES ('00000000-0000-7000-8000-000000000001', 1, 2);`);
+    },
+  },
+  {
+    name: 'segmentos: promoción por un segmento que no es un id → rechazado',
+    expect: /ck_promotion_eligibility_segment/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO promotions (id, code, name, public_name, class, trigger, starts_at)
+          VALUES ('00000000-0000-7000-8000-0000000000f3', 'VIP10', 'VIP 10', 'VIP 10', 'order', 'automatic', now());
+        INSERT INTO promotion_eligibility (id, promotion_id, kind, value)
+          VALUES (gen_random_uuid(), '00000000-0000-7000-8000-0000000000f3', 'segment', 'vip');`);
+    },
+  },
+  {
     name: 'Editar la auditoría → rechazado (solo inserción)',
     expect: /solo inserción/,
     run: async (db) => {

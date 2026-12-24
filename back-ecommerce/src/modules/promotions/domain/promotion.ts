@@ -62,6 +62,8 @@ export interface PromotionEligibility {
   readonly customerIds: readonly string[];
   /** Solo envíos a estos prefijos de Ubigeo (vacío = a todo el país). Solo promociones de envío. */
   readonly ubigeoPrefixes: readonly string[];
+  /** Solo miembros de alguno de estos segmentos activos (vacío u omitido = todos; implica cuenta). */
+  readonly segmentIds?: readonly string[];
 }
 
 export interface PromotionDefinition {
@@ -150,7 +152,10 @@ export const PROMOTION_LIMITS = {
   bxgyGroup: 20,
   methodCodes: 20,
   ubigeoPrefixes: 200,
+  segments: 20,
 } as const;
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 const CODE_PATTERN = /^[A-Z0-9][A-Z0-9_-]*$/;
 const PRODUCT_ACTIONS = new Set(['percentage_off', 'amount_off_each', 'fixed_price', 'buy_x_get_y']);
@@ -249,6 +254,16 @@ export function validateDefinition(input: PromotionDefinition): Result<Promotion
     );
   }
 
+  const segmentIds = [
+    ...new Set((input.eligibility.segmentIds ?? []).map((id) => id.trim().toLowerCase())),
+  ].sort();
+  if (segmentIds.length > PROMOTION_LIMITS.segments || !segmentIds.every((id) => UUID.test(id))) {
+    return invalid(
+      'promotions.invalid_eligibility',
+      `Hasta ${PROMOTION_LIMITS.segments} segmentos de clientes (por id)`,
+    );
+  }
+
   return ok({
     ...input,
     code,
@@ -260,11 +275,15 @@ export function validateDefinition(input: PromotionDefinition): Result<Promotion
     targets: targets.value,
     eligibility: {
       firstOrderOnly: input.eligibility.firstOrderOnly,
-      // La primera compra y la lista de clientes solo se pueden verificar con cuenta.
+      // La primera compra, la lista de clientes y los segmentos solo se pueden verificar con cuenta.
       requiresAccount:
-        input.eligibility.requiresAccount || input.eligibility.firstOrderOnly || customerIds.length > 0,
+        input.eligibility.requiresAccount ||
+        input.eligibility.firstOrderOnly ||
+        customerIds.length > 0 ||
+        segmentIds.length > 0,
       customerIds,
       ubigeoPrefixes,
+      segmentIds,
     },
   });
 }

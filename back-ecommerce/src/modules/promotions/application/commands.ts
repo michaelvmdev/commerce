@@ -56,11 +56,21 @@ const termsNotFound = () =>
     { field: 'termsVersionId' },
   );
 
-/** Los T&C de la promoción deben existir y estar publicados (módulo `content`, doc 03 §10). */
+/**
+ * Los T&C de la promoción deben existir y estar publicados (módulo `content`, doc 03 §10) y los
+ * segmentos de la elegibilidad, existir (doc 08 §3).
+ */
 async function checkTerms(
   queries: PromotionQueries,
   definition: PromotionDefinition,
 ): Promise<DomainError | null> {
+  const missing = await queries.missingSegments(definition.eligibility.segmentIds ?? []);
+  if (missing.length > 0) {
+    return DomainError.validation('promotions.segment_not_found', 'Alguno de los segmentos no existe', {
+      field: 'eligibility.segmentIds',
+      segmentIds: missing,
+    });
+  }
   if (definition.termsVersionId === null) return null;
   return (await queries.publishedTermsExist(definition.termsVersionId)) ? null : termsNotFound();
 }

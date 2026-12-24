@@ -34,6 +34,8 @@ export interface Shopper {
   readonly paidOrders: number;
   /** Canjes reservados o confirmados del cliente (o del correo del invitado) por promoción. */
   readonly usageByPromotion: ReadonlyMap<string, number>;
+  /** Segmentos activos del cliente (doc 08 §3); un invitado no tiene. */
+  readonly segmentIds?: ReadonlySet<string>;
 }
 
 export const GUEST_SHOPPER: Shopper = { customerId: null, paidOrders: 0, usageByPromotion: new Map() };
@@ -113,6 +115,10 @@ export function checkCandidate(
   }
   if (eligibility.customerIds.length > 0 && !eligibility.customerIds.includes(shopper.customerId!)) {
     return problem(CODE_NOT_FOUND.code, CODE_NOT_FOUND.message);
+  }
+  const segmentIds = eligibility.segmentIds ?? [];
+  if (segmentIds.length > 0 && !segmentIds.some((id) => shopper.segmentIds?.has(id) === true)) {
+    return problem('promotions.segment_only', `${what} no está disponible para tu cuenta`);
   }
   if (eligibility.firstOrderOnly && shopper.paidOrders > 0) {
     return problem('promotions.first_order_only', 'Solo es válido para tu primera compra');

@@ -177,6 +177,16 @@ export class EligibilityDto {
   @ArrayMaxSize(PROMOTION_LIMITS.ubigeoPrefixes)
   @IsString({ each: true })
   ubigeoPrefixes?: string[];
+  @ApiPropertyOptional({
+    type: [String],
+    format: 'uuid',
+    description: 'Solo miembros de alguno de estos segmentos activos (implica cuenta; vacío = todos)',
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(PROMOTION_LIMITS.segments)
+  @IsUUID('all', { each: true })
+  segmentIds?: string[];
 }
 
 export class PromotionDefinitionDto {
@@ -347,6 +357,7 @@ export function toDefinition(dto: PromotionDefinitionDto): PromotionDefinition {
       firstOrderOnly: dto.eligibility?.firstOrderOnly ?? false,
       customerIds: dto.eligibility?.customerIds ?? [],
       ubigeoPrefixes: dto.eligibility?.ubigeoPrefixes ?? [],
+      segmentIds: dto.eligibility?.segmentIds ?? [],
     },
   };
 }

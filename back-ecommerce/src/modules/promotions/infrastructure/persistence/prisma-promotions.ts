@@ -164,6 +164,9 @@ function toProps(row: PromotionRow): PromotionProps {
       ubigeoPrefixes: row.eligibility
         .flatMap((e) => (e.kind === 'ubigeo_prefix' && !e.exclude && e.value !== null ? [e.value] : []))
         .sort(),
+      segmentIds: row.eligibility
+        .flatMap((e) => (e.kind === 'segment' && !e.exclude && e.value !== null ? [e.value] : []))
+        .sort(),
     },
     status: toStatus(row.status),
     approval: toApproval(row),
@@ -235,13 +238,14 @@ async function writeRules(tx: Prisma.TransactionClient, s: PromotionProps): Prom
     });
   }
   const eligibility: {
-    kind: 'authenticated' | 'first_order' | 'customer' | 'ubigeo_prefix';
+    kind: 'authenticated' | 'first_order' | 'customer' | 'ubigeo_prefix' | 'segment';
     value: string | null;
   }[] = [
     ...(s.eligibility.requiresAccount ? [{ kind: 'authenticated' as const, value: null }] : []),
     ...(s.eligibility.firstOrderOnly ? [{ kind: 'first_order' as const, value: null }] : []),
     ...s.eligibility.customerIds.map((id) => ({ kind: 'customer' as const, value: id })),
     ...s.eligibility.ubigeoPrefixes.map((prefix) => ({ kind: 'ubigeo_prefix' as const, value: prefix })),
+    ...(s.eligibility.segmentIds ?? []).map((id) => ({ kind: 'segment' as const, value: id })),
   ];
   if (eligibility.length > 0) {
     await tx.promotionEligibility.createMany({
@@ -406,7 +410,7 @@ export class PrismaPromotionQueries implements PromotionQueries {
     const { customerId } = who;
     // Con cuenta: su historial; invitado: el de su correo (los pedidos guardan el correo en minúsculas).
     const owner = customerId !== null ? { customerId } : { email: who.email ?? '' };
-    const [paidOrders, usage] = await Promise.all([
+    const [paidOrders, usage, memberships] = await Promise.all([
       this.prisma.order.count({ where: { ...owner, paidAt: { not: null } } }),
       promotionIds.length === 0
         ? Promise.resolve([])
@@ -419,11 +423,18 @@ export class PrismaPromotionQueries implements PromotionQueries {
             },
             _count: { _all: true },
           }),
+      customerId === null
+        ? Promise.resolve([])
+        : this.prisma.segmentMembership.findMany({
+            where: { customerId, segment: { isActive: true } },
+            select: { segmentId: true },
+          }),
     ]);
     return {
       customerId,
       paidOrders,
       usageByPromotion: new Map(usage.map((row) => [row.promotionId, row._count._all])),
+      segmentIds: new Set(memberships.map((m) => m.segmentId)),
     };
   }
 
@@ -538,6 +549,16 @@ export class PrismaPromotionQueries implements PromotionQueries {
       select: { id: true },
     });
     return found !== null;
+  }
+
+  async missingSegments(segmentIds: readonly string[]): Promise<string[]> {
+    if (segmentIds.length === 0) return [];
+    const found = await this.prisma.segment.findMany({
+      where: { id: { in: [...segmentIds] } },
+      select: { id: true },
+    });
+    const ids = new Set(found.map((s) => s.id));
+    return segmentIds.filter((id) => !ids.has(id));
   }
 
   async customerExists(customerId: string): Promise<boolean> {

@@ -227,6 +227,9 @@ model CustomerMetrics {
   firstOrderAt           DateTime? @map("first_order_at") @db.Timestamptz(6)
   lastOrderAt            DateTime? @map("last_order_at") @db.Timestamptz(6)
   returnsCount           Int       @default(0) @map("returns_count")
+  /// Pedidos y gasto neto de los últimos 365 días (frecuencia y monto del RFM).
+  ordersLast365Days      Int       @default(0) @map("orders_last_365_days")
+  spentLast365DaysCents  BigInt    @default(0) @map("spent_last_365_days_cents")
   lifetimeMarginCents    BigInt?   @map("lifetime_margin_cents")
   rfmRecency             Int?      @map("rfm_recency") @db.SmallInt
   rfmFrequency           Int?      @map("rfm_frequency") @db.SmallInt
@@ -259,8 +262,10 @@ model Segment {
   isActive       Boolean     @default(true) @map("is_active")
   membersCount   Int         @default(0) @map("members_count")
   lastComputedAt DateTime?   @map("last_computed_at") @db.Timestamptz(6)
+  createdBy      String?     @map("created_by") @db.Uuid
   createdAt      DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt      DateTime    @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  version        Int         @default(0)
 
   memberships SegmentMembership[]
   banners     Banner[]
@@ -273,6 +278,9 @@ model SegmentMembership {
   segmentId  String   @map("segment_id") @db.Uuid
   customerId String   @map("customer_id") @db.Uuid
   addedAt    DateTime @default(now()) @map("added_at") @db.Timestamptz(6)
+
+  /// Personal que lo agregó (segmentos estáticos); null si lo agregó el recálculo.
+  addedBy String? @map("added_by") @db.Uuid
 
   segment  Segment  @relation(fields: [segmentId], references: [id], onDelete: Cascade)
   customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)

@@ -219,6 +219,8 @@ export class PrismaPersonalDataVault implements PersonalDataVault {
             include: {
               addresses: { where: { archivedAt: null }, include: { ubigeo: true } },
               companies: true,
+              metrics: true,
+              segmentMemberships: { include: { segment: { select: { name: true } } } },
             },
           });
     const [consents, orders, complaints, requests, reviews, questions, answers, surveys, points] =
@@ -421,6 +423,28 @@ export class PrismaPersonalDataVault implements PersonalDataVault {
         comment: r.comment,
         respondedAt: r.respondedAt,
       })),
+      segmentation:
+        customer === null
+          ? null
+          : {
+              metrics:
+                customer.metrics === null
+                  ? null
+                  : {
+                      ordersCount: customer.metrics.ordersCount,
+                      totalSpentCents: Number(customer.metrics.totalSpentCents),
+                      averageOrderValueCents: Number(customer.metrics.averageOrderValueCents),
+                      firstOrderAt: customer.metrics.firstOrderAt,
+                      lastOrderAt: customer.metrics.lastOrderAt,
+                      returnsCount: customer.metrics.returnsCount,
+                      rfmSegment: customer.metrics.rfmSegment,
+                      computedAt: customer.metrics.computedAt,
+                    },
+              segments: customer.segmentMemberships.map((m) => ({
+                name: m.segment.name,
+                addedAt: m.addedAt,
+              })),
+            },
       loyaltyPoints: points.map((t) => ({
         type: t.type,
         points: Number(t.amount),
@@ -550,6 +574,7 @@ export class PrismaPersonalDataVault implements PersonalDataVault {
         await tx.notificationPreference.deleteMany({ where: { customerId } });
         await tx.inboxNotification.deleteMany({ where: { customerId } });
         await tx.segmentMembership.deleteMany({ where: { customerId } });
+        await tx.customerMetrics.deleteMany({ where: { customerId } });
         await tx.customerNote.deleteMany({ where: { customerId } });
         await tx.wishlist.deleteMany({ where: { customerId } });
         // Las reseñas quedan (son opinión sobre el producto, no identifican) pero sin el nombre.

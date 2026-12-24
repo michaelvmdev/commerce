@@ -38,7 +38,13 @@ describe('toDefinition (DTO → dominio)', () => {
       conditions: [],
       action: { type: 'percentage_off', percent: 10 },
       targets: [],
-      eligibility: { requiresAccount: false, firstOrderOnly: false, customerIds: [], ubigeoPrefixes: [] },
+      eligibility: {
+        requiresAccount: false,
+        firstOrderOnly: false,
+        customerIds: [],
+        ubigeoPrefixes: [],
+        segmentIds: [],
+      },
     });
   });
 
@@ -90,6 +96,7 @@ describe('toDefinition (DTO → dominio)', () => {
         firstOrderOnly: true,
         customerIds: ['c1'],
         ubigeoPrefixes: ['15'],
+        segmentIds: [],
       },
     });
   });

@@ -17,6 +17,7 @@ import { ReturnsModule } from './modules/returns/returns.module';
 import { ReviewsModule } from './modules/reviews/reviews.module';
 import { FeedbackModule } from './modules/feedback/feedback.module';
 import { LoyaltyModule } from './modules/loyalty/loyalty.module';
+import { SegmentsModule } from './modules/segments/segments.module';
 import { RetentionModule } from './modules/retention/retention.module';
 import { AlertsModule } from './modules/alerts/alerts.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
@@ -46,6 +47,7 @@ import { SharedModule } from './shared/shared.module';
     ReviewsModule,
     FeedbackModule,
     LoyaltyModule,
+    SegmentsModule,
     CartModule,
     IntegrationModule,
     RetentionModule,

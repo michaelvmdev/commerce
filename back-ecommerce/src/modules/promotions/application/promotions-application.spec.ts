@@ -182,6 +182,10 @@ class InMemoryPromotions implements PromotionRepository, CouponCodeRepository, P
   customerExists(id: string): Promise<boolean> {
     return Promise.resolve(this.customers.has(id));
   }
+  readonly segments = new Set<string>();
+  missingSegments(ids: readonly string[]): Promise<string[]> {
+    return Promise.resolve(ids.filter((id) => !this.segments.has(id)));
+  }
 }
 
 function setup(uuidIds = false) {
@@ -262,6 +266,34 @@ describe('backoffice de promociones', () => {
       items: [],
       total: 1,
     });
+  });
+
+  it('los segmentos de la elegibilidad deben existir', async () => {
+    const t = setup();
+    const known = '0193a1b2-c3d4-7e5f-8a6b-0000000000a1';
+    const unknown = '0193a1b2-c3d4-7e5f-8a6b-0000000000a2';
+    t.store.segments.add(known);
+    const eligibility = (segmentIds: string[]) => ({
+      requiresAccount: false,
+      firstOrderOnly: false,
+      customerIds: [],
+      ubigeoPrefixes: [],
+      segmentIds,
+    });
+    const missing = await t.create.execute(
+      new CreatePromotionCommand(definition({ eligibility: eligibility([known, unknown]) }), 's'),
+    );
+    expect(!missing.ok && missing.error).toMatchObject({
+      code: 'promotions.segment_not_found',
+      details: { segmentIds: [unknown] },
+    });
+    expect(
+      (
+        await t.create.execute(
+          new CreatePromotionCommand(definition({ eligibility: eligibility([known]) }), 's'),
+        )
+      ).ok,
+    ).toBe(true);
   });
 
   it('rechaza definiciones inválidas, T&C no publicados y promociones inexistentes', async () => {

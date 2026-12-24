@@ -6111,6 +6111,361 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
     });
   });
 
+  describe('segmentos de clientes: métricas, RFM, estáticos, dinámicos con perfilamiento y promociones', () => {
+    const prisma = () => app.get(PrismaService);
+    const DAY = 86_400_000;
+    const BASE = '/api/v1/backoffice/segments';
+    const BOOK_V = '0193a1b2-c3d4-7e5f-8a6b-00000000d003';
+    const as = (token: string) => ({ Authorization: `Bearer ${token}` });
+    const run = async () =>
+      (
+        await http()
+          .get('/api/v1/internal/segments/run')
+          .set('Authorization', `Bearer ${CRON_SECRET}`)
+          .expect(200)
+      ).body as { customers: number; ranked: number; segments: number; failed: number };
+    const VIP_RULES = {
+      match: 'all',
+      conditions: [
+        { field: 'orders_count', op: 'gte', value: 3 },
+        { field: 'total_spent_cents', op: 'gte', value: 140_000 },
+        { field: 'days_since_last_order', op: 'lte', value: 30 },
+      ],
+    };
+    const people: Record<'vip' | 'other', { token: string; id: string; email: string }> = {
+      vip: { token: '', id: '', email: 'segmentos.vip@correo.pe' },
+      other: { token: '', id: '', email: 'segmentos.otra@correo.pe' },
+    };
+    let reader: string;
+    let writer: string;
+    let dynamicId = '';
+    let staticId = '';
+    let promotionId = '';
+
+    const register = async (who: 'vip' | 'other', firstName: string) => {
+      const res = await http()
+        .post('/api/v1/customers/auth/register')
+        .send({
+          email: people[who].email,
+          password: 'olas altas en punta rocas',
+          firstName,
+          lastName: 'Segmento',
+          acceptTerms: true,
+          acceptPrivacy: true,
+        })
+        .expect(201);
+      people[who].token = res.body.accessToken as string;
+      people[who].id = res.body.customerId as string;
+      for (const [totalCents, daysAgo] of [
+        [50_000n, 40],
+        [50_000n, 10],
+        [50_000n, 2],
+      ] as const) {
+        await prisma().order.create({
+          data: {
+            customerId: people[who].id,
+            email: people[who].email,
+            customerName: `${firstName} Segmento`,
+            status: 'completed',
+            paymentStatus: 'paid',
+            fulfillmentStatus: 'delivered',
+            itemsSubtotalCents: totalCents,
+            totalCents,
+            paidAt: new Date(Date.now() - daysAgo * DAY),
+            completedAt: new Date(),
+          },
+        });
+      }
+    };
+
+    beforeAll(async () => {
+      await register('vip', 'Vilma');
+      await register('other', 'Olga');
+      // Solo la primera da el consentimiento de perfilamiento.
+      await http()
+        .put('/api/v1/customers/me/consents/profiling')
+        .set(as(people.vip.token))
+        .send({ granted: true })
+        .expect(200);
+      reader = await issuer.sign({ permissions: ['ecommerce:customers.read'] });
+      writer = await issuer.sign({ permissions: ['ecommerce:customers.read', 'ecommerce:marketing.write'] });
+    });
+
+    it('el Cron calcula métricas y RFM de todos los clientes', async () => {
+      await http().get('/api/v1/internal/segments/run').expect(401);
+      const result = await run();
+      expect(result.customers).toBeGreaterThanOrEqual(2);
+      expect(result.ranked).toBeGreaterThanOrEqual(2);
+      expect(result.failed).toBe(0);
+
+      await http().get(`/api/v1/backoffice/customers/${people.vip.id}/segmentation`).expect(401);
+      const vip = await http()
+        .get(`/api/v1/backoffice/customers/${people.vip.id}/segmentation`)
+        .set(as(reader))
+        .expect(200);
+      expect(vip.body).toMatchObject({
+        email: people.vip.email,
+        profilingConsent: true,
+        metrics: {
+          ordersCount: 3,
+          ordersLast365Days: 3,
+          totalSpentCents: 150_000,
+          spentLast365DaysCents: 150_000,
+          averageOrderValueCents: 50_000,
+          returnsCount: 0,
+        },
+        segments: [],
+      });
+      expect(vip.body.metrics.rfm.segment).toEqual(expect.any(String));
+      const other = await http()
+        .get(`/api/v1/backoffice/customers/${people.other.id}/segmentation`)
+        .set(as(reader))
+        .expect(200);
+      expect(other.body.profilingConsent).toBe(false);
+      expect(other.body.metrics.ordersCount).toBe(3);
+      await http()
+        .get('/api/v1/backoffice/customers/0193a1b2-c3d4-7e5f-8a6b-0000000000ff/segmentation')
+        .set(as(reader))
+        .expect(404);
+
+      const rfm = await http().get(`${BASE}/rfm`).set(as(reader)).expect(200);
+      expect(rfm.body.segments).toHaveLength(10);
+      expect(rfm.body.ranked).toBeGreaterThanOrEqual(2);
+      expect(rfm.body.segments[0]).toMatchObject({ segment: 'champions', name: 'Campeones' });
+    });
+
+    it('un segmento dinámico solo incluye a quien dio el consentimiento de perfilamiento', async () => {
+      const preview = await http()
+        .post(`${BASE}/preview`)
+        .set(as(reader))
+        .send({ rules: VIP_RULES })
+        .expect(200);
+      const emails = preview.body.sample.map((c: { email: string }) => c.email);
+      expect(emails).toContain(people.vip.email);
+      expect(emails).not.toContain(people.other.email);
+      const bad = await http()
+        .post(`${BASE}/preview`)
+        .set(as(reader))
+        .send({ rules: { match: 'all', conditions: [{ field: 'color', op: 'eq', value: 1 }] } })
+        .expect(422);
+      expect(bad.body.code).toBe('segments.invalid_rules');
+
+      await http()
+        .post(BASE)
+        .set(as(reader))
+        .send({ code: 'vip_e2e', type: 'dynamic', name: 'VIP', rules: VIP_RULES })
+        .expect(403);
+      const created = await http()
+        .post(BASE)
+        .set(as(writer))
+        .send({ code: 'VIP_E2E', type: 'dynamic', name: 'Clientes VIP', rules: VIP_RULES })
+        .expect(201);
+      expect(created.body).toMatchObject({
+        code: 'vip_e2e',
+        type: 'dynamic',
+        isActive: true,
+        version: 0,
+        membersCount: created.body.refresh.members,
+      });
+      expect(created.body.refresh.members).toBeGreaterThanOrEqual(1);
+      dynamicId = created.body.id as string;
+      const taken = await http()
+        .post(BASE)
+        .set(as(writer))
+        .send({ code: 'vip_e2e', type: 'static', name: 'Otro' })
+        .expect(409);
+      expect(taken.body.code).toBe('segments.code_taken');
+
+      const members = await http().get(`${BASE}/${dynamicId}/members?q=vilma`).set(as(reader)).expect(200);
+      expect(members.body).toMatchObject({
+        total: 1,
+        items: [{ customerId: people.vip.id, ordersCount: 3, totalSpentCents: 150_000 }],
+      });
+      const all = await http().get(`${BASE}/${dynamicId}/members`).set(as(reader)).expect(200);
+      expect(all.body.items.map((m: { customerId: string }) => m.customerId)).not.toContain(people.other.id);
+
+      const stricter = { match: 'all', conditions: [{ field: 'orders_count', op: 'gte', value: 50 }] };
+      const stale = await http()
+        .put(`${BASE}/${dynamicId}`)
+        .set(as(writer))
+        .send({ version: 3, isActive: true, name: 'Clientes VIP', rules: stricter })
+        .expect(409);
+      expect(stale.body).toMatchObject({ code: 'segments.version_mismatch', details: { currentVersion: 0 } });
+      const emptied = await http()
+        .put(`${BASE}/${dynamicId}`)
+        .set(as(writer))
+        .send({ version: 0, isActive: true, name: 'Clientes VIP', rules: stricter })
+        .expect(200);
+      expect(emptied.body).toMatchObject({ version: 1, membersCount: 0, refresh: { members: 0 } });
+      const restored = await http()
+        .put(`${BASE}/${dynamicId}`)
+        .set(as(writer))
+        .send({
+          version: 1,
+          isActive: true,
+          name: 'Clientes VIP',
+          description: 'Compran seguido',
+          rules: VIP_RULES,
+        })
+        .expect(200);
+      expect(restored.body.refresh.added).toBeGreaterThanOrEqual(1);
+      const recomputed = await http().post(`${BASE}/${dynamicId}/recompute`).set(as(writer)).expect(200);
+      expect(recomputed.body.refresh).toMatchObject({ added: 0, removed: 0 });
+    });
+
+    it('un segmento estático se arma a mano por correo', async () => {
+      const created = await http()
+        .post(BASE)
+        .set(as(writer))
+        .send({ code: 'feria_lima_e2e', type: 'static', name: 'Feria de Lima' })
+        .expect(201);
+      expect(created.body.refresh).toBeNull();
+      staticId = created.body.id as string;
+      const added = await http()
+        .post(`${BASE}/${staticId}/members`)
+        .set(as(writer))
+        .send({ emails: [people.vip.email.toUpperCase(), people.other.email, 'nadie@correo.pe'] })
+        .expect(200);
+      expect(added.body).toEqual({ added: 2, alreadyMembers: 0, notFound: ['nadie@correo.pe'] });
+      const invalid = await http()
+        .post(`${BASE}/${staticId}/members`)
+        .set(as(writer))
+        .send({ emails: ['no-es-correo'] })
+        .expect(422);
+      expect(invalid.body.code).toBe('segments.invalid_members');
+      const dynamic = await http()
+        .post(`${BASE}/${dynamicId}/members`)
+        .set(as(writer))
+        .send({ emails: [people.other.email] })
+        .expect(409);
+      expect(dynamic.body.code).toBe('segments.not_static');
+      await http().delete(`${BASE}/${staticId}/members/${people.other.id}`).set(as(writer)).expect(204);
+      await http().delete(`${BASE}/${staticId}/members/${people.other.id}`).set(as(writer)).expect(404);
+      const fixed = await http().post(`${BASE}/${staticId}/recompute`).set(as(writer)).expect(409);
+      expect(fixed.body.code).toBe('segments.not_dynamic');
+
+      const list = await http().get(`${BASE}?q=e2e`).set(as(reader)).expect(200);
+      expect(list.body.items.map((s: { code: string }) => s.code).sort()).toEqual([
+        'feria_lima_e2e',
+        'vip_e2e',
+      ]);
+      const statics = await http().get(`${BASE}?type=static&q=e2e`).set(as(reader)).expect(200);
+      expect(statics.body).toMatchObject({ total: 1, items: [{ code: 'feria_lima_e2e', membersCount: 1 }] });
+      const detail = await http().get(`${BASE}/${staticId}`).set(as(reader)).expect(200);
+      expect(detail.body).toMatchObject({ rules: null, membersCount: 1 });
+      await http().get(`${BASE}/0193a1b2-c3d4-7e5f-8a6b-0000000000ff`).set(as(reader)).expect(404);
+    });
+
+    it('una promoción por segmento solo se aplica a sus miembros', async () => {
+      const promoWriter = await issuer.sign({ permissions: ['ecommerce:promotions.write'] });
+      const window = {
+        startsAt: new Date(Date.now() - DAY).toISOString(),
+        endsAt: new Date(Date.now() + 30 * DAY).toISOString(),
+      };
+      const definition = {
+        code: 'SEGMENTO-VIP',
+        name: '10 % para VIP',
+        publicName: '10 % VIP',
+        promotionClass: 'order',
+        trigger: 'coupon',
+        ...window,
+        action: { type: 'percentage_off_order', percent: 10 },
+      };
+      const unknown = await http()
+        .post('/api/v1/backoffice/promotions')
+        .set(as(promoWriter))
+        .send({ ...definition, eligibility: { segmentIds: ['0193a1b2-c3d4-7e5f-8a6b-0000000000ff'] } })
+        .expect(422);
+      expect(unknown.body.code).toBe('promotions.segment_not_found');
+      const created = await http()
+        .post('/api/v1/backoffice/promotions')
+        .set(as(promoWriter))
+        .send({ ...definition, eligibility: { segmentIds: [dynamicId] } })
+        .expect(201);
+      promotionId = created.body.id as string;
+      const detail = await http()
+        .get(`/api/v1/backoffice/promotions/${promotionId}`)
+        .set(as(promoWriter))
+        .expect(200);
+      expect(detail.body.eligibility).toMatchObject({ requiresAccount: true, segmentIds: [dynamicId] });
+      await http()
+        .post(`/api/v1/backoffice/promotions/${promotionId}/coupon-codes`)
+        .set(as(promoWriter))
+        .send({ code: 'SEGMENTOVIP' })
+        .expect(201);
+      await http()
+        .post(`/api/v1/backoffice/promotions/${promotionId}/activate`)
+        .set(as(promoWriter))
+        .send({ version: 0 })
+        .expect(200);
+
+      for (const who of ['vip', 'other'] as const) {
+        await http()
+          .post('/api/v1/store/cart/items')
+          .set(as(people[who].token))
+          .send({ variantId: BOOK_V, quantity: 2 })
+          .expect(200);
+      }
+      const vip = await http()
+        .post('/api/v1/store/cart/coupons')
+        .set(as(people.vip.token))
+        .send({ code: 'segmentovip' })
+        .expect(200);
+      expect(vip.body.cart.coupons[0]).toMatchObject({ code: 'SEGMENTOVIP', status: 'applied' });
+      const other = await http()
+        .post('/api/v1/store/cart/coupons')
+        .set(as(people.other.token))
+        .send({ code: 'SEGMENTOVIP' })
+        .expect(422);
+      expect(other.body.code).toBe('promotions.segment_only');
+    });
+
+    it('al retirar el consentimiento sale de los dinámicos en la siguiente corrida', async () => {
+      await http()
+        .put('/api/v1/customers/me/consents/profiling')
+        .set(as(people.vip.token))
+        .send({ granted: false })
+        .expect(200);
+      expect((await run()).segments).toBeGreaterThanOrEqual(1);
+      const mine = await http()
+        .get(`/api/v1/backoffice/customers/${people.vip.id}/segmentation`)
+        .set(as(reader))
+        .expect(200);
+      expect(mine.body.profilingConsent).toBe(false);
+      expect(mine.body.segments.map((s: { code: string }) => s.code)).toEqual(['feria_lima_e2e']);
+
+      const exported = await http()
+        .get('/api/v1/customers/me/data-export')
+        .set(as(people.vip.token))
+        .expect(200);
+      const body = JSON.parse(exported.text) as {
+        segmentation: { metrics: { ordersCount: number }; segments: { name: string }[] };
+      };
+      expect(body.segmentation.metrics.ordersCount).toBe(3);
+      expect(body.segmentation.segments.map((s) => s.name)).toEqual(['Feria de Lima']);
+
+      const off = await http()
+        .put(`${BASE}/${dynamicId}`)
+        .set(as(writer))
+        .send({ version: 2, isActive: false, name: 'Clientes VIP', rules: VIP_RULES })
+        .expect(200);
+      expect(off.body).toMatchObject({ isActive: false, refresh: null });
+      const inactive = await http().post(`${BASE}/${dynamicId}/recompute`).set(as(writer)).expect(409);
+      expect(inactive.body.code).toBe('segments.inactive');
+    });
+
+    afterAll(async () => {
+      if (promotionId !== '') {
+        const writerToken = await issuer.sign({ permissions: ['ecommerce:promotions.write'] });
+        const current = await http().get(`/api/v1/backoffice/promotions/${promotionId}`).set(as(writerToken));
+        await http()
+          .post(`/api/v1/backoffice/promotions/${promotionId}/archive`)
+          .set(as(writerToken))
+          .send({ version: current.body.version });
+      }
+    });
+  });
+
   describe('avisos al personal (bandeja y foto diaria para el ERP, ADR 0005)', () => {
     const prisma = () => app.get(PrismaService);
     const PARKED_ID = '0193a1b2-c3d4-7e5f-8a6b-0000000a1e31';

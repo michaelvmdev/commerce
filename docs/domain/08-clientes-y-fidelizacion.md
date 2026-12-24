@@ -85,6 +85,16 @@ Segmentos típicos: **Campeones** (5-5-5), **Leales**, **Potenciales leales**, *
 ### 3.4 CLV (valor de vida del cliente)
 Histórico: margen bruto acumulado del cliente. Predictivo (más adelante): `AOV × frecuencia anual × años esperados × margen`. Sirve para decidir cuánto invertir en recuperar o adquirir clientes.
 
+### 3.5 Decisiones (2026-12-24, módulo `segments`)
+- **Perfilamiento con consentimiento** (Ley 29733): las métricas y el RFM se calculan para todos los clientes no anonimizados (análisis interno), pero **solo entran a un segmento dinámico** —que alimenta promociones y, más adelante, campañas— los clientes activos cuyo último consentimiento `profiling` es otorgado. Al retirarlo, salen en la siguiente corrida. Los segmentos **estáticos** (listas manuales, p. ej. asistentes a una feria) no lo exigen. ⚠️ Validar el criterio con el abogado.
+- **Métricas** (`customer_metrics`, Vercel Cron diario 06:15 de Lima): pedidos pagados no cancelados, gasto neto (total − devuelto − contracargos perdidos), ticket promedio, primera y última compra, pedidos y gasto de los últimos 365 días, devoluciones vigentes y último puntaje NPS. El margen (`lifetime_margin_cents`) queda vacío: el costo vive en el ERP.
+- **RFM**: recencia = fecha de Lima de la última compra; frecuencia y monto = pedidos y gasto de los últimos 365 días. Puntaje 1–5 por posición entre los clientes que alguna vez compraron: `1 + ⌊5 × (puesto − 1) / N⌋` con empates en el mismo puesto (`RANK()`), así el valor más bajo es 1 y dos clientes iguales nunca quedan en quintiles distintos. El segmento sale de la recencia y de `fm = ⌊(F + M + 1) / 2⌋` con la tabla de 10 segmentos de §3.3 (Campeones, Leales, Potenciales leales, Nuevos, Prometedores, Necesitan atención, No se pueden perder, En riesgo, Hibernando, Perdidos), que cubre las 25 combinaciones.
+- **Reglas de los dinámicos**: `all`/`any` de 1 a 10 condiciones sobre pedidos, gasto (total y del año), ticket promedio, devoluciones, días desde la última y la primera compra y desde el registro, último NPS, saldo de puntos, segmento RFM, tipo de cliente y consentimiento de correos de marketing. Se recalculan cada noche (después de las métricas), al cambiar las reglas o reactivarse y a pedido; la vista previa cuenta cuántos cumplirían hoy sin guardar nada.
+- **Promociones por segmento** (doc 03): la elegibilidad admite hasta 20 segmentos (implica cuenta); el cliente debe ser miembro de alguno **activo**. Un segmento inactivo no da acceso ni se recalcula; los segmentos no se borran.
+- Permisos: ver con `ecommerce:customers.read`, crear y editar con `ecommerce:marketing.write` (rol `marketing`).
+- **ARCO**: la descarga trae las métricas y los segmentos; la anonimización borra métricas y membresías.
+- Pendiente: segmentar banners y listas de precios, CLV predictivo y cumpleaños (el perfil aún no deja cargar la fecha de nacimiento).
+
 ## 4. Programa de puntos (fidelización)
 
 ### 4.1 Reglas
