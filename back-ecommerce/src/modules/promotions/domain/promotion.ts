@@ -133,6 +133,8 @@ export interface PromotionProps extends PromotionDefinition {
   readonly reservedCount: number;
   readonly budgetUsedCents: number;
   readonly createdByStaffId: string | null;
+  /** Promoción del sistema (`loyalty`: canje de puntos): el backoffice no la edita. */
+  readonly managedBy?: string | null;
   readonly version: number;
 }
 

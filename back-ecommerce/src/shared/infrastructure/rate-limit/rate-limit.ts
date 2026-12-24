@@ -36,6 +36,8 @@ export const RATE_LIMITS = {
   questionWrite: { limit: 10, windowSeconds: 3_600 },
   /** Encuestas: abrir y responder con el enlace del correo (el token ya es imposible de adivinar). */
   surveyResponse: { limit: 30, windowSeconds: 600 },
+  /** Programa de puntos: canjear por un cupón y anularlo. */
+  pointsRedeem: { limit: 10, windowSeconds: 600 },
 } as const satisfies Record<string, RateLimitRule>;
 
 /** Nombre del único throttler registrado (los límites van por ruta con `@RateLimit`). */

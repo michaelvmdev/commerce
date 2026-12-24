@@ -148,7 +148,7 @@ const cases: Case[] = [
       assertEqual((await one<{ n: number }>(db, 'SELECT count(*)::int AS n FROM roles')).n, 12, 'roles');
       assertEqual(
         (await one<{ n: number }>(db, 'SELECT count(*)::int AS n FROM permissions')).n,
-        56,
+        57,
         'permisos',
       );
       assertEqual(
@@ -158,7 +158,7 @@ const cases: Case[] = [
             "SELECT count(*)::int AS n FROM role_permissions rp JOIN roles r ON r.id = rp.role_id WHERE r.code = 'admin'",
           )
         ).n,
-        56,
+        57,
         'permisos del admin',
       );
       assertEqual(

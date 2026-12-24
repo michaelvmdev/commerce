@@ -56,6 +56,8 @@ const PRODUCT = `INSERT INTO products (id, title, slug) VALUES ('00000000-0000-7
   INSERT INTO variants (id, product_id, sku) VALUES ('00000000-0000-7000-8000-000000000011', '00000000-0000-7000-8000-000000000010', 'POLO-ROJ-M');`;
 const ORDER = `INSERT INTO orders (id, email, customer_name, items_subtotal_cents, total_cents)
   VALUES ('00000000-0000-7000-8000-000000000020', 'ana@example.com', 'Ana Pérez', 10000, 10000);`;
+const POINTS_ACCOUNT = `INSERT INTO value_accounts (id, type, customer_id, unit)
+  VALUES ('00000000-0000-7000-8000-0000000000e1', 'loyalty_points', '00000000-0000-7000-8000-000000000001', 'PTS');`;
 const COMPLAINT = `INSERT INTO complaints (id, year, sequence, code, kind, consumer_name, consumer_document_type,
     consumer_document_number, consumer_address, consumer_email, good_type, good_description, detail,
     consumer_request, due_at)
@@ -497,6 +499,97 @@ const cases: Case[] = [
       await db.exec(CUSTOMER);
       await db.exec(`INSERT INTO value_accounts (id, type, customer_id, unit) VALUES (gen_random_uuid(), 'store_credit', '00000000-0000-7000-8000-000000000001', 'PEN');
         INSERT INTO value_accounts (id, type, customer_id, unit) VALUES (gen_random_uuid(), 'store_credit', '00000000-0000-7000-8000-000000000001', 'PEN');`);
+    },
+  },
+  {
+    name: 'puntos: programa activo sin fecha de inicio → rechazado',
+    expect: /ck_loyalty_programs_active/,
+    run: async (db) => {
+      await db.exec(`UPDATE loyalty_programs SET is_active = true WHERE code = 'PUNTOS';`);
+    },
+  },
+  {
+    name: 'puntos: programa sin montos de canje o con cupón de 0 días → rechazado',
+    expect: /ck_loyalty_programs_redemption/,
+    run: async (db) => {
+      await db.exec(
+        `UPDATE loyalty_programs SET redemption_points = '{}', coupon_valid_days = 0 WHERE code = 'PUNTOS';`,
+      );
+    },
+  },
+  {
+    name: 'puntos: un canje positivo o un vencimiento sin signo → rechazado',
+    expect: /ck_value_transactions_sign/,
+    run: async (db) => {
+      await db.exec(CUSTOMER + POINTS_ACCOUNT);
+      await db.exec(`INSERT INTO value_transactions (id, account_id, type, amount, balance_after, created_by_type)
+        VALUES (gen_random_uuid(), '00000000-0000-7000-8000-0000000000e1', 'redeem', 100, 100, 'system');`);
+    },
+  },
+  {
+    name: 'puntos: un crédito con lote de origen → rechazado',
+    expect: /ck_value_transactions_lot/,
+    run: async (db) => {
+      await db.exec(CUSTOMER + POINTS_ACCOUNT);
+      await db.exec(`INSERT INTO value_transactions (id, account_id, type, amount, balance_after, created_by_type)
+          VALUES ('00000000-0000-7000-8000-0000000000e2', '00000000-0000-7000-8000-0000000000e1', 'earn', 100, 100, 'system');
+        INSERT INTO value_transactions (id, account_id, type, amount, balance_after, source_transaction_id, created_by_type)
+          VALUES (gen_random_uuid(), '00000000-0000-7000-8000-0000000000e1', 'adjust', 50, 150, '00000000-0000-7000-8000-0000000000e2', 'staff');`);
+    },
+  },
+  {
+    name: 'puntos: dos veces los puntos del mismo pedido → rechazado',
+    expect: /value_transactions_order_earn_key/,
+    run: async (db) => {
+      await db.exec(CUSTOMER + ORDER + POINTS_ACCOUNT);
+      await db.exec(`INSERT INTO value_transactions (id, account_id, type, amount, balance_after, order_id, created_by_type)
+          VALUES (gen_random_uuid(), '00000000-0000-7000-8000-0000000000e1', 'earn', 100, 100, '00000000-0000-7000-8000-000000000020', 'system');
+        INSERT INTO value_transactions (id, account_id, type, amount, balance_after, order_id, created_by_type)
+          VALUES (gen_random_uuid(), '00000000-0000-7000-8000-0000000000e1', 'earn', 100, 200, '00000000-0000-7000-8000-000000000020', 'system');`);
+    },
+  },
+  {
+    name: 'puntos: canje en varios lotes con su cupón y una sola devolución → ok / dos devoluciones → rechazado',
+    expect: /value_transactions_coupon_refund_key/,
+    run: async (db) => {
+      await db.exec(CUSTOMER + POINTS_ACCOUNT);
+      await db.exec(`INSERT INTO promotions (id, code, name, public_name, class, trigger, status, starts_at, ends_at, managed_by, updated_at)
+          VALUES ('00000000-0000-7000-8000-0000000000e3', 'PUNTOS_1000_2000', 'Canje', 'Canje', 'order', 'coupon', 'active', now(), now() + interval '50 years', 'loyalty', now());
+        INSERT INTO coupons (id, promotion_id, kind, name, usage_limit_per_code)
+          VALUES ('00000000-0000-7000-8000-0000000000e4', '00000000-0000-7000-8000-0000000000e3', 'customer_bound', 'Canje de puntos', 1);
+        INSERT INTO coupon_codes (id, coupon_id, code, customer_id, expires_at)
+          VALUES ('00000000-0000-7000-8000-0000000000e5', '00000000-0000-7000-8000-0000000000e4', 'PTSAAAAAAAAA', '00000000-0000-7000-8000-000000000001', now() + interval '90 days');
+        INSERT INTO value_transactions (id, account_id, type, amount, balance_after, created_by_type) VALUES
+          ('00000000-0000-7000-8000-0000000000e6', '00000000-0000-7000-8000-0000000000e1', 'earn', 600, 600, 'system'),
+          ('00000000-0000-7000-8000-0000000000e7', '00000000-0000-7000-8000-0000000000e1', 'earn', 600, 1200, 'system');
+        INSERT INTO value_transactions (id, account_id, type, amount, balance_after, source_transaction_id, coupon_code_id, created_by_type) VALUES
+          (gen_random_uuid(), '00000000-0000-7000-8000-0000000000e1', 'redeem', -600, 600, '00000000-0000-7000-8000-0000000000e6', '00000000-0000-7000-8000-0000000000e5', 'customer'),
+          (gen_random_uuid(), '00000000-0000-7000-8000-0000000000e1', 'redeem', -400, 200, '00000000-0000-7000-8000-0000000000e7', '00000000-0000-7000-8000-0000000000e5', 'customer');
+        INSERT INTO value_transactions (id, account_id, type, amount, balance_after, coupon_code_id, created_by_type)
+          VALUES (gen_random_uuid(), '00000000-0000-7000-8000-0000000000e1', 'refund', 1000, 1200, '00000000-0000-7000-8000-0000000000e5', 'system');`);
+      await db.exec(`INSERT INTO value_transactions (id, account_id, type, amount, balance_after, coupon_code_id, created_by_type)
+          VALUES (gen_random_uuid(), '00000000-0000-7000-8000-0000000000e1', 'refund', 1000, 2200, '00000000-0000-7000-8000-0000000000e5', 'system');`);
+    },
+  },
+  {
+    name: 'puntos: un ajuste con cupón → rechazado',
+    expect: /ck_value_transactions_coupon/,
+    run: async (db) => {
+      await db.exec(CUSTOMER + POINTS_ACCOUNT);
+      await db.exec(`INSERT INTO promotions (id, code, name, public_name, class, trigger, status, starts_at, updated_at)
+          VALUES ('00000000-0000-7000-8000-0000000000e3', 'X1', 'X', 'X', 'order', 'coupon', 'draft', now(), now());
+        INSERT INTO coupons (id, promotion_id, kind) VALUES ('00000000-0000-7000-8000-0000000000e4', '00000000-0000-7000-8000-0000000000e3', 'generic');
+        INSERT INTO coupon_codes (id, coupon_id, code) VALUES ('00000000-0000-7000-8000-0000000000e5', '00000000-0000-7000-8000-0000000000e4', 'X1');
+        INSERT INTO value_transactions (id, account_id, type, amount, balance_after, coupon_code_id, created_by_type)
+          VALUES (gen_random_uuid(), '00000000-0000-7000-8000-0000000000e1', 'adjust', 10, 10, '00000000-0000-7000-8000-0000000000e5', 'staff');`);
+    },
+  },
+  {
+    name: 'puntos: promoción administrada por un sistema desconocido → rechazado',
+    expect: /ck_promotions_managed_by/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO promotions (id, code, name, public_name, class, trigger, status, starts_at, managed_by, updated_at)
+        VALUES (gen_random_uuid(), 'X2', 'X', 'X', 'order', 'coupon', 'draft', now(), 'otro', now());`);
     },
   },
   {

@@ -43,6 +43,12 @@ export interface PromotionRef {
 const notFound = () => DomainError.notFound('promotions.not_found', 'La promoción no existe');
 const codeTaken = (code: string) =>
   DomainError.conflict('promotions.code_taken', `Ya hay una promoción con el código ${code}`, { code });
+/** Las del sistema (canje de puntos) las administra su módulo. */
+const managed = () =>
+  DomainError.conflict(
+    'promotions.managed',
+    'Esta promoción la administra el sistema (canje de puntos): no se edita desde el backoffice',
+  );
 const termsNotFound = () =>
   DomainError.validation(
     'promotions.terms_not_found',
@@ -130,6 +136,7 @@ export class ChangePromotionHandler implements ICommandHandler<
   async execute(cmd: ChangePromotionCommand): Promise<Result<PromotionRef, DomainError>> {
     const promotion = await this.promotions.findById(cmd.promotionId);
     if (promotion === null) return err(notFound());
+    if ((promotion.snapshot().managedBy ?? null) !== null) return err(managed());
     if (promotion.version !== cmd.expectedVersion) {
       return err(
         DomainError.conflict(
@@ -247,6 +254,7 @@ export class CreateCouponCodeHandler implements ICommandHandler<
     const promotion = await this.promotions.findById(cmd.promotionId);
     if (promotion === null) return err(notFound());
     const props = promotion.snapshot();
+    if ((props.managedBy ?? null) !== null) return err(managed());
     if (props.trigger !== 'coupon') {
       return err(
         DomainError.businessRule(

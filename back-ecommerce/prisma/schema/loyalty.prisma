@@ -80,40 +80,54 @@ model ValueTransaction {
   orderId             String?               @map("order_id") @db.Uuid
   returnRequestId     String?               @map("return_request_id") @db.Uuid
   reason              String?               @db.VarChar(250)
+  /// Cupón personal del canje de puntos (y su devolución si vence o se anula sin usarse).
+  couponCodeId        String?               @map("coupon_code_id") @db.Uuid
   createdByType       ActorType             @map("created_by_type")
   createdById         String?               @map("created_by_id") @db.VarChar(80)
   createdAt           DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
 
   account        ValueAccount       @relation(fields: [accountId], references: [id])
+  couponCode     CouponCode?        @relation(fields: [couponCodeId], references: [id])
   source         ValueTransaction?  @relation("ValueTransactionLot", fields: [sourceTransactionId], references: [id])
   consumptions   ValueTransaction[] @relation("ValueTransactionLot")
   order          Order?             @relation(fields: [orderId], references: [id])
   returnRequest  ReturnRequest?     @relation(fields: [returnRequestId], references: [id])
   referralReward Referral?
 
+  @@unique([accountId, orderId], where: raw("type = 'earn'"), map: "value_transactions_order_earn_key")
+  @@unique([couponCodeId], where: raw("type = 'refund'"), map: "value_transactions_coupon_refund_key")
   @@index([accountId, createdAt])
+  @@index([sourceTransactionId])
+  @@index([couponCodeId])
   @@index([expiresAt], where: raw("amount > 0 AND expires_at IS NOT NULL"), map: "value_transactions_expiring_idx")
   @@map("value_transactions")
 }
 
 model LoyaltyProgram {
-  id                    String   @id @default(uuid(7)) @db.Uuid
-  code                  String   @unique @db.VarChar(40)
-  name                  String   @db.VarChar(120)
-  isActive              Boolean  @default(false) @map("is_active")
+  id                    String    @id @default(uuid(7)) @db.Uuid
+  code                  String    @unique @db.VarChar(40)
+  name                  String    @db.VarChar(120)
+  isActive              Boolean   @default(false) @map("is_active")
   /// Puntos por cada S/ 1 pagado en productos (sin envío).
-  pointsPerSol          Decimal  @map("points_per_sol") @db.Decimal(10, 4)
+  pointsPerSol          Decimal   @map("points_per_sol") @db.Decimal(10, 4)
   /// Céntimos que vale cada 100 puntos al canjear.
-  centsPerHundredPoints Int      @map("cents_per_hundred_points")
-  minRedeemPoints       Int      @default(0) @map("min_redeem_points")
-  maxRedeemPercent      Int      @default(100) @map("max_redeem_percent") @db.SmallInt
-  expirationMonths      Int?     @map("expiration_months") @db.SmallInt
+  centsPerHundredPoints Int       @map("cents_per_hundred_points")
+  minRedeemPoints       Int       @default(0) @map("min_redeem_points")
+  maxRedeemPercent      Int       @default(100) @map("max_redeem_percent") @db.SmallInt
+  expirationMonths      Int?      @map("expiration_months") @db.SmallInt
   /// Días en estado pending (plazo de devolución).
-  pendingDays           Int      @default(30) @map("pending_days") @db.SmallInt
+  pendingDays           Int       @default(30) @map("pending_days") @db.SmallInt
   /// Puntos por acciones (registro, reseña, cumpleaños…).
-  actionRewards         Json     @default("{}") @map("action_rewards")
-  createdAt             DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt             DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  actionRewards         Json      @default("{}") @map("action_rewards")
+  /// Puntos que se pueden canjear por un cupón personal (uno por opción).
+  redemptionPoints      Int[]     @default([500, 1000, 2000, 5000]) @map("redemption_points")
+  /// Días que vale el cupón de un canje; vencido sin usar, los puntos vuelven.
+  couponValidDays       Int       @default(90) @map("coupon_valid_days") @db.SmallInt
+  /// Primera activación: acumulan los pedidos pagados desde entonces.
+  startedAt             DateTime? @map("started_at") @db.Timestamptz(6)
+  createdAt             DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt             DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  version               Int       @default(0)
 
   tiers     LoyaltyTier[]
   customers CustomerLoyalty[]

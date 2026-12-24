@@ -171,6 +171,7 @@ function toProps(row: PromotionRow): PromotionProps {
     reservedCount: row.reservedCount,
     budgetUsedCents: Number(row.budgetUsedCents),
     createdByStaffId: row.createdByStaffId,
+    managedBy: row.managedBy,
     version: row.version,
   };
 }
@@ -341,7 +342,7 @@ export class PrismaPromotionRepository implements PromotionRepository, CouponCod
 
   async setActive(promotionId: string, codeId: string, isActive: boolean): Promise<boolean> {
     const { count } = await this.prisma.couponCode.updateMany({
-      where: { id: codeId, coupon: { promotionId } },
+      where: { id: codeId, coupon: { promotionId, promotion: { managedBy: null } } },
       data: { isActive },
     });
     return count > 0;
@@ -469,6 +470,8 @@ export class PrismaPromotionQueries implements PromotionQueries {
 
   async list(filter: PromotionListFilter, now: Date): Promise<{ items: PromotionSummary[]; total: number }> {
     const where: Prisma.PromotionWhereInput = {
+      // Las del sistema (canje de puntos) se ven en el programa de puntos, no aquí.
+      managedBy: null,
       ...(filter.status === null ? {} : { status: filter.status }),
       ...(filter.text === null
         ? {}

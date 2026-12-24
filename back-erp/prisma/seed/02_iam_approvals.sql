@@ -73,6 +73,7 @@ INSERT INTO permissions (code, system, description) VALUES
   ('ecommerce:returns.manage',            'ecommerce', 'Aprobar devoluciones y cambios'),
   ('ecommerce:reviews.moderate',          'ecommerce', 'Moderar reseñas y preguntas'),
   ('ecommerce:feedback.manage',           'ecommerce', 'Encuestas y seguimiento de NPS'),
+  ('ecommerce:loyalty.manage',            'ecommerce', 'Programa de puntos y ajustes'),
   ('ecommerce:marketing.write',           'ecommerce', 'Plantillas, flujos y campañas'),
   ('ecommerce:shipping_rates.write',      'ecommerce', 'Zonas, métodos y tarifas de envío'),
   ('ecommerce:integration.monitor',       'ecommerce', 'Ver eventos al ERP estacionados y fallas de integración')
@@ -118,6 +119,7 @@ FROM (VALUES
   ('marketing',        'ecommerce:marketing.write'),
   ('marketing',        'ecommerce:customers.read'),
   ('marketing',        'ecommerce:notifications.manage'),
+  ('marketing',        'ecommerce:loyalty.manage'),
   ('customer_service', 'ecommerce:orders.%'),
   ('customer_service', 'ecommerce:customers.%'),
   ('customer_service', 'ecommerce:complaints.manage'),
@@ -125,6 +127,7 @@ FROM (VALUES
   ('customer_service', 'ecommerce:returns.manage'),
   ('customer_service', 'ecommerce:reviews.moderate'),
   ('customer_service', 'ecommerce:feedback.manage'),
+  ('customer_service', 'ecommerce:loyalty.manage'),
   ('customer_service', 'erp:complaints.manage'),
   ('merchandising',    'ecommerce:catalog.%'),
   ('merchandising',    'ecommerce:content.write'),

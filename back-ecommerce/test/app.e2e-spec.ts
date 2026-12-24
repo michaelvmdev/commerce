@@ -5755,6 +5755,362 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
     });
   });
 
+  describe('programa de puntos: acumulación al cerrar el pedido, canje por cupón, vencimientos y ajustes', () => {
+    const prisma = () => app.get(PrismaService);
+    const DAY = 86_400_000;
+    const BASE = '/api/v1/backoffice/loyalty';
+    const ME = '/api/v1/customers/me/loyalty';
+    const BOOK_V = '0193a1b2-c3d4-7e5f-8a6b-00000000d003';
+    const EMAIL = 'puntos.cliente@correo.pe';
+    const as = (token: string) => ({ Authorization: `Bearer ${token}` });
+    const run = async () =>
+      (
+        await http()
+          .get('/api/v1/internal/loyalty/run')
+          .set('Authorization', `Bearer ${CRON_SECRET}`)
+          .expect(200)
+      ).body as { expiredAccounts: number; refundedCoupons: number; earned: number; reverted: number };
+    let customer: { token: string; id: string };
+    let manager: string;
+    let programVersion: number;
+    const orders: Record<'old' | 'a' | 'b' | 'open', string> = { old: '', a: '', b: '', open: '' };
+
+    const order = async (
+      totalCents: bigint,
+      opts: { shippingCents?: bigint; paidAt?: Date; completed?: boolean } = {},
+    ) => {
+      const shippingCents = opts.shippingCents ?? 0n;
+      const completed = opts.completed ?? true;
+      const row = await prisma().order.create({
+        data: {
+          customerId: customer.id,
+          email: EMAIL,
+          customerName: 'Rosa Quispe',
+          status: completed ? 'completed' : 'confirmed',
+          paymentStatus: 'paid',
+          fulfillmentStatus: completed ? 'delivered' : 'unfulfilled',
+          itemsSubtotalCents: totalCents - shippingCents,
+          shippingCents,
+          totalCents,
+          paidAt: opts.paidAt ?? new Date(),
+          completedAt: completed ? new Date() : null,
+        },
+      });
+      return row.id;
+    };
+    const balance = async () =>
+      (await prisma().valueAccount.findFirstOrThrow({ where: { customerId: customer.id } })).balance;
+    const redeem = (points: number, key: string = crypto.randomUUID()) =>
+      http().post(`${ME}/redemptions`).set(as(customer.token)).set('Idempotency-Key', key).send({ points });
+
+    beforeAll(async () => {
+      const res = await http()
+        .post('/api/v1/customers/auth/register')
+        .send({
+          email: EMAIL,
+          password: 'arena fina en punta hermosa',
+          firstName: 'Rosa',
+          lastName: 'Quispe',
+          acceptTerms: true,
+          acceptPrivacy: true,
+        })
+        .expect(201);
+      customer = { token: res.body.accessToken as string, id: res.body.customerId as string };
+      manager = await issuer.sign({ permissions: ['ecommerce:loyalty.manage'] });
+      // Pagado antes de activar el programa: no acumula.
+      orders.old = await order(50_000n, { paidAt: new Date(Date.now() - 2 * DAY) });
+    });
+
+    it('el backoffice activa el programa con su versión', async () => {
+      await http().get(`${BASE}/program`).expect(401);
+      const other = await issuer.sign({ permissions: ['ecommerce:orders.read'] });
+      await http().get(`${BASE}/program`).set(as(other)).expect(403);
+      const current = await http().get(`${BASE}/program`).set(as(manager)).expect(200);
+      expect(current.body).toMatchObject({
+        code: 'PUNTOS',
+        isActive: false,
+        pointsPerSol: '1',
+        startedAt: null,
+      });
+      const settings = {
+        name: 'Puntos de la tienda',
+        isActive: true,
+        pointsPerSol: '1',
+        centsPerHundredPoints: 100,
+        minRedeemPoints: 500,
+        maxRedeemPercent: 50,
+        expirationMonths: 12,
+        redemptionPoints: [1000, 500],
+        couponValidDays: 90,
+      };
+      const stale = await http()
+        .put(`${BASE}/program`)
+        .set(as(manager))
+        .send({ ...settings, version: current.body.version + 1 })
+        .expect(409);
+      expect(stale.body.code).toBe('loyalty.version_mismatch');
+      const invalid = await http()
+        .put(`${BASE}/program`)
+        .set(as(manager))
+        .send({ ...settings, redemptionPoints: [450], version: current.body.version })
+        .expect(422);
+      expect(invalid.body.code).toBe('loyalty.invalid_program');
+      const updated = await http()
+        .put(`${BASE}/program`)
+        .set(as(manager))
+        .send({ ...settings, version: current.body.version })
+        .expect(200);
+      expect(updated.body).toMatchObject({
+        isActive: true,
+        redemptionPoints: [500, 1000],
+        version: current.body.version + 1,
+        options: [
+          { points: 500, valueCents: 500, minimumSubtotalCents: 1000 },
+          { points: 1000, valueCents: 1000, minimumSubtotalCents: 2000 },
+        ],
+      });
+      expect(updated.body.startedAt).not.toBeNull();
+      programVersion = updated.body.version as number;
+    });
+
+    it('el Cron da los puntos de los pedidos cerrados (sin envío) y muestra los por llegar', async () => {
+      orders.a = await order(63_000n, { shippingCents: 3_000n });
+      orders.b = await order(30_000n);
+      orders.open = await order(10_000n, { completed: false });
+      await http().get('/api/v1/internal/loyalty/run').expect(401);
+      expect((await run()).earned).toBeGreaterThanOrEqual(2);
+      expect(await balance()).toBe(900n);
+      expect((await run()).earned).toBe(0);
+      expect(await balance()).toBe(900n);
+      await http().get(ME).expect(401);
+      const mine = await http().get(ME).set(as(customer.token)).expect(200);
+      expect(mine.body).toMatchObject({
+        balance: 900,
+        spendable: 900,
+        pending: { points: 100, orders: [{ orderId: orders.open, points: 100 }] },
+        expiringSoon: [],
+        coupons: [],
+      });
+      expect(mine.body.program.options.map((o: { affordable: boolean }) => o.affordable)).toEqual([
+        true,
+        false,
+      ]);
+      const earned = await prisma().valueTransaction.findMany({
+        where: { orderId: { in: [orders.old, orders.a, orders.b] } },
+      });
+      expect(earned.map((t) => [t.orderId, t.amount]).sort()).toEqual(
+        [
+          [orders.a, 600n],
+          [orders.b, 300n],
+        ].sort(),
+      );
+    });
+
+    it('revierte los puntos si después se devuelve dinero', async () => {
+      const payment = await prisma().payment.create({
+        data: {
+          orderId: orders.b,
+          method: 'card',
+          provider: 'culqi',
+          amountCents: 30_000n,
+          status: 'refunded',
+        },
+      });
+      await prisma().refund.create({
+        data: {
+          paymentId: payment.id,
+          orderId: orders.b,
+          amountCents: 10_000n,
+          reason: 'Devolución parcial',
+          requestedByType: 'staff',
+          status: 'succeeded',
+          processedAt: new Date(),
+        },
+      });
+      await prisma().order.update({ where: { id: orders.b }, data: { refundedCents: 10_000n } });
+      expect((await run()).reverted).toBeGreaterThanOrEqual(1);
+      expect(await balance()).toBe(800n);
+      expect((await run()).reverted).toBe(0);
+      const history = await http().get(`${ME}/transactions`).set(as(customer.token)).expect(200);
+      expect(history.body.items[0]).toMatchObject({ type: 'revert', points: -100, balanceAfter: 800 });
+      expect(history.body.total).toBe(3);
+    });
+
+    it('canjea por un cupón personal que se aplica en el carrito como descuento', async () => {
+      const noKey = await http()
+        .post(`${ME}/redemptions`)
+        .set(as(customer.token))
+        .send({ points: 500 })
+        .expect(422);
+      expect(noKey.body.code).toBe('idempotency.key_required');
+      expect((await redeem(700).expect(422)).body.code).toBe('loyalty.invalid_redemption');
+      expect((await redeem(1000).expect(422)).body).toMatchObject({
+        code: 'loyalty.insufficient_points',
+        details: { spendable: 800 },
+      });
+      const key = crypto.randomUUID();
+      const created = await redeem(500, key).expect(201);
+      expect(created.body).toMatchObject({
+        balance: 300,
+        coupon: { points: 500, valueCents: 500, status: 'available' },
+      });
+      expect(created.body.coupon.code).toMatch(/^PTS[A-Z2-9]{9}$/);
+      const replay = await redeem(500, key).expect(201);
+      expect(replay.headers['idempotent-replayed']).toBe('true');
+      expect(replay.body.coupon.code).toBe(created.body.coupon.code);
+      expect(await balance()).toBe(300n);
+
+      const code = await prisma().couponCode.findUniqueOrThrow({
+        where: { code: created.body.coupon.code },
+        include: { coupon: { include: { promotion: { include: { actions: true, conditions: true } } } } },
+      });
+      expect(code).toMatchObject({ customerId: customer.id, isActive: true });
+      expect(code.coupon).toMatchObject({ kind: 'customer_bound', usageLimitPerCode: 1 });
+      expect(code.coupon.promotion).toMatchObject({
+        code: 'PUNTOS_500_1000',
+        managedBy: 'loyalty',
+        status: 'active',
+        class: 'order',
+      });
+      const writer = await issuer.sign({ permissions: ['ecommerce:promotions.write'] });
+      const promos = await http()
+        .get('/api/v1/backoffice/promotions?text=PUNTOS_')
+        .set(as(writer))
+        .expect(200);
+      expect(promos.body.total).toBe(0);
+
+      const cart = await http()
+        .post('/api/v1/store/cart/items')
+        .set(as(customer.token))
+        .send({ variantId: BOOK_V, quantity: 2 })
+        .expect(200);
+      expect(cart.body.cart.lines.length).toBeGreaterThan(0);
+      const applied = await http()
+        .post('/api/v1/store/cart/coupons')
+        .set(as(customer.token))
+        .send({ code: created.body.coupon.code })
+        .expect(200);
+      expect(applied.body.cart.coupons).toEqual(
+        expect.arrayContaining([expect.objectContaining({ status: 'applied' })]),
+      );
+      expect(applied.body.cart.promotions).toEqual(
+        expect.arrayContaining([expect.objectContaining({ discountCents: 500 })]),
+      );
+      await http()
+        .delete(`/api/v1/store/cart/coupons/${created.body.coupon.code}`)
+        .set(as(customer.token))
+        .expect(200);
+    });
+
+    it('anula un cupón sin usar y devuelve los puntos; uno vencido vuelve solo', async () => {
+      const mine = await http().get(ME).set(as(customer.token)).expect(200);
+      const first = mine.body.coupons[0] as { id: string };
+      expect(
+        (await http().delete(`${ME}/coupons/${first.id}`).set(as(customer.token)).expect(200)).body,
+      ).toEqual({ balance: 800 });
+      const again = await http().delete(`${ME}/coupons/${first.id}`).set(as(customer.token)).expect(409);
+      expect(again.body.code).toBe('loyalty.coupon_not_cancellable');
+      expect((await prisma().couponCode.findUniqueOrThrow({ where: { id: first.id } })).isActive).toBe(false);
+
+      const second = await redeem(500).expect(201);
+      expect(second.body.balance).toBe(300);
+      await prisma().couponCode.update({
+        where: { id: second.body.coupon.id },
+        data: { expiresAt: new Date(Date.now() - 60_000) },
+      });
+      expect((await run()).refundedCoupons).toBeGreaterThanOrEqual(1);
+      expect(await balance()).toBe(800n);
+      const after = await http().get(ME).set(as(customer.token)).expect(200);
+      expect(after.body.coupons.map((c: { status: string }) => c.status)).toEqual(['expired', 'cancelled']);
+    });
+
+    it('vence los lotes pasada su fecha', async () => {
+      const account = await prisma().valueAccount.findFirstOrThrow({ where: { customerId: customer.id } });
+      // El libro es solo inserción: un lote que ya venció.
+      const lot = await prisma().valueTransaction.create({
+        data: {
+          accountId: account.id,
+          type: 'bonus',
+          amount: 150n,
+          balanceAfter: account.balance + 150n,
+          expiresAt: new Date(Date.now() - 60_000),
+          reason: 'Lote vencido de prueba',
+          createdByType: 'system',
+          createdAt: new Date(Date.now() - 120_000),
+        },
+      });
+      await prisma().valueAccount.update({
+        where: { id: account.id },
+        data: { balance: { increment: 150n } },
+      });
+      expect((await run()).expiredAccounts).toBeGreaterThanOrEqual(1);
+      expect(await balance()).toBe(800n);
+      const expired = await prisma().valueTransaction.findMany({
+        where: { accountId: account.id, type: 'expire' },
+      });
+      expect(expired.map((t) => [t.amount, t.sourceTransactionId])).toEqual([[-150n, lot.id]]);
+      expect((await run()).expiredAccounts).toBe(0);
+    });
+
+    it('el personal ajusta con motivo y ve la cuenta, sus movimientos y el pasivo', async () => {
+      const path = `${BASE}/accounts/${customer.id}`;
+      const added = await http()
+        .post(`${path}/adjustments`)
+        .set(as(manager))
+        .send({ points: 250, reason: 'Compensación por demora' })
+        .expect(201);
+      expect(added.body).toEqual({ balance: 1050 });
+      const tooMuch = await http()
+        .post(`${path}/adjustments`)
+        .set(as(manager))
+        .send({ points: -2000, reason: 'Corrección de carga' })
+        .expect(422);
+      expect(tooMuch.body.code).toBe('loyalty.insufficient_points');
+      await http()
+        .post(`${BASE}/accounts/${crypto.randomUUID()}/adjustments`)
+        .set(as(manager))
+        .send({ points: 10, reason: 'Compensación' })
+        .expect(404);
+
+      const list = await http().get(`${BASE}/accounts?q=puntos.cliente`).set(as(manager)).expect(200);
+      expect(list.body).toMatchObject({ total: 1, items: [{ customerId: customer.id, balance: 1050 }] });
+      const detail = await http().get(path).set(as(manager)).expect(200);
+      expect(detail.body).toMatchObject({
+        customer: { email: EMAIL },
+        balance: 1050,
+        spendable: 1050,
+        status: 'active',
+      });
+      const moves = await http().get(`${path}/transactions?pageSize=1`).set(as(manager)).expect(200);
+      expect(moves.body.items[0]).toMatchObject({ type: 'adjust', points: 250, createdByType: 'staff' });
+      const liability = await http().get(`${BASE}/liability`).set(as(manager)).expect(200);
+      expect(liability.body.outstandingPoints).toBeGreaterThanOrEqual(1050);
+      expect(liability.body.byType.earn).toBeGreaterThanOrEqual(900);
+      await http().get(`${BASE}/liability?from=2027-02-01&to=2027-01-01`).set(as(manager)).expect(422);
+    });
+
+    it('la descarga ARCO trae los movimientos de puntos', async () => {
+      const exported = await http()
+        .get('/api/v1/customers/me/data-export')
+        .set(as(customer.token))
+        .expect(200);
+      const body = JSON.parse(exported.text) as { loyaltyPoints: { type: string }[] };
+      expect(body.loyaltyPoints.map((t) => t.type)).toEqual(
+        expect.arrayContaining(['earn', 'redeem', 'adjust']),
+      );
+    });
+
+    afterAll(async () => {
+      const current = await http().get(`${BASE}/program`).set(as(manager));
+      if (current.status !== 200) return;
+      const { id: _id, code: _code, startedAt: _s, options: _o, ...settings } = current.body;
+      await http()
+        .put(`${BASE}/program`)
+        .set(as(manager))
+        .send({ ...settings, isActive: false, version: current.body.version ?? programVersion });
+    });
+  });
+
   describe('avisos al personal (bandeja y foto diaria para el ERP, ADR 0005)', () => {
     const prisma = () => app.get(PrismaService);
     const PARKED_ID = '0193a1b2-c3d4-7e5f-8a6b-0000000a1e31';

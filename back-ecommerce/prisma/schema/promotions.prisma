@@ -101,6 +101,8 @@ model Promotion {
   approvalDecidedBy       String?          @map("approval_decided_by") @db.VarChar(160)
   approvalDecidedAt       DateTime?        @map("approval_decided_at") @db.Timestamptz(6)
   createdByStaffId        String?          @map("created_by_staff_id") @db.Uuid
+  /// Promoción del sistema (`loyalty`: canje de puntos): no se edita desde el backoffice.
+  managedBy               String?          @map("managed_by") @db.VarChar(20)
   createdAt               DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt               DateTime         @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
   version                 Int              @default(0)
@@ -294,6 +296,7 @@ model CouponCode {
   redemptions      Redemption[]
   lineAdjustments  OrderLineAdjustment[]
   orderAdjustments OrderAdjustment[]
+  pointsMovements  ValueTransaction[]
 
   @@index([couponId])
   @@map("coupon_codes")

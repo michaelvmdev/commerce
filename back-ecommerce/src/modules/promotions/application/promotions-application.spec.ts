@@ -326,6 +326,18 @@ describe('backoffice de promociones', () => {
     ).toBe('promotions.code_taken');
   });
 
+  it('no edita ni agrega códigos a una promoción del canje de puntos', async () => {
+    const t = setup();
+    const promo = value(await t.create.execute(new CreatePromotionCommand(definition(), 's')));
+    t.store.rows.set(promo.id, { ...t.store.rows.get(promo.id)!, managedBy: 'loyalty' });
+    expect(
+      codeOf(await t.change.execute(new ChangePromotionCommand(promo.id, 0, { kind: 'pause' }, STAFF))),
+    ).toBe('promotions.managed');
+    expect(
+      codeOf(await t.createCode.execute(new CreateCouponCodeCommand(promo.id, 'PUNTOS-X', null, 1, null))),
+    ).toBe('promotions.managed');
+  });
+
   it('administra los códigos de una promoción por cupón', async () => {
     const t = setup();
     const promo = value(await t.create.execute(new CreatePromotionCommand(definition(), 's')));

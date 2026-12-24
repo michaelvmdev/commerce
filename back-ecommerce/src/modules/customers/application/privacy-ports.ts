@@ -36,6 +36,8 @@ export interface PersonalDataExport {
   readonly questions: readonly Record<string, unknown>[];
   readonly answers: readonly Record<string, unknown>[];
   readonly surveyResponses: readonly Record<string, unknown>[];
+  /** Movimientos del programa de puntos (ganados, canjeados, vencidos…). */
+  readonly loyaltyPoints: readonly Record<string, unknown>[];
   readonly dataRequests: readonly Record<string, unknown>[];
 }
 
