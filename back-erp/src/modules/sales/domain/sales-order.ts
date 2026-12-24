@@ -1,7 +1,7 @@
 import { DomainError, err, ok, type Result } from '@commerce/kernel';
 
 /**
- * Pedido de venta (doc 15 §1). Hoy solo del canal e-commerce: nace **aprobado** con `OrderPaid`
+ * Pedido de venta (doc 15 §1). Del canal e-commerce nace **aprobado** con `OrderPaid`
  * (no hay `OrderPlaced`: la reserva de stock es síncrona, doc 17 §3.4), con los precios,
  * descuentos prorrateados e IGV que calculó la tienda, y los datos del comprobante y del envío.
  *
@@ -10,9 +10,14 @@ import { DomainError, err, ok, type Result } from '@commerce/kernel';
  * - `in_fulfillment`: todas las líneas tienen almacén; falta despachar.
  * - `partially_shipped` / `shipped`: despachado en parte o completo (una línea sale entera).
  * - `cancelled`: anulado antes de despachar nada.
+ *
+ * De la venta directa (`b2b`) nace de una cotización aceptada (`fromQuote`): `approved` si pasa
+ * el control de crédito o **`credit_hold`** (doc 15 §4.2) mientras se aprueba la excepción; una
+ * excepción rechazada lo deja **`rejected`** (final, sin stock tomado).
  */
-export type SalesOrderStatus = 'approved' | 'in_fulfillment' | 'partially_shipped' | 'shipped' | 'cancelled';
-export type SalesChannel = 'ecommerce';
+export type SalesOrderStatus =
+  'approved' | 'credit_hold' | 'in_fulfillment' | 'partially_shipped' | 'shipped' | 'cancelled' | 'rejected';
+export type SalesChannel = 'ecommerce' | 'b2b';
 export type TaxCategory = 'gravado' | 'exonerado' | 'inafecto';
 export type DocumentType = 'dni' | 'ce' | 'ruc' | 'passport';
 
@@ -108,8 +113,17 @@ export interface SalesOrderProps {
   readonly invoiceKind: 'boleta' | 'factura';
   readonly buyer: BuyerData;
   readonly shipTo: ShipTo;
-  readonly shipping: ShippingChoice;
-  readonly payment: PaymentData;
+  /** Método de envío elegido en la tienda (null en la venta directa). */
+  readonly shipping: ShippingChoice | null;
+  /** Cobro de la tienda (null en la venta directa: se cobra contra la factura). */
+  readonly payment: PaymentData | null;
+  /** Cliente de facturación (B2B; el B2C lo resuelve el repositorio por documento). */
+  readonly customerId: string | null;
+  /** 0 = contado; si no, días de crédito de la línea del cliente al aceptar. */
+  readonly paymentTermsDays: number;
+  readonly salesRepUserId: string | null;
+  /** Aprobación de la excepción de crédito en curso o decidida. */
+  readonly approvalRequestId: string | null;
   readonly totals: SalesOrderTotals;
   readonly placedAt: Date;
   readonly approvedAt: Date;
@@ -169,6 +183,35 @@ export interface PaidOrderInput {
 
 /** Número del pedido de venta de un pedido web: `WEB-10004`. */
 export const ecommerceOrderNumber = (orderNumber: number): string => `WEB-${orderNumber}`;
+
+/** Número del pedido de venta directa: `VD-000001` (secuencia propia). */
+export const b2bOrderNumber = (sequence: number): string => `VD-${String(sequence).padStart(6, '0')}`;
+
+/** Lo que trae una cotización aceptada para crear el pedido de venta directa. */
+export interface AcceptedQuoteInput {
+  readonly quoteId: string;
+  readonly number: string;
+  readonly customerId: string;
+  readonly buyer: Omit<BuyerData, 'documentType' | 'ecommerceCustomerId'>;
+  readonly shipTo: ShipTo;
+  readonly paymentTermsDays: number;
+  readonly salesRepUserId: string | null;
+  readonly totals: { subtotalCents: number; discountCents: number; taxCents: number; totalCents: number };
+  readonly lines: readonly {
+    readonly quoteLineId: string;
+    readonly variantId: string;
+    readonly sku: string;
+    readonly description: string;
+    readonly quantity: number;
+    readonly listUnitPriceCents: number;
+    readonly totalCents: number;
+    readonly taxCategory: TaxCategory;
+    readonly taxCents: number;
+  }[];
+  /** Resultado del control de crédito: aprobado o retenido con su solicitud de aprobación. */
+  readonly creditHold: { readonly approvalRequestId: string } | null;
+  readonly now: Date;
+}
 
 export interface DispatchPlan {
   readonly warehouseId: string;
@@ -245,6 +288,10 @@ export class SalesOrder {
         shipTo: order.shipTo,
         shipping: order.shipping,
         payment: order.payment,
+        customerId: null,
+        paymentTermsDays: 0,
+        salesRepUserId: null,
+        approvalRequestId: null,
         totals: {
           itemsSubtotalCents: t.itemsSubtotalCents,
           discountCents: t.itemsDiscountCents + t.orderDiscountCents,
@@ -260,6 +307,65 @@ export class SalesOrder {
         version: 0,
       }),
     );
+  }
+
+  /** Pedido de venta directa desde una cotización aceptada (líneas = las de la cotización). */
+  static fromQuote(input: { id: string; lineIds: readonly string[]; quote: AcceptedQuoteInput }): SalesOrder {
+    const { quote } = input;
+    const lines = quote.lines.map((line, index): SalesOrderLineProps => {
+      const id = input.lineIds[index];
+      if (id === undefined) throw new Error('Faltan ids para las líneas del pedido de venta');
+      return {
+        id,
+        lineNumber: index + 1,
+        externalLineId: line.quoteLineId,
+        variantId: line.variantId,
+        sku: line.sku,
+        description: line.description,
+        quantity: line.quantity,
+        quantityShipped: 0,
+        unitPriceCents: line.listUnitPriceCents,
+        discountCents: line.listUnitPriceCents * line.quantity - line.totalCents,
+        totalCents: line.totalCents,
+        taxCategory: line.taxCategory,
+        taxCents: line.taxCents,
+        isGift: false,
+        referenceUnitPriceCents: null,
+        unitCostAtSaleCents: null,
+        warehouseId: null,
+      };
+    });
+    return new SalesOrder({
+      id: input.id,
+      number: quote.number,
+      channel: 'b2b',
+      externalReference: quote.quoteId,
+      status: quote.creditHold === null ? 'approved' : 'credit_hold',
+      currency: 'PEN',
+      warehouseId: null,
+      invoiceKind: 'factura',
+      buyer: { ...quote.buyer, documentType: 'ruc', ecommerceCustomerId: null },
+      shipTo: quote.shipTo,
+      shipping: null,
+      payment: null,
+      customerId: quote.customerId,
+      paymentTermsDays: quote.paymentTermsDays,
+      salesRepUserId: quote.salesRepUserId,
+      approvalRequestId: quote.creditHold?.approvalRequestId ?? null,
+      totals: {
+        itemsSubtotalCents: quote.totals.subtotalCents,
+        discountCents: quote.totals.discountCents,
+        shippingCents: 0,
+        taxCents: quote.totals.taxCents,
+        totalCents: quote.totals.totalCents,
+      },
+      placedAt: quote.now,
+      approvedAt: quote.now,
+      cancelledAt: null,
+      cancelReason: null,
+      lines,
+      version: 0,
+    });
   }
 
   get id(): string {
@@ -280,7 +386,7 @@ export class SalesOrder {
 
   /** Líneas sin almacén que aún hay que abastecer. */
   pendingAllocation(): readonly SalesOrderLineProps[] {
-    if (this.props.status === 'cancelled') return [];
+    if (['cancelled', 'credit_hold', 'rejected'].includes(this.props.status)) return [];
     return this.props.lines.filter(
       (line) => line.warehouseId === null && line.quantityShipped < line.quantity,
     );
@@ -306,8 +412,16 @@ export class SalesOrder {
    * pedido se abasteció desde varios, hay que indicar cuál.
    */
   planDispatch(warehouseId: string | null): Result<DispatchPlan, DomainError> {
-    if (this.props.status === 'cancelled') {
+    if (this.props.status === 'cancelled' || this.props.status === 'rejected') {
       return err(DomainError.conflict('sales.order_cancelled', 'El pedido está anulado'));
+    }
+    if (this.props.status === 'credit_hold') {
+      return err(
+        DomainError.conflict(
+          'sales.credit_hold',
+          'El pedido está retenido por crédito: espera la aprobación',
+        ),
+      );
     }
     const ready = this.props.lines.filter(
       (line) => line.warehouseId !== null && line.quantityShipped < line.quantity,
@@ -348,8 +462,35 @@ export class SalesOrder {
   }
 
   /** Anula el pedido si no se despachó nada. false si ya estaba anulado. */
+  /**
+   * Se decidió la excepción de crédito: aprobada libera el pedido (falta asignar almacén);
+   * rechazada o retirada lo deja `rejected`. false si no aplica (otra solicitud u otro estado).
+   */
+  resolveCreditHold(
+    approvalRequestId: string,
+    outcome: 'approved' | 'rejected' | 'cancelled',
+    comment: string | null,
+    now: Date,
+  ): boolean {
+    if (this.props.status !== 'credit_hold' || this.props.approvalRequestId !== approvalRequestId)
+      return false;
+    if (outcome === 'approved') {
+      this.props = { ...this.props, status: 'approved', approvedAt: now, version: this.props.version + 1 };
+      return true;
+    }
+    const label = outcome === 'rejected' ? 'Crédito rechazado' : 'Solicitud de crédito retirada';
+    this.props = {
+      ...this.props,
+      status: 'rejected',
+      cancelledAt: now,
+      cancelReason: (comment === null ? label : `${label}: ${comment}`).slice(0, 250),
+      version: this.props.version + 1,
+    };
+    return true;
+  }
+
   cancel(reason: string, now: Date): Result<boolean, DomainError> {
-    if (this.props.status === 'cancelled') return ok(false);
+    if (this.props.status === 'cancelled' || this.props.status === 'rejected') return ok(false);
     if (this.props.lines.some((line) => line.quantityShipped > 0)) {
       return err(
         DomainError.conflict(
@@ -376,13 +517,15 @@ export class SalesOrder {
     const anyShipped = lines.some((line) => line.quantityShipped > 0);
     const allAllocated = lines.every((line) => line.warehouseId !== null);
     const status: SalesOrderStatus =
-      shipped === lines.length
-        ? 'shipped'
-        : anyShipped
-          ? 'partially_shipped'
-          : allAllocated
-            ? 'in_fulfillment'
-            : 'approved';
+      this.props.status === 'credit_hold'
+        ? 'credit_hold'
+        : shipped === lines.length
+          ? 'shipped'
+          : anyShipped
+            ? 'partially_shipped'
+            : allAllocated
+              ? 'in_fulfillment'
+              : 'approved';
     const warehouses = new Set(lines.map((line) => line.warehouseId));
     const [only] = warehouses;
     this.props = {

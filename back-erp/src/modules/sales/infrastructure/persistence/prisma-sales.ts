@@ -31,6 +31,7 @@ import {
   type PaymentData,
   type SalesChannel,
   SalesOrder,
+  type SalesOrderProps,
   type SalesOrderStatus,
   type ShippingChoice,
   type ShipTo,
@@ -58,7 +59,7 @@ const orderInclude = {
 type OrderRow = Prisma.SalesOrderGetPayload<{ include: typeof orderInclude }>;
 
 function toAggregate(row: OrderRow): SalesOrder {
-  // Pedidos del e-commerce: siempre con referencia, aprobación y estados de este flujo.
+  // Pedidos del e-commerce y de venta directa: siempre con referencia (pedido o cotización).
   return SalesOrder.restore({
     id: row.id,
     number: row.number,
@@ -70,8 +71,12 @@ function toAggregate(row: OrderRow): SalesOrder {
     invoiceKind: row.invoiceKind,
     buyer: row.invoiceData as unknown as BuyerData,
     shipTo: row.shipToAddress as unknown as ShipTo,
-    shipping: row.shipping as unknown as ShippingChoice,
-    payment: row.payment as unknown as PaymentData,
+    shipping: row.shipping as unknown as ShippingChoice | null,
+    payment: row.payment as unknown as PaymentData | null,
+    customerId: row.customerId,
+    paymentTermsDays: row.paymentTermsDays,
+    salesRepUserId: row.salesRepUserId,
+    approvalRequestId: row.approvalRequestId,
     totals: {
       itemsSubtotalCents: Number(row.itemsSubtotalCents),
       discountCents: Number(row.discountCents),
@@ -120,12 +125,65 @@ async function writeHeader(db: Client, order: SalesOrder, expectedVersion: numbe
     data: {
       status: s.status,
       warehouseId: s.warehouseId,
+      approvedAt: s.approvedAt,
       cancelledAt: s.cancelledAt,
       cancelReason: s.cancelReason,
       version: s.version,
     },
   });
   if (updated.count === 0) throw new ConcurrencyConflictError('SalesOrder', s.id);
+}
+
+const nullableJson = (value: unknown) => (value === null ? Prisma.DbNull : json(value));
+
+/** Fila del pedido con sus líneas (el cliente ya resuelto). */
+export function orderData(s: SalesOrderProps, customerId: string): Prisma.SalesOrderUncheckedCreateInput {
+  return {
+    id: s.id,
+    number: s.number,
+    channel: s.channel,
+    externalReference: s.externalReference,
+    customerId,
+    status: s.status,
+    currency: s.currency,
+    invoiceKind: s.invoiceKind,
+    paymentTermsDays: s.paymentTermsDays,
+    salesRepUserId: s.salesRepUserId,
+    approvalRequestId: s.approvalRequestId,
+    shipToAddress: json(s.shipTo),
+    invoiceData: json(s.buyer),
+    shipping: nullableJson(s.shipping),
+    payment: nullableJson(s.payment),
+    itemsSubtotalCents: BigInt(s.totals.itemsSubtotalCents),
+    discountCents: BigInt(s.totals.discountCents),
+    shippingCents: BigInt(s.totals.shippingCents),
+    taxCents: BigInt(s.totals.taxCents),
+    totalCents: BigInt(s.totals.totalCents),
+    placedAt: s.placedAt,
+    approvedAt: s.approvedAt,
+    version: s.version,
+    lines: {
+      createMany: {
+        data: s.lines.map((line) => ({
+          id: line.id,
+          lineNumber: line.lineNumber,
+          externalLineId: line.externalLineId,
+          variantId: line.variantId,
+          sku: line.sku,
+          description: line.description,
+          quantity: new Prisma.Decimal(line.quantity),
+          unitPriceCents: BigInt(line.unitPriceCents),
+          discountCents: BigInt(line.discountCents),
+          totalCents: BigInt(line.totalCents),
+          taxCategory: line.taxCategory,
+          taxCents: BigInt(line.taxCents),
+          isGift: line.isGift,
+          referenceUnitPriceCents:
+            line.referenceUnitPriceCents === null ? null : BigInt(line.referenceUnitPriceCents),
+        })),
+      },
+    },
+  };
 }
 
 @Injectable()
@@ -143,6 +201,7 @@ export class PrismaSalesOrderRepository implements SalesOrderRepository {
     return load(this.prisma, { channel_externalReference: { channel, externalReference } });
   }
 
+  /** Pedido del e-commerce (los de venta directa los crea `PrismaQuoteConversion`). */
   async create(order: SalesOrder): Promise<boolean> {
     const s = order.snapshot();
     const buyer = s.buyer;
@@ -182,51 +241,7 @@ export class PrismaSalesOrderRepository implements SalesOrderRepository {
           where: { id: customer.id, status: 'anonymized' },
           data: { status: 'active', anonymizedAt: null },
         });
-        await tx.salesOrder.create({
-          data: {
-            id: s.id,
-            number: s.number,
-            channel: s.channel,
-            externalReference: s.externalReference,
-            customerId: customer.id,
-            status: s.status,
-            currency: s.currency,
-            invoiceKind: s.invoiceKind,
-            shipToAddress: json(s.shipTo),
-            invoiceData: json(s.buyer),
-            shipping: json(s.shipping),
-            payment: json(s.payment),
-            itemsSubtotalCents: BigInt(s.totals.itemsSubtotalCents),
-            discountCents: BigInt(s.totals.discountCents),
-            shippingCents: BigInt(s.totals.shippingCents),
-            taxCents: BigInt(s.totals.taxCents),
-            totalCents: BigInt(s.totals.totalCents),
-            placedAt: s.placedAt,
-            approvedAt: s.approvedAt,
-            version: s.version,
-            lines: {
-              createMany: {
-                data: s.lines.map((line) => ({
-                  id: line.id,
-                  lineNumber: line.lineNumber,
-                  externalLineId: line.externalLineId,
-                  variantId: line.variantId,
-                  sku: line.sku,
-                  description: line.description,
-                  quantity: new Prisma.Decimal(line.quantity),
-                  unitPriceCents: BigInt(line.unitPriceCents),
-                  discountCents: BigInt(line.discountCents),
-                  totalCents: BigInt(line.totalCents),
-                  taxCategory: line.taxCategory,
-                  taxCents: BigInt(line.taxCents),
-                  isGift: line.isGift,
-                  referenceUnitPriceCents:
-                    line.referenceUnitPriceCents === null ? null : BigInt(line.referenceUnitPriceCents),
-                })),
-              },
-            },
-          },
-        });
+        await tx.salesOrder.create({ data: orderData(s, customer.id) });
       });
       return true;
     } catch (error) {
@@ -406,8 +421,8 @@ export class PrismaSalesFulfillment implements SalesFulfillment {
           : { id: carrier.id, code: carrier.snapshot().code, name: carrier.snapshot().name },
       trackingNumber: input.trackingNumber,
       trackingUrl: input.trackingUrl ?? carrier?.trackingUrl(input.trackingNumber) ?? null,
-      estimatedFrom: s.shipping.estimatedFrom,
-      estimatedTo: s.shipping.estimatedTo,
+      estimatedFrom: s.shipping?.estimatedFrom ?? null,
+      estimatedTo: s.shipping?.estimatedTo ?? null,
       items: lines.map((line) => ({
         salesOrderLineId: line.id,
         externalLineId: line.externalLineId,

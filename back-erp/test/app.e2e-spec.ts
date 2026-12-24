@@ -6468,6 +6468,490 @@ describe('ERP API (e2e con PostgreSQL real)', () => {
     });
   });
 
+  describe('venta directa B2B (clientes con crédito, cotizaciones y pedidos VD)', () => {
+    const prisma = () => app.get(PrismaService);
+    const admin = () => ({ Authorization: `Bearer ${adminToken}` });
+    const sales = () => ({ Authorization: `Bearer ${salesToken}` });
+    let managerToken = '';
+    const manager = () => ({ Authorization: `Bearer ${managerToken}` });
+    const RUC = '20100070970';
+    let variantId = '';
+    let warehouseId = '';
+    let customerId = '';
+    let firstOrder = { id: '', version: 0 };
+    const shipTo = {
+      recipientName: 'Almacén Andina',
+      phone: '987654321',
+      ubigeoCode: '150131',
+      addressLine1: 'Av. Industrial 450',
+    };
+
+    async function eventually<T>(read: () => Promise<T>, done: (value: T) => boolean): Promise<T> {
+      for (let attempt = 0; attempt < 50; attempt += 1) {
+        const value = await read();
+        if (done(value)) return value;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      return read();
+    }
+    const customerOf = async () =>
+      (await http().get(`/api/v1/sales/customers/${customerId}`).set(sales()).expect(200)).body;
+    const quoteOf = async (id: string) =>
+      (await http().get(`/api/v1/sales/quotes/${id}`).set(sales()).expect(200)).body;
+    const orderOf = async (id: string) =>
+      (await http().get(`/api/v1/sales/orders/${id}`).set(sales()).expect(200)).body;
+    const decide = (id: string, decision: 'approve' | 'reject', who = manager(), comment?: string) =>
+      http()
+        .post(`/api/v1/approvals/requests/${id}/${decision}`)
+        .set(who)
+        .send({ version: 0, ...(comment === undefined ? {} : { comment }) })
+        .expect(200);
+
+    it('prepara un SKU con precio y stock en un almacén que no vende en línea', async () => {
+      managerToken = (
+        await http()
+          .post('/api/v1/auth/login')
+          .send({ email: 'gerente@empresa.pe', password: 'el condor pasa por el valle' })
+          .expect(200)
+      ).body.accessToken;
+      const product = await http()
+        .post('/api/v1/products')
+        .set(admin())
+        .send({ name: 'Caja de polos B2B', kind: 'simple', variants: [{ sku: 'B2B-CAJA-1' }] })
+        .expect(201);
+      variantId = product.body.variantIds[0];
+      await http()
+        .put(`/api/v1/variants/${variantId}/price`)
+        .set(admin())
+        .send({ priceCents: 11_800, minimumPriceCents: 9_000, reason: 'Precio mayorista' })
+        .expect(200);
+      const warehouse = await http()
+        .post('/api/v1/inventory/warehouses')
+        .set(admin())
+        .send({
+          code: 'B2B01',
+          name: 'Almacén mayorista',
+          kind: 'central',
+          sellsOnline: false,
+          onlineBufferUnits: 0,
+          priority: 1,
+          isActive: true,
+        })
+        .expect(201);
+      warehouseId = warehouse.body.id;
+      await http()
+        .post('/api/v1/inventory/documents')
+        .set(admin())
+        .send({
+          type: 'initial_balance',
+          warehouseId,
+          reference: 'Apertura B2B',
+          lines: [{ variantId, quantity: 20, unitCostCents: 5_000 }],
+        })
+        .expect(201);
+    });
+
+    it('el cliente B2C con RUC de la tienda pasa a B2B conservando su id', async () => {
+      const b2c = await prisma().customer.findUniqueOrThrow({
+        where: { documentType_documentNumber: { documentType: 'ruc', documentNumber: RUC } },
+      });
+      expect(b2c.kind).toBe('b2c');
+      const body = {
+        documentNumber: RUC,
+        legalName: 'Distribuidora Andina S.A.C.',
+        fiscalAddress: 'Av. Arequipa 1234, Lima',
+        ubigeoCode: '150101',
+        email: 'compras@andina.pe',
+        contacts: [{ name: 'Lucía Ramos', role: 'Compras', email: 'lucia@andina.pe' }],
+      };
+      await http().post('/api/v1/sales/customers').set(manager()).send(body).expect(403);
+      const created = await http().post('/api/v1/sales/customers').set(sales()).send(body).expect(201);
+      expect(created.body).toEqual({ id: b2c.id, version: b2c.version + 1, upgraded: true });
+      customerId = created.body.id;
+      const repeated = await http().post('/api/v1/sales/customers').set(sales()).send(body).expect(409);
+      expect(repeated.body.code).toBe('sales.customer_exists');
+      const invalid = await http()
+        .post('/api/v1/sales/customers')
+        .set(sales())
+        .send({ ...body, documentNumber: '20100070971' })
+        .expect(422);
+      expect(invalid.body.code).toBe('ruc.invalid_check_digit');
+
+      const list = await http().get('/api/v1/sales/customers?q=andina').set(sales()).expect(200);
+      expect(list.body).toMatchObject({
+        total: 1,
+        items: [{ id: customerId, status: 'active', creditStatus: null, paymentTermsDays: 0 }],
+      });
+      expect(await customerOf()).toMatchObject({
+        legalName: 'Distribuidora Andina S.A.C.',
+        contacts: [{ name: 'Lucía Ramos', isPrimary: true }],
+        creditUse: { exposureCents: 0, availableCents: 0 },
+      });
+    });
+
+    it('la línea de crédito rige cuando la aprueba admin', async () => {
+      const { version } = await customerOf();
+      const requested = await http()
+        .post(`/api/v1/sales/customers/${customerId}/credit-requests`)
+        .set(sales())
+        .send({ version, limitCents: 50_000, termsDays: 30, notes: 'Cliente de la tienda desde 2025' })
+        .expect(200);
+      expect(requested.body).toMatchObject({ approvalStatus: 'pending' });
+      const pending = await customerOf();
+      expect(pending.credit).toMatchObject({ status: 'pending', request: { limitCents: 50_000 } });
+      await http()
+        .post(`/api/v1/approvals/requests/${requested.body.approvalRequestId}/approve`)
+        .set(manager())
+        .send({ version: 0 })
+        .expect(403);
+      await decide(requested.body.approvalRequestId, 'approve', admin());
+      const active = await eventually(customerOf, (body) => body.credit?.status === 'active');
+      expect(active).toMatchObject({
+        credit: { status: 'active', limitCents: 50_000, termsDays: 30, request: null },
+        creditUse: { availableCents: 50_000 },
+      });
+      const row = await prisma().customer.findUniqueOrThrow({ where: { id: customerId } });
+      expect(row).toMatchObject({ kind: 'b2b', paymentTermsDays: 30 });
+    });
+
+    it('la cotización con 20 % de descuento la aprueba el gerente antes de enviarse', async () => {
+      const created = await http()
+        .post('/api/v1/sales/quotes')
+        .set(sales())
+        .send({
+          customerId,
+          lines: [{ variantId, quantity: 3, discountPercent: 20 }],
+          terms: 'Entrega en 3 días',
+        })
+        .expect(201);
+      expect(created.body.number).toMatch(/^COT-\d{6}$/);
+      const quote = await quoteOf(created.body.id);
+      expect(quote).toMatchObject({
+        status: 'draft',
+        customerDocument: RUC,
+        totals: { subtotalCents: 35_400, discountCents: 7_080, totalCents: 28_320, taxCents: 4_320 },
+        lines: [{ sku: 'B2B-CAJA-1', unitPriceCents: 9_440, belowMinimum: false }],
+      });
+      const submitted = await http()
+        .post(`/api/v1/sales/quotes/${created.body.id}/submit`)
+        .set(sales())
+        .send({ version: 0 })
+        .expect(200);
+      expect(submitted.body.status).toBe('pending_approval');
+      const edit = await http()
+        .put(`/api/v1/sales/quotes/${created.body.id}`)
+        .set(sales())
+        .send({ version: 1, lines: [{ variantId, quantity: 1 }] })
+        .expect(409);
+      expect(edit.body.code).toBe('sales.invalid_quote_status');
+      await decide(submitted.body.approvalRequestId, 'approve');
+      const sent = await eventually(
+        () => quoteOf(created.body.id),
+        (body) => body.status === 'sent',
+      );
+
+      const accepted = await http()
+        .post(`/api/v1/sales/quotes/${created.body.id}/accept`)
+        .set(sales())
+        .send({ version: sent.version, shipTo })
+        .expect(200);
+      expect(accepted.body).toMatchObject({
+        salesOrderNumber: expect.stringMatching(/^VD-\d{6}$/),
+        status: 'in_fulfillment',
+        creditHoldReasons: [],
+        pendingLines: 0,
+      });
+      firstOrder = { id: accepted.body.salesOrderId, version: accepted.body.orderVersion };
+      expect((await quoteOf(created.body.id)).status).toBe('accepted');
+      await http()
+        .post(`/api/v1/sales/quotes/${created.body.id}/accept`)
+        .set(sales())
+        .send({ version: accepted.body.quoteVersion, shipTo })
+        .expect(409);
+      const reservation = await prisma().stockReservation.findFirstOrThrow({
+        where: { externalOrderId: created.body.id },
+      });
+      expect(reservation).toMatchObject({ channel: 'b2b', status: 'allocated', warehouseId });
+      const order = await orderOf(firstOrder.id);
+      expect(order).toMatchObject({
+        channel: 'b2b',
+        status: 'in_fulfillment',
+        totals: { totalCents: 28_320 },
+      });
+    });
+
+    it('lo que supera el límite queda retenido y el gerente lo rechaza', async () => {
+      const created = await http()
+        .post('/api/v1/sales/quotes')
+        .set(sales())
+        .send({ customerId, lines: [{ variantId, quantity: 3 }] })
+        .expect(201);
+      const submitted = await http()
+        .post(`/api/v1/sales/quotes/${created.body.id}/submit`)
+        .set(sales())
+        .send({ version: 0 })
+        .expect(200);
+      expect(submitted.body.status).toBe('sent');
+      const bad = await http()
+        .post(`/api/v1/sales/quotes/${created.body.id}/accept`)
+        .set(sales())
+        .send({ version: 1, shipTo: { ...shipTo, ubigeoCode: '999999' } })
+        .expect(422);
+      expect(bad.body.code).toBe('sales.ubigeo_not_found');
+      const held = await http()
+        .post(`/api/v1/sales/quotes/${created.body.id}/accept`)
+        .set(sales())
+        .send({ version: 1, shipTo })
+        .expect(200);
+      expect(held.body).toMatchObject({ status: 'credit_hold', creditHoldReasons: ['over_limit'] });
+      const cancel = await http()
+        .post(`/api/v1/sales/orders/${held.body.salesOrderId}/cancel`)
+        .set(sales())
+        .send({ version: held.body.orderVersion, reason: 'Ya no lo quiere' })
+        .expect(409);
+      expect(cancel.body.code).toBe('sales.credit_hold_pending');
+      await decide(held.body.approvalRequestId, 'reject', manager(), 'Primero que pague lo anterior');
+      const rejected = await eventually(
+        () => orderOf(held.body.salesOrderId),
+        (body) => body.status === 'rejected',
+      );
+      expect(rejected.cancelReason).toContain('Primero que pague');
+      expect(await prisma().stockReservation.count({ where: { externalOrderId: created.body.id } })).toBe(0);
+    });
+
+    it('el cliente rechaza una cotización y la anulación del pedido libera su stock', async () => {
+      const created = await http()
+        .post('/api/v1/sales/quotes')
+        .set(sales())
+        .send({ customerId, lines: [{ variantId, quantity: 1 }] })
+        .expect(201);
+      await http()
+        .post(`/api/v1/sales/quotes/${created.body.id}/submit`)
+        .set(sales())
+        .send({ version: 0 })
+        .expect(200);
+      await http()
+        .post(`/api/v1/sales/quotes/${created.body.id}/reject`)
+        .set(sales())
+        .send({ version: 1, reason: 'Compró a otro proveedor' })
+        .expect(200);
+      expect(await quoteOf(created.body.id)).toMatchObject({
+        status: 'rejected',
+        statusReason: 'Compró a otro proveedor',
+      });
+      const list = await http()
+        .get(`/api/v1/sales/quotes?customerId=${customerId}&status=rejected`)
+        .set(sales())
+        .expect(200);
+      expect(list.body.total).toBe(1);
+
+      const cancelled = await http()
+        .post(`/api/v1/sales/orders/${firstOrder.id}/cancel`)
+        .set(sales())
+        .send({ version: firstOrder.version, reason: 'Cambió de fecha' })
+        .expect(200);
+      expect((await orderOf(firstOrder.id)).status).toBe('cancelled');
+      const reservation = await prisma().stockReservation.findFirstOrThrow({
+        where: { salesOrderLine: { salesOrderId: firstOrder.id } },
+      });
+      expect(reservation.status).toBe('released');
+      await http()
+        .post(`/api/v1/sales/orders/${firstOrder.id}/cancel`)
+        .set(sales())
+        .send({ version: cancelled.body.version, reason: 'Otra vez' })
+        .expect(409);
+      expect((await customerOf()).creditUse.exposureCents).toBe(0);
+    });
+
+    it('un cliente nuevo con lista mayorista sin IGV y vendedor asignado', async () => {
+      const rep = (await http().get('/api/v1/auth/me').set(sales()).expect(200)).body.id as string;
+      const list = await prisma().priceList.create({
+        data: { code: 'MAYORISTA', name: 'Mayorista', pricesIncludeTax: false },
+      });
+      await prisma().priceListEntry.createMany({
+        data: [
+          { priceListId: list.id, variantId, minQuantity: 1, priceCents: 8_000n, minimumPriceCents: 6_000n },
+          { priceListId: list.id, variantId, minQuantity: 10, priceCents: 7_000n, minimumPriceCents: 6_000n },
+        ],
+      });
+      const body = {
+        documentNumber: '20131312955',
+        legalName: 'Comercial Sur E.I.R.L.',
+        fiscalAddress: 'Calle Mercaderes 120, Arequipa',
+        ubigeoCode: '040101',
+        phone: '054221100',
+        isWithholdingAgent: true,
+        priceListId: list.id,
+        salesRepUserId: rep,
+        contacts: [
+          { name: 'Pagos Sur', role: 'Tesorería', email: 'pagos@sur.pe' },
+          { name: 'Ana Torres', role: 'Compras', phone: '999111222', isPrimary: true },
+        ],
+      };
+      const missingList = await http()
+        .post('/api/v1/sales/customers')
+        .set(sales())
+        .send({ ...body, priceListId: '00000000-0000-7000-8000-00000000abcd' })
+        .expect(422);
+      expect(missingList.body.code).toBe('sales.price_list_not_found');
+      const missingRep = await http()
+        .post('/api/v1/sales/customers')
+        .set(sales())
+        .send({ ...body, salesRepUserId: '00000000-0000-7000-8000-00000000abcd' })
+        .expect(422);
+      expect(missingRep.body.code).toBe('sales.sales_rep_not_found');
+      const created = await http().post('/api/v1/sales/customers').set(sales()).send(body).expect(201);
+      expect(created.body).toMatchObject({ version: 0, upgraded: false });
+      const id = created.body.id as string;
+      const updated = await http()
+        .put(`/api/v1/sales/customers/${id}`)
+        .set(sales())
+        .send({
+          ...body,
+          documentNumber: undefined,
+          version: 0,
+          email: 'compras@sur.pe',
+          contacts: [body.contacts[1]],
+        })
+        .expect(200);
+      const detail = (await http().get(`/api/v1/sales/customers/${id}`).set(sales()).expect(200)).body;
+      expect(detail).toMatchObject({
+        version: updated.body.version,
+        email: 'compras@sur.pe',
+        isWithholdingAgent: true,
+        priceListId: list.id,
+        salesRepUserId: rep,
+        contacts: [{ name: 'Ana Torres', isPrimary: true }],
+        credit: null,
+      });
+      const suspend = await http()
+        .post(`/api/v1/sales/customers/${id}/credit/suspend`)
+        .set(sales())
+        .send({ version: detail.version })
+        .expect(409);
+      expect(suspend.body.code).toBe('sales.credit_not_active');
+      const active = await http()
+        .get('/api/v1/sales/customers?status=active&q=20131312955')
+        .set(sales())
+        .expect(200);
+      expect(active.body).toMatchObject({ total: 1, items: [{ id, creditStatus: null }] });
+
+      const quote = await http()
+        .post('/api/v1/sales/quotes')
+        .set(sales())
+        .send({ customerId: id, lines: [{ variantId, quantity: 2 }], validUntil: '2099-01-01' })
+        .expect(422);
+      expect(quote.body).toMatchObject({ code: 'sales.invalid_quote', details: { field: 'validUntil' } });
+      const draft = await http()
+        .post('/api/v1/sales/quotes')
+        .set(sales())
+        .send({ customerId: id, lines: [{ variantId, quantity: 2 }] })
+        .expect(201);
+      expect((await quoteOf(draft.body.id)).lines[0]).toMatchObject({
+        listUnitPriceCents: 9_440,
+        unitPriceCents: 9_440,
+      });
+      const repriced = await http()
+        .put(`/api/v1/sales/quotes/${draft.body.id}`)
+        .set(sales())
+        .send({
+          version: 0,
+          lines: [{ variantId, quantity: 10, description: 'Caja x 10' }],
+          terms: 'Crédito no',
+        })
+        .expect(200);
+      const view = await quoteOf(draft.body.id);
+      expect(view).toMatchObject({
+        version: repriced.body.version,
+        salesRepUserId: rep,
+        terms: 'Crédito no',
+        lines: [{ description: 'Caja x 10', quantity: 10, listUnitPriceCents: 8_260, totalCents: 82_600 }],
+      });
+      const drafts = await http()
+        .get(`/api/v1/sales/quotes?status=draft&q=${view.number as string}`)
+        .set(sales())
+        .expect(200);
+      expect(drafts.body).toMatchObject({
+        total: 1,
+        items: [{ id: draft.body.id, customerName: 'Comercial Sur E.I.R.L.' }],
+      });
+      const sent = await http()
+        .get(`/api/v1/sales/quotes?status=sent&customerId=${id}`)
+        .set(sales())
+        .expect(200);
+      expect(sent.body.total).toBe(0);
+      const expired = await http().get(`/api/v1/sales/quotes?status=expired&q=sur`).set(sales()).expect(200);
+      expect(expired.body.total).toBe(0);
+    });
+
+    it('consultas sin filtros, 404, crédito rechazado y SKU sin precio', async () => {
+      const all = await http().get('/api/v1/sales/customers').set(sales()).expect(200);
+      expect(all.body.total).toBe(2);
+      const andina = all.body.items.find((item: { id: string }) => item.id === customerId);
+      expect(andina).toMatchObject({ creditStatus: 'active', creditLimitCents: 50_000 });
+      expect((await http().get('/api/v1/sales/quotes').set(sales()).expect(200)).body.total).toBe(4);
+      await http()
+        .get('/api/v1/sales/customers/00000000-0000-7000-8000-00000000abcd')
+        .set(sales())
+        .expect(404);
+      await http().get('/api/v1/sales/quotes/00000000-0000-7000-8000-00000000abcd').set(sales()).expect(404);
+
+      const sur = all.body.items.find((item: { id: string }) => item.id !== customerId) as { id: string };
+      const { version } = (await http().get(`/api/v1/sales/customers/${sur.id}`).set(sales()).expect(200))
+        .body;
+      const requested = await http()
+        .post(`/api/v1/sales/customers/${sur.id}/credit-requests`)
+        .set(sales())
+        .send({ version, limitCents: 200_000, termsDays: 60, reviewOn: '2027-06-30' })
+        .expect(200);
+      const pending = (await http().get(`/api/v1/sales/customers/${sur.id}`).set(sales()).expect(200)).body;
+      expect(pending.credit).toMatchObject({
+        status: 'pending',
+        reviewOn: '2027-06-30',
+        request: { termsDays: 60 },
+      });
+      await decide(requested.body.approvalRequestId, 'reject', admin(), 'Sin historial de pagos');
+      const rejected = await eventually(
+        async () => (await http().get(`/api/v1/sales/customers/${sur.id}`).set(sales()).expect(200)).body,
+        (body) => body.credit?.status === 'rejected',
+      );
+      expect(rejected.credit).toMatchObject({ status: 'rejected', request: null });
+
+      const product = await http()
+        .post('/api/v1/products')
+        .set(admin())
+        .send({ name: 'Muestra sin precio', kind: 'simple', variants: [{ sku: 'B2B-SINPRECIO' }] })
+        .expect(201);
+      const noPrice = await http()
+        .post('/api/v1/sales/quotes')
+        .set(sales())
+        .send({ customerId: sur.id, lines: [{ variantId: product.body.variantIds[0], quantity: 1 }] })
+        .expect(422);
+      expect(noPrice.body.code).toBe('sales.variant_without_price');
+    });
+
+    it('bloquea al cliente y vence las cotizaciones por Cron', async () => {
+      const { version } = await customerOf();
+      await http()
+        .post(`/api/v1/sales/customers/${customerId}/block`)
+        .set(sales())
+        .send({ version, blocked: true })
+        .expect(200);
+      const blocked = await http()
+        .post('/api/v1/sales/quotes')
+        .set(sales())
+        .send({ customerId, lines: [{ variantId, quantity: 1 }] })
+        .expect(422);
+      expect(blocked.body.code).toBe('sales.customer_blocked');
+      await http().get('/api/v1/internal/sales/quotes/expire').expect(401);
+      const expired = await http()
+        .get('/api/v1/internal/sales/quotes/expire')
+        .set({ Authorization: `Bearer ${CRON_SECRET}` })
+        .expect(200);
+      expect(expired.body).toEqual({ expired: 0 });
+    });
+  });
+
   describe('límite por IP', () => {
     it('bloquea el login del personal tras 10 intentos desde la misma IP (la que informa el BFF)', async () => {
       const tryLogin = (ip: string, secret = BFF_PROXY_SECRET) =>

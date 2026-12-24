@@ -25,7 +25,7 @@ export interface AllocationSummary {
  * Pide a inventario almacén para las líneas pendientes (doc 13 §7.1) y lo anota en el pedido.
  * true si cambió algo.
  */
-async function allocate(
+export async function allocate(
   order: SalesOrder,
   commandBus: CommandBus,
   repository: SalesOrderRepository,
@@ -43,6 +43,7 @@ async function allocate(
         quantity: line.quantity,
       })),
       s.shipTo.ubigeoCode,
+      s.channel === 'b2b' ? 'b2b' : 'ecommerce',
     ),
   );
   const version = order.version;
@@ -142,7 +143,7 @@ export class AllocateSalesOrderHandler implements ICommandHandler<
   async execute({ orderId }: AllocateSalesOrderCommand): Promise<Result<AllocationSummary, DomainError>> {
     const order = await this.orders.findById(orderId);
     if (order === null) return notFound();
-    if (order.status === 'cancelled') {
+    if (order.status === 'cancelled' || order.status === 'rejected') {
       return err(DomainError.conflict('sales.order_cancelled', 'El pedido está anulado'));
     }
     await allocate(order, this.commandBus, this.orders);

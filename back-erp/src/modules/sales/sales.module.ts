@@ -1,6 +1,30 @@
 import { Module } from '@nestjs/common';
 import { CqrsModule } from '@nestjs/cqrs';
 import { InventoryModule } from '../inventory/inventory.module';
+import {
+  AcceptQuoteHandler,
+  CancelB2bOrderHandler,
+  CreateB2bCustomerHandler,
+  CreateQuoteHandler,
+  ExpireQuotesHandler,
+  RejectQuoteHandler,
+  RequestCustomerCreditHandler,
+  SalesApprovalReactor,
+  SetB2bCustomerBlockedHandler,
+  SubmitQuoteHandler,
+  SuspendCustomerCreditHandler,
+  UpdateB2bCustomerHandler,
+  UpdateQuoteHandler,
+} from './application/b2b-commands';
+import {
+  B2B_CUSTOMER_REPOSITORY,
+  B2B_DIRECTORY,
+  B2B_READ_MODEL,
+  CREDIT_LEDGER,
+  QUOTE_CONVERSION,
+  QUOTE_REPOSITORY,
+} from './application/b2b-ports';
+import { GetB2bCustomerHandler, GetQuoteHandler } from './application/b2b-queries';
 import { CustomerPrivacyEvents, SALES_PRIVACY } from './application/customer-privacy';
 import { SALES_FULFILLMENT, SHIPMENT_TRACKING } from './application/ports';
 import { SALES_READ_MODEL } from './application/queries';
@@ -16,7 +40,16 @@ import {
   UpdateCarrierHandler,
 } from './application/shipment-commands';
 import { CARRIER_REPOSITORY, SALES_ORDER_REPOSITORY } from './domain/repositories';
+import { B2bController, SalesMaintenanceController } from './infrastructure/http/b2b.controller';
 import { SalesController } from './infrastructure/http/sales.controller';
+import {
+  PrismaB2bCustomerRepository,
+  PrismaB2bDirectory,
+  PrismaB2bReadModel,
+  PrismaCreditLedger,
+  PrismaQuoteConversion,
+  PrismaQuoteRepository,
+} from './infrastructure/persistence/prisma-b2b';
 import { PrismaSalesReadModel } from './infrastructure/persistence/prisma-sales-read-model';
 import {
   PrismaCarrierRepository,
@@ -29,13 +62,14 @@ import { PrismaSalesPrivacy } from './infrastructure/persistence/prisma-sales-pr
 /**
  * Ventas (doc 15): pedidos de venta del e-commerce creados con `OrderPaid`, asignados a almacén
  * por inventario y despachados con la salida por venta; la entrega se registra a mano y ambos
- * hitos se publican a la tienda (`ShipmentDispatched`/`ShipmentDelivered`). Cotizaciones, B2B y
- * crédito llegan en la fase 5. El comprobante lo emite `billing` con el mismo `OrderPaid`.
+ * hitos se publican a la tienda (`ShipmentDispatched`/`ShipmentDelivered`). Venta directa B2B:
+ * clientes con crédito aprobado, cotizaciones y pedidos `VD-` con control de crédito (doc 15 §2–§4).
+ * El comprobante lo emite `billing` con el mismo `OrderPaid`.
  * `CustomerAnonymized` (derecho de cancelación en la tienda) anonimiza lo no fiscal.
  */
 @Module({
   imports: [CqrsModule, InventoryModule],
-  controllers: [SalesController],
+  controllers: [SalesController, B2bController, SalesMaintenanceController],
   providers: [
     SalesOrderEvents,
     CustomerPrivacyEvents,
@@ -51,6 +85,27 @@ import { PrismaSalesPrivacy } from './infrastructure/persistence/prisma-sales-pr
     { provide: SALES_FULFILLMENT, useClass: PrismaSalesFulfillment },
     { provide: SALES_READ_MODEL, useClass: PrismaSalesReadModel },
     { provide: SALES_PRIVACY, useClass: PrismaSalesPrivacy },
+    CreateB2bCustomerHandler,
+    UpdateB2bCustomerHandler,
+    SetB2bCustomerBlockedHandler,
+    RequestCustomerCreditHandler,
+    SuspendCustomerCreditHandler,
+    CreateQuoteHandler,
+    UpdateQuoteHandler,
+    SubmitQuoteHandler,
+    RejectQuoteHandler,
+    AcceptQuoteHandler,
+    ExpireQuotesHandler,
+    CancelB2bOrderHandler,
+    SalesApprovalReactor,
+    GetB2bCustomerHandler,
+    GetQuoteHandler,
+    { provide: B2B_CUSTOMER_REPOSITORY, useClass: PrismaB2bCustomerRepository },
+    { provide: QUOTE_REPOSITORY, useClass: PrismaQuoteRepository },
+    { provide: B2B_DIRECTORY, useClass: PrismaB2bDirectory },
+    { provide: CREDIT_LEDGER, useClass: PrismaCreditLedger },
+    { provide: QUOTE_CONVERSION, useClass: PrismaQuoteConversion },
+    { provide: B2B_READ_MODEL, useClass: PrismaB2bReadModel },
   ],
   exports: [SalesOrderEvents, CustomerPrivacyEvents, SALES_ORDER_REPOSITORY],
 })

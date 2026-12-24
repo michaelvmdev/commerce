@@ -392,9 +392,11 @@ export class SalesBillableOrders implements BillableOrders {
     const order = await this.orders.findByExternal('ecommerce', orderId);
     if (order === null) return null;
     const s = order.snapshot();
+    // Un pedido de la tienda siempre trae su envío (aunque sea gratis).
+    const shipping = s.shipping ?? { methodName: 'Envío', priceCents: 0, discountCents: 0 };
     return {
       salesOrderId: s.id,
-      channel: s.channel,
+      channel: 'ecommerce',
       externalOrderId: s.externalReference,
       currency: s.currency,
       invoiceKind: s.invoiceKind,
@@ -406,9 +408,9 @@ export class SalesBillableOrders implements BillableOrders {
         email: s.buyer.email,
       },
       shipping: {
-        methodName: s.shipping.methodName,
-        priceCents: s.shipping.priceCents,
-        discountCents: s.shipping.discountCents,
+        methodName: shipping.methodName,
+        priceCents: shipping.priceCents,
+        discountCents: shipping.discountCents,
       },
       taxCents: s.totals.taxCents,
       lines: s.lines.map((line) => ({

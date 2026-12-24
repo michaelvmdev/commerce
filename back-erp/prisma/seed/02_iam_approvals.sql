@@ -152,6 +152,7 @@ FROM (VALUES
   ('inventory_adjustment',  'Ajuste de inventario',              '{}',                          '[{"level":1,"roles":["manager","admin"]}]', false, 10),
   ('sales_discount',        'Descuento B2B mayor a 15 %',        '{"minDiscountPercent": 15}',  '[{"level":1,"roles":["manager","admin"]}]', false, 10),
   ('customer_credit',       'Límite de crédito B2B',             '{}',                          '[{"level":1,"roles":["admin"]}]',           false, 10),
+  ('sales_order_credit',    'Pedido B2B sobre el crédito',       '{}',                          '[{"level":1,"roles":["manager","admin"]}]', false, 10),
   ('write_off',             'Castigo de cuenta por cobrar',      '{}',                          '[{"level":1,"roles":["admin"]}]',           true,  10),
   ('ecommerce_promotion',   'Promoción con descuento > 30 %',    '{"minDiscountPercent": 30}',  '[{"level":1,"roles":["manager","admin"]}]', false, 10)
 ) AS v(document_type, name, conditions, levels, requires2fa, priority)

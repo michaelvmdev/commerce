@@ -38,8 +38,9 @@ Principio: **todos los canales terminan en el mismo modelo** de pedido de venta,
 
 - Cliente, líneas (SKU, cantidad, precio de lista, descuento, precio final), condiciones de pago y entrega, **validez** (ej. 15 días), notas.
 - **Descuentos con aprobación**: sobre un % o bajo un margen mínimo requieren aprobación (`manager`/`admin`), igual que la matriz de compras (doc 14 §4.3).
-- Estados: `draft` → `sent` → `accepted` (se convierte en pedido) · `rejected` · `expired`.
+- Estados: `draft` → `pending_approval` (solo si un descuento o un precio bajo el mínimo lo exige) → `sent` → `accepted` (se convierte en pedido) · `rejected` · `expired`. Rechazado el descuento, vuelve a `draft` con el motivo.
 - Métrica: tasa de conversión de cotizaciones.
+- *Implementación (fase 5):* `COT-000001`, precios con IGV de la lista del cliente o la `DEFAULT` (escala por cantidad mínima), IGV por línea, validez de 15 días por defecto (máx. 90) y aprobación `sales_discount` por el mayor % de descuento de las líneas (semilla: > 15 % `manager`/`admin`); una línea bajo el precio mínimo cuenta como descuento desconocido (siempre pide aprobación). El margen mínimo queda pendiente.
 
 ---
 
@@ -60,6 +61,8 @@ draft ──► pending_approval ──► approved ──► in_fulfillment ─
                 └──► credit_hold / rejected / cancelled                                            se cobra completo)
 ```
 Los pedidos e-commerce llegan ya **pagados y aprobados** (saltan los controles de crédito).
+
+*Implementación (fase 5):* el pedido B2B (`VD-000001`) nace al **aceptar la cotización**, con el control de crédito de §4.2: al contado no se controla; con línea activa, exposición + pedido > límite (`over_limit`), deuda vencida hace más de `credit_overdue_grace_days` (`overdue`) o cliente en `credit_hold` dejan el pedido en `credit_hold` con la aprobación excepcional `sales_order_credit` (`manager`/`admin`): aprobada → `approved` y se pide almacén (cualquier almacén activo, no solo los que venden en línea); rechazada o retirada → `rejected`.
 
 ---
 
@@ -152,6 +155,8 @@ Sobrepagos o notas de crédito sobre comprobantes pagados → saldo aplicable a 
 | **Garantías** (opcional) | Carta fianza, letras, pagos adelantados |
 
 Empezar conservador: clientes nuevos al **contado** y crédito solo tras historial.
+
+*Implementación (fase 5):* la línea se pide con monto, plazo (15/30/60), fecha de revisión y sustento, y la aprueba `admin` (aprobación `customer_credit`); mientras se decide rige la anterior. Suspenderla devuelve al cliente al contado. Pendiente: validar RUC activo/habido en SUNAT y el bloqueo automático por cobranza (llega con las cuotas de §6).
 
 ---
 

@@ -10,6 +10,7 @@ import {
 import { INVENTORY_READ_MODEL } from './application/queries';
 import {
   AllocateOrderStockHandler,
+  ReleaseOrderStockHandler,
   ExpireReservationsHandler,
   InventoryOrderEvents,
   ReserveStockHandler,
@@ -48,6 +49,7 @@ import { PrismaInventoryReadModel } from './infrastructure/persistence/prisma-in
     ReserveStockHandler,
     ExpireReservationsHandler,
     AllocateOrderStockHandler,
+    ReleaseOrderStockHandler,
     InventoryOrderEvents,
     { provide: WAREHOUSE_REPOSITORY, useClass: PrismaWarehouseRepository },
     { provide: INVENTORY_DOCUMENT_REPOSITORY, useClass: PrismaInventoryDocumentRepository },

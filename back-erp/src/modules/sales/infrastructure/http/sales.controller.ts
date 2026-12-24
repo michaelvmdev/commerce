@@ -82,11 +82,13 @@ const SHIPMENT_STATUSES: readonly ShipmentStatus[] = [
 ];
 const HTTPS = { protocols: ['https'], require_protocol: true };
 const STATUSES: readonly SalesOrderStatus[] = [
+  'credit_hold',
   'approved',
   'in_fulfillment',
   'partially_shipped',
   'shipped',
   'cancelled',
+  'rejected',
 ];
 
 class SalesOrderQueryDto extends PaginationQueryDto {

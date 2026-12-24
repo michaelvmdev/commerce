@@ -80,6 +80,7 @@ INSERT INTO business_policies (id, key, value, valid_from, notes) VALUES
   (gen_random_uuid(), 'nps_min_days_between_surveys',    '90',                                  '2026-01-01', 'No re-encuestar antes'),
   (gen_random_uuid(), 'pending_payment_expiry_minutes',  '30',                                  '2026-01-01', 'Pedido sin pagar se cancela'),
   (gen_random_uuid(), 'dunning_default_policy',          '"DEFAULT"',                           '2026-01-01', 'Secuencia de cobranza B2B'),
+  (gen_random_uuid(), 'credit_overdue_grace_days',       '0',                                   '2026-01-01', 'B2B: días de atraso tolerados antes de retener un pedido por crédito'),
   (gen_random_uuid(), 'psp_settlement_days',             '7',                                   '2026-01-01', 'Culqi: días para liquidar un cargo antes de alertar'),
   (gen_random_uuid(), 'psp_deposit_days',                '3',                                   '2026-01-01', 'Culqi: días entre la liquidación y el depósito'),
   (gen_random_uuid(), 'detraction_deposit_business_days','5',                                   '2026-01-01', 'Detracción (comprador): día hábil del mes siguiente a la anotación')

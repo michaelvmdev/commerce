@@ -88,7 +88,30 @@ export class AllocateOrderStockCommand {
     readonly lines: readonly AllocationLineInput[],
     /** Ubigeo de entrega: decide la cercanía (doc 13 §7.1). */
     readonly destinationUbigeo: string | null,
+    /** `b2b`: pedido de venta directa (`orderId` = id de la cotización), desde cualquier almacén activo. */
+    readonly channel: 'ecommerce' | 'b2b' = 'ecommerce',
   ) {}
+}
+
+/** Libera las reservas de un pedido B2B anulado (las del e-commerce las libera `OrderCancelled`). */
+export class ReleaseOrderStockCommand {
+  constructor(
+    readonly orderId: string,
+    readonly reason: string,
+    readonly channel: 'ecommerce' | 'b2b',
+  ) {}
+}
+
+@CommandHandler(ReleaseOrderStockCommand)
+export class ReleaseOrderStockHandler implements ICommandHandler<ReleaseOrderStockCommand, boolean> {
+  constructor(
+    @Inject(RESERVATION_STORE) private readonly store: ReservationStore,
+    @Inject(CLOCK) private readonly clock: Clock,
+  ) {}
+
+  execute(command: ReleaseOrderStockCommand): Promise<boolean> {
+    return this.store.release(command.orderId, command.reason, this.clock.now(), command.channel);
+  }
 }
 
 /** Elige el almacén de cada línea de un pedido pagado y pasa su reserva a ese almacén. */
@@ -109,6 +132,7 @@ export class AllocateOrderStockHandler implements ICommandHandler<
       lines: command.lines,
       destinationUbigeo: command.destinationUbigeo,
       now: this.clock.now(),
+      channel: command.channel,
     });
   }
 }

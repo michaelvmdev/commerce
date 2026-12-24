@@ -589,6 +589,9 @@ const sumByVariant = (
 
 const CHANNEL = 'ecommerce';
 
+/** Canales con reservas: la tienda (reserva de red al pagar) y la venta directa B2B (solo asignación). */
+export type ReservationChannel = 'ecommerce' | 'b2b';
+
 @Injectable()
 export class PrismaReservationStore implements ReservationStore {
   constructor(
@@ -596,11 +599,15 @@ export class PrismaReservationStore implements ReservationStore {
     @Inject(ID_GENERATOR) private readonly ids: IdGenerator,
   ) {}
 
-  private async lockOrder(tx: Tx, orderId: string): Promise<ReservationLine[]> {
+  private async lockOrder(
+    tx: Tx,
+    orderId: string,
+    channel: ReservationChannel = CHANNEL,
+  ): Promise<ReservationLine[]> {
     const rows = await tx.$queryRaw<ReservationRow[]>`
       SELECT id, external_order_line_id, variant_id, quantity, status, expires_at, warehouse_id
       FROM stock_reservations
-      WHERE channel = ${CHANNEL} AND external_order_id = ${orderId}
+      WHERE channel = ${channel} AND external_order_id = ${orderId}
       ORDER BY external_order_line_id FOR UPDATE`;
     return rows.map(toLine);
   }
@@ -702,9 +709,14 @@ export class PrismaReservationStore implements ReservationStore {
     });
   }
 
-  async release(orderId: string, _reason: string, now: Date): Promise<boolean> {
+  async release(
+    orderId: string,
+    _reason: string,
+    now: Date,
+    channel: ReservationChannel = CHANNEL,
+  ): Promise<boolean> {
     return this.prisma.$transaction(async (tx) => {
-      const lines = planRelease(await this.lockOrder(tx, orderId));
+      const lines = planRelease(await this.lockOrder(tx, orderId, channel));
       if (lines.length === 0) return false;
       await this.free(tx, lines, 'released', 'order_cancelled', now);
       return true;
@@ -730,11 +742,15 @@ export class PrismaReservationStore implements ReservationStore {
     lines: readonly AllocationLineInput[];
     destinationUbigeo: string | null;
     now: Date;
+    channel?: ReservationChannel;
   }): Promise<AllocationOutcome> {
+    const channel = input.channel ?? CHANNEL;
+    // La tienda solo sale de los almacenes que venden online; la venta directa, de cualquiera activo.
+    const online = channel === 'ecommerce';
     return this.prisma.$transaction(async (tx) => {
       // 1. Reservas del pedido (las que ya tienen almacén solo se informan).
       const existing = new Map(
-        (await this.lockOrder(tx, input.orderId)).map((line) => [line.orderLineId, line]),
+        (await this.lockOrder(tx, input.orderId, channel)).map((line) => [line.orderLineId, line]),
       );
       const done: { orderLineId: string; warehouseId: string }[] = [];
       const todo: AllocationLineInput[] = [];
@@ -749,17 +765,17 @@ export class PrismaReservationStore implements ReservationStore {
       }
       if (todo.length === 0) return { allocated: done, pending: [], changed: false };
 
-      // 2. Stock libre por almacén elegible (activo y que vende online), bloqueado en orden.
+      // 2. Stock libre por almacén elegible, bloqueado en orden.
       const variantIds = sortedUnique(todo.map((line) => line.variantId));
       const warehouses = await tx.warehouse.findMany({
-        where: { isActive: true, sellsOnline: true },
+        where: online ? { isActive: true, sellsOnline: true } : { isActive: true },
         select: { id: true, code: true, priority: true, ubigeoCode: true },
       });
       const rows = await tx.$queryRaw<{ variant_id: string; warehouse_id: string; free: Prisma.Decimal }[]>`
         SELECT ws.variant_id, ws.warehouse_id, ws.on_hand - ws.blocked - ws.reserved AS free
         FROM warehouse_stocks ws
         JOIN warehouses w ON w.id = ws.warehouse_id
-        WHERE ws.variant_id = ANY(${variantIds}::uuid[]) AND w.is_active AND w.sells_online
+        WHERE ws.variant_id = ANY(${variantIds}::uuid[]) AND w.is_active AND (w.sells_online OR NOT ${online})
         ORDER BY ws.variant_id, ws.warehouse_id
         FOR UPDATE OF ws`;
       const candidates: AllocationCandidate[] = warehouses.map((warehouse) => ({
@@ -800,7 +816,7 @@ export class PrismaReservationStore implements ReservationStore {
             (id, variant_id, warehouse_id, quantity, status, channel, external_order_id,
              external_order_line_id, sales_order_line_id, allocated_at, confirmed_at)
           VALUES (${this.ids.next()}::uuid, ${line.variantId}::uuid, ${warehouseId}::uuid, ${line.quantity},
-                  'allocated', ${CHANNEL}, ${input.orderId}, ${line.orderLineId},
+                  'allocated', ${channel}, ${input.orderId}, ${line.orderLineId},
                   ${line.salesOrderLineId}::uuid, ${input.now}, ${input.now})
           ON CONFLICT (channel, external_order_line_id) DO UPDATE
             SET status = 'allocated', warehouse_id = EXCLUDED.warehouse_id, quantity = EXCLUDED.quantity,

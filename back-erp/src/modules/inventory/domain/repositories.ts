@@ -124,8 +124,11 @@ export interface ReservationStore {
   }): Promise<Result<ReserveOutcome, DomainError>>;
   /** `OrderPaid`: confirma; si alguna venció y ya no hay stock, la deja vencida y la informa. */
   confirm(orderId: string, now: Date): Promise<ConfirmOutcome>;
-  /** `OrderCancelled`: libera lo que ocupa stock (de red o asignado). false si no había nada. */
-  release(orderId: string, reason: string, now: Date): Promise<boolean>;
+  /**
+   * `OrderCancelled` (o la anulación de un pedido B2B, `channel = 'b2b'`): libera lo que ocupa
+   * stock (de red o asignado). false si no había nada.
+   */
+  release(orderId: string, reason: string, now: Date, channel?: 'ecommerce' | 'b2b'): Promise<boolean>;
   /**
    * Asigna a un almacén las líneas de un pedido pagado (`planAllocation`): la reserva confirmada
    * deja la red y ocupa el stock del almacén; si venció o no existía, se toma directo del almacén.
@@ -136,6 +139,8 @@ export interface ReservationStore {
     lines: readonly AllocationLineInput[];
     destinationUbigeo: string | null;
     now: Date;
+    /** `b2b`: venta directa, desde cualquier almacén activo (no solo los que venden online). */
+    channel?: 'ecommerce' | 'b2b';
   }): Promise<AllocationOutcome>;
   /** Barrido de reservas `soft` vencidas (Vercel Cron). Devuelve cuántas venció. */
   expireDue(now: Date, limit: number): Promise<number>;

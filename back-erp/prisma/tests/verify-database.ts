@@ -62,6 +62,14 @@ const STATEMENT = `
 
 const WAREHOUSE = `(SELECT id FROM warehouses WHERE code = 'ALM01')`;
 const GENERAL = `(SELECT l.id FROM locations l JOIN warehouses w ON w.id = l.warehouse_id WHERE w.code = 'ALM01' AND l.code = 'GENERAL')`;
+const QUOTE = `
+  INSERT INTO customers (id, kind, document_type, document_number, name)
+    VALUES ('00000000-0000-7000-8000-000000000a01', 'b2b', 'ruc', '20100070970', 'Distribuidora Andina S.A.C.');
+  INSERT INTO quotes (id, number, customer_id, valid_until, subtotal_cents, discount_cents, tax_cents, total_cents)
+    VALUES ('00000000-0000-7000-8000-000000000a02', 'COT-000001', '00000000-0000-7000-8000-000000000a01', '2027-01-20', 11800, 1180, 1620, 10620);
+  INSERT INTO quote_lines (id, quote_id, line_number, variant_id, description, quantity, list_unit_price_cents, discount_percent, unit_price_cents, total_cents, tax_cents)
+    VALUES ('00000000-0000-7000-8000-000000000a03', '00000000-0000-7000-8000-000000000a02', 1, '00000000-0000-7000-8000-000000000011', 'Polo', 1, 11800, 10, 10620, 10620, 1620);`;
+
 const MANUAL = '00000000-0000-7000-8000-000000000901';
 const manualEntry = (kind = `'manual'`, journal = `'GEN'`, date = `'2026-12-31'`) => `
   INSERT INTO manual_journal_entries (id, kind, journal_code, entry_date, description, total_cents, lines, created_by_user_id)
@@ -168,7 +176,7 @@ const cases: Case[] = [
       );
       assertEqual(
         (await one<{ n: number }>(db, 'SELECT count(*)::int AS n FROM approval_policies')).n,
-        11,
+        12,
         'políticas de aprobación',
       );
       assertEqual(
@@ -1150,6 +1158,59 @@ const cases: Case[] = [
           manualEntry() +
           `UPDATE manual_journal_entries SET status = 'cancelled', cancelled_at = now(), status_reason = 'Duplicado' WHERE id = '${MANUAL}';
            UPDATE manual_journal_entries SET status = 'draft', cancelled_at = NULL WHERE id = '${MANUAL}';`,
+      );
+    },
+  },
+  {
+    name: 'sales: línea de cotización con total distinto de precio × cantidad → rechazada',
+    expect: /ck_quote_lines_values/,
+    run: async (db) => {
+      await db.exec(
+        VARIANT + QUOTE.replace('1, 11800, 10, 10620, 10620, 1620', '2, 11800, 10, 10620, 10620, 1620'),
+      );
+    },
+  },
+  {
+    name: 'sales: cambiar las líneas o montos de una cotización enviada → rechazado',
+    expect: /solo cambian en borrador/,
+    run: async (db) => {
+      await db.exec(
+        VARIANT +
+          QUOTE +
+          `UPDATE quotes SET status = 'sent' WHERE id = '00000000-0000-7000-8000-000000000a02';
+           DELETE FROM quote_lines WHERE quote_id = '00000000-0000-7000-8000-000000000a02';`,
+      );
+    },
+  },
+  {
+    name: 'sales: cotización aceptada sin pedido de venta → rechazada',
+    expect: /ck_quotes_status/,
+    run: async (db) => {
+      await db.exec(
+        VARIANT +
+          QUOTE +
+          `UPDATE quotes SET status = 'accepted' WHERE id = '00000000-0000-7000-8000-000000000a02';`,
+      );
+    },
+  },
+  {
+    name: 'sales: línea de crédito activa sin aprobación → rechazada',
+    expect: /ck_customer_credit_profiles_active/,
+    run: async (db) => {
+      await db.exec(
+        QUOTE.split(';')[0] +
+          `; INSERT INTO customer_credit_profiles (customer_id, credit_limit_cents, terms_days, status)
+             VALUES ('00000000-0000-7000-8000-000000000a01', 500000, 30, 'active');`,
+      );
+    },
+  },
+  {
+    name: 'sales: pedido B2B sin cliente o con boleta → rechazado',
+    expect: /ck_sales_orders_b2b/,
+    run: async (db) => {
+      await db.exec(
+        `INSERT INTO sales_orders (id, number, channel, external_reference, status, invoice_kind)
+           VALUES (gen_random_uuid(), 'VD-000001', 'b2b', gen_random_uuid()::text, 'approved', 'boleta');`,
       );
     },
   },
