@@ -2,6 +2,22 @@ import { Module } from '@nestjs/common';
 import { CqrsModule } from '@nestjs/cqrs';
 
 import {
+  ApplyCustomerReceiptHandler,
+  GetCustomerAgingHandler,
+  GetCustomerReceiptHandler,
+  GetCustomerReceivableHandler,
+  ListCustomerReceiptsHandler,
+  ListCustomerReceivablesHandler,
+  RecordCollectionActionHandler,
+  RegisterCustomerReceiptHandler,
+  RunDunningHandler,
+} from './application/collections-commands';
+import {
+  BANCARIZACION_THRESHOLD,
+  COLLECTIONS_READ_MODEL,
+  CUSTOMER_COLLECTIONS,
+} from './application/collections-ports';
+import {
   CLOSING_FACTS,
   DAILY_CLOSING_REPOSITORY,
   PSP_RECEIVABLE_REPOSITORY,
@@ -27,6 +43,10 @@ import {
   ListSettlementsHandler,
 } from './application/receivables-queries';
 import {
+  CollectionsController,
+  CollectionsCronController,
+} from './infrastructure/http/collections.controller';
+import {
   ReceivablesController,
   ReceivablesCronController,
 } from './infrastructure/http/receivables.controller';
@@ -37,6 +57,11 @@ import {
   SettingsReceivablesPolicy,
 } from './infrastructure/persistence/prisma-receivables';
 import {
+  PrismaCollectionsReadModel,
+  PrismaCustomerCollections,
+  SettingsBancarizacionThreshold,
+} from './infrastructure/persistence/prisma-customer-collections';
+import {
   PrismaClosingFacts,
   PrismaReceivablesReadModel,
 } from './infrastructure/persistence/prisma-receivables-read';
@@ -44,13 +69,31 @@ import {
 /**
  * Cobros de Culqi (doc 15 §6.1, §8.3 y §10): cuenta por cobrar a la pasarela por cada cargo
  * (`OrderPaid`), bajada por los reembolsos (`RefundCompleted`), liquidaciones cruzadas con ellas y
- * cierre diario de ventas. Cobros B2B, cobranza y castigos llegan con las ventas B2B (fase 5).
+ * cierre diario de ventas; y de clientes B2B (fase 5): cuenta por cobrar con cuotas creada con la
+ * factura, cobros y su aplicación, partidas por identificar, antigüedad y secuencia de cobranza.
  */
 @Module({
   imports: [CqrsModule],
-  controllers: [ReceivablesController, ReceivablesCronController],
+  controllers: [
+    CollectionsController,
+    ReceivablesController,
+    ReceivablesCronController,
+    CollectionsCronController,
+  ],
   providers: [
     ReceivableEvents,
+    RegisterCustomerReceiptHandler,
+    ApplyCustomerReceiptHandler,
+    RecordCollectionActionHandler,
+    RunDunningHandler,
+    ListCustomerReceivablesHandler,
+    GetCustomerReceivableHandler,
+    GetCustomerAgingHandler,
+    ListCustomerReceiptsHandler,
+    GetCustomerReceiptHandler,
+    { provide: CUSTOMER_COLLECTIONS, useClass: PrismaCustomerCollections },
+    { provide: COLLECTIONS_READ_MODEL, useClass: PrismaCollectionsReadModel },
+    { provide: BANCARIZACION_THRESHOLD, useClass: SettingsBancarizacionThreshold },
     RegisterSettlementHandler,
     RematchSettlementHandler,
     DepositSettlementHandler,

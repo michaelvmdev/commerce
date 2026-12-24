@@ -1,4 +1,4 @@
-import { type CommandBus } from '@nestjs/cqrs';
+import { type CommandBus, type EventBus } from '@nestjs/cqrs';
 import { DomainError, err, FixedClock, type IdGenerator, ok, unwrap } from '@commerce/kernel';
 import { orderCancelled, orderPaid } from '../../../../test/support/ecommerce-orders';
 import { type AuthenticatedStaff } from '../../../shared/application/auth';
@@ -9,6 +9,7 @@ import { type SalesChannel, type SalesOrder } from '../domain/sales-order';
 import { type DispatchedShipment, type SalesFulfillment } from './ports';
 import {
   AllocateSalesOrderCommand,
+  B2bShipmentDispatched,
   AllocateSalesOrderHandler,
   DispatchSalesOrderCommand,
   DispatchSalesOrderHandler,
@@ -212,6 +213,7 @@ describe('Comandos de ventas', () => {
     const calls: Parameters<SalesFulfillment['dispatch']>[0][] = [];
     const shipment: DispatchedShipment = {
       shipmentId: 's',
+      channel: 'ecommerce',
       number: 'WEB-10004-1',
       warehouseId: 'w1',
       inventoryDocumentId: 'd',
@@ -232,10 +234,21 @@ describe('Comandos de ventas', () => {
           : ok(shipment);
       },
     };
-    const handler = new DispatchSalesOrderHandler(fulfillment, new FixedClock(NOW));
+    const published: unknown[] = [];
+    const events = { publish: (event: unknown) => published.push(event) } as unknown as EventBus;
+    const handler = new DispatchSalesOrderHandler(fulfillment, new FixedClock(NOW), events);
     expect(
       unwrap(await handler.execute(new DispatchSalesOrderCommand('o', 1, null, '  GUIA-1 ', STAFF))),
     ).toBe(shipment);
+    expect(published).toEqual([]);
+    const b2b = { ...shipment, channel: 'b2b' as const, shipmentId: 's2' };
+    const b2bHandler = new DispatchSalesOrderHandler(
+      { dispatch: async () => ok(b2b) },
+      new FixedClock(NOW),
+      events,
+    );
+    unwrap(await b2bHandler.execute(new DispatchSalesOrderCommand('o', 1, null, null, STAFF)));
+    expect(published).toEqual([new B2bShipmentDispatched('s2')]);
     await handler.execute(new DispatchSalesOrderCommand('o', 1, 'bad', '   ', STAFF));
     await handler.execute(
       new DispatchSalesOrderCommand('o', 1, null, null, STAFF, 'c1', ' https://t.example/1 '),

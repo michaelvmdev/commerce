@@ -9,6 +9,7 @@ import {
   type InvoiceStatus,
   type Numbering,
   type SubmissionOutcome,
+  type WithholdingRule,
 } from '../domain/invoice';
 
 /** Evento de integración que se escribe en el outbox junto con el cambio. */
@@ -42,8 +43,12 @@ export interface InvoiceChange {
 
 export interface InvoiceRepository {
   findById(id: string): Promise<Invoice | null>;
-  /** Boleta o factura no rechazada del pedido de venta. */
+  /** Boleta o factura no rechazada del pedido de venta (e-commerce: una por pedido). */
   findForSalesOrder(salesOrderId: string): Promise<Invoice | null>;
+  /** Factura no rechazada del despacho (venta directa: una por despacho). */
+  findForShipment(shipmentId: string): Promise<Invoice | null>;
+  /** Despachos de venta directa sin factura vigente (los que falló emitir al despachar), los más antiguos primero. */
+  shipmentsToInvoice(limit: number): Promise<string[]>;
   /** Nota de crédito de anulación (motivo 01) no rechazada del comprobante. */
   findAnnulmentOf(invoiceId: string): Promise<Invoice | null>;
   /** Nota de crédito no rechazada emitida por ese reembolso del e-commerce. */
@@ -71,9 +76,20 @@ export interface InvoiceRepository {
 
 export const INVOICE_REPOSITORY = Symbol('InvoiceRepository');
 
+/** Un despacho de venta directa listo para facturar: solo sus líneas y las condiciones del pedido. */
+export interface BillableShipment {
+  readonly shipmentId: string;
+  readonly order: BillableOrder;
+  /** Plazo del pedido (0 = contado). */
+  readonly termsDays: number;
+  readonly isWithholdingAgent: boolean;
+}
+
 /** Pedido de venta listo para facturar, buscado por el id del pedido en el e-commerce. */
 export interface BillableOrders {
   forEcommerceOrder(orderId: string): Promise<BillableOrder | null>;
+  /** null si el despacho no existe o no es de venta directa. */
+  forShipment(shipmentId: string): Promise<BillableShipment | null>;
 }
 
 export const BILLABLE_ORDERS = Symbol('BillableOrders');
@@ -81,6 +97,8 @@ export const BILLABLE_ORDERS = Symbol('BillableOrders');
 /** Tasa del IGV vigente (configuración con vigencia, nunca fija en el código). */
 export interface TaxRates {
   igvRateBasisPoints(on: IsoDate): Promise<number | null>;
+  /** Retención del IGV vigente (tasa y monto mínimo), o null si falta alguno. */
+  withholdingRule(on: IsoDate): Promise<WithholdingRule | null>;
 }
 
 export const TAX_RATES = Symbol('TaxRates');

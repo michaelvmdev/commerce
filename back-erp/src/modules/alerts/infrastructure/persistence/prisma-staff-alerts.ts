@@ -146,6 +146,20 @@ const HITS: Record<ErpAlertCode, (ctx: AlertContext) => Prisma.Sql | null> = {
                ${limaMidnight(Prisma.sql`c.date`)} AS at
           FROM daily_sales_closings c
          WHERE c.status = 'exceptions'`,
+  'receivables.customer_overdue': ({ today }) => Prisma.sql`
+        SELECT r.id::text AS id, i.series || '-' || i.number || ' · ' || c.name AS label,
+               ${limaMidnight(Prisma.sql`min(ri.due_date)`)} AS at
+          FROM receivables r
+          JOIN invoices i ON i.id = r.invoice_id
+          JOIN customers c ON c.id = r.customer_id
+          JOIN receivable_installments ri ON ri.receivable_id = r.id
+         WHERE r.debtor_kind = 'customer' AND ri.paid_cents < ri.amount_cents AND ri.due_date < ${today}::date
+         GROUP BY r.id, i.series, i.number, c.name`,
+  'receivables.unidentified_receipts': () => Prisma.sql`
+        SELECT p.id::text AS id, p.number || ' · S/ ' || trim(to_char(p.amount_cents / 100.0, 'FM999999990.00')) AS label,
+               p.created_at AS at
+          FROM customer_receipts p
+         WHERE p.status = 'unidentified'`,
   'inventory.low_stock': () => Prisma.sql`
         SELECT v.id::text AS id,
                v.sku || ' · ' || v.name || ' · ' || trim(to_char(s.online_available, 'FM9999999990')) || ' u.' AS label,

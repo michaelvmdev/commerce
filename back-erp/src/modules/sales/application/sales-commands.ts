@@ -1,5 +1,5 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
-import { CommandBus, CommandHandler, type ICommandHandler } from '@nestjs/cqrs';
+import { CommandBus, CommandHandler, EventBus, type ICommandHandler } from '@nestjs/cqrs';
 import { type IntegrationEvent } from '@commerce/contracts';
 import { type Clock, DomainError, err, type IdGenerator, ok, type Result } from '@commerce/kernel';
 import { type AuthenticatedStaff } from '../../../shared/application/auth';
@@ -167,6 +167,14 @@ export class DispatchSalesOrderCommand {
   ) {}
 }
 
+/**
+ * Despacho de un pedido de venta directa (evento interno, EventBus): `billing` emite su factura
+ * —una por despacho, al contado o al crédito— y con ella nace la cuenta por cobrar al cliente.
+ */
+export class B2bShipmentDispatched {
+  constructor(readonly shipmentId: string) {}
+}
+
 /** Despacho manual desde el almacén: salida por venta + registro del despacho. */
 @CommandHandler(DispatchSalesOrderCommand)
 export class DispatchSalesOrderHandler implements ICommandHandler<
@@ -176,12 +184,13 @@ export class DispatchSalesOrderHandler implements ICommandHandler<
   constructor(
     @Inject(SALES_FULFILLMENT) private readonly fulfillment: SalesFulfillment,
     @Inject(CLOCK) private readonly clock: Clock,
+    private readonly events: EventBus,
   ) {}
 
-  execute(command: DispatchSalesOrderCommand): Promise<Result<DispatchedShipment, DomainError>> {
+  async execute(command: DispatchSalesOrderCommand): Promise<Result<DispatchedShipment, DomainError>> {
     const tracking = command.trackingNumber?.trim() ?? '';
     const url = command.trackingUrl?.trim() ?? '';
-    return this.fulfillment.dispatch({
+    const dispatched = await this.fulfillment.dispatch({
       orderId: command.orderId,
       expectedVersion: command.version,
       warehouseId: command.warehouseId,
@@ -191,5 +200,9 @@ export class DispatchSalesOrderHandler implements ICommandHandler<
       staff: { userId: command.staff.userId, name: command.staff.name },
       now: this.clock.now(),
     });
+    if (dispatched.ok && dispatched.value.channel === 'b2b') {
+      this.events.publish(new B2bShipmentDispatched(dispatched.value.shipmentId));
+    }
+    return dispatched;
   }
 }

@@ -1,8 +1,16 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { QueryBus } from '@nestjs/cqrs';
-import { ConcurrencyConflictError, DomainError, err, ok, type Result } from '@commerce/kernel';
+import {
+  ConcurrencyConflictError,
+  DomainError,
+  err,
+  type IdGenerator,
+  ok,
+  type Result,
+} from '@commerce/kernel';
 import { type IsoDate, rateToBasisPoints } from '@commerce/peru';
 import { Prisma } from '../../../../generated/prisma/client';
+import { ID_GENERATOR } from '../../../../shared/application/tokens';
 import { writeOutbox } from '../../../../shared/infrastructure/persistence/outbox';
 import { PrismaService } from '../../../../shared/infrastructure/prisma/prisma.service';
 import { SALES_ORDER_REPOSITORY, type SalesOrderRepository } from '../../../sales/domain/repositories';
@@ -10,6 +18,7 @@ import { GetEffectiveSettingQuery } from '../../../settings/application/queries'
 import { type Setting } from '../../../settings/domain/setting';
 import {
   type BillableOrders,
+  type BillableShipment,
   type BillingMessage,
   type ClaimedInvoice,
   type InvoiceChange,
@@ -19,16 +28,20 @@ import {
   type SeriesRequest,
   type TaxRates,
 } from '../../application/ports';
+import { type SalesOrderProps } from '../../../sales/domain/sales-order';
 import {
   type BillableOrder,
+  type BillableOrderLine,
   type BillingChannel,
   type BillingDocType,
   type CreditNoteReasonCode,
   type CustomerDocumentType,
   Invoice,
   type InvoiceLine,
+  type InvoicePayment,
   type InvoiceStatus,
   type Numbering,
+  type WithholdingRule,
 } from '../../domain/invoice';
 
 const isUniqueViolation = (error: unknown): boolean =>
@@ -49,6 +62,7 @@ const dateOf = (value: IsoDate): Date => new Date(`${value}T00:00:00.000Z`);
 
 const invoiceInclude = {
   lines: { orderBy: { lineNumber: 'asc' } },
+  installments: { orderBy: { installmentNumber: 'asc' } },
   salesOrder: { select: { channel: true, externalReference: true } },
   referenceInvoice: { select: { docType: true, series: true, number: true, issueDate: true, status: true } },
 } satisfies Prisma.InvoiceInclude;
@@ -122,6 +136,8 @@ function toAggregate(row: InvoiceRow): Invoice {
     noteReasonCode: row.noteReasonCode as CreditNoteReasonCode | null,
     noteReason: row.noteReason,
     externalReference: row.externalReference,
+    shipmentId: row.shipmentId,
+    payment: paymentOf(row),
     // Los borradores solo existen dentro de la transacción que emite.
     status: row.status as InvoiceStatus,
     pse: {
@@ -142,6 +158,19 @@ function toAggregate(row: InvoiceRow): Invoice {
     acceptedAt: row.acceptedAt,
     version: row.version,
   });
+}
+
+function paymentOf(row: InvoiceRow): InvoicePayment {
+  return {
+    form: row.paymentForm,
+    netPendingCents: row.netPendingCents === null ? null : Number(row.netPendingCents),
+    withholdingCents: Number(row.withholdingCents),
+    installments: row.installments.map((installment) => ({
+      number: installment.installmentNumber,
+      dueDate: isoDate(installment.dueDate),
+      amountCents: Number(installment.amountCents),
+    })),
+  };
 }
 
 /** Columnas que cambian con la respuesta del PSE (los montos son inmutables). */
@@ -188,7 +217,10 @@ class Rollback extends Error {
 
 @Injectable()
 export class PrismaInvoiceRepository implements InvoiceRepository {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Inject(ID_GENERATOR) private readonly ids: IdGenerator,
+  ) {}
 
   async findById(id: string): Promise<Invoice | null> {
     const row = await this.prisma.invoice.findUnique({ where: { id }, include: invoiceInclude });
@@ -197,10 +229,35 @@ export class PrismaInvoiceRepository implements InvoiceRepository {
 
   async findForSalesOrder(salesOrderId: string): Promise<Invoice | null> {
     const row = await this.prisma.invoice.findFirst({
-      where: { salesOrderId, docType: { in: ['boleta', 'factura'] }, status: { not: 'rejected' } },
+      where: {
+        salesOrderId,
+        shipmentId: null,
+        docType: { in: ['boleta', 'factura'] },
+        status: { not: 'rejected' },
+      },
       include: invoiceInclude,
     });
     return row === null ? null : toAggregate(row);
+  }
+
+  async findForShipment(shipmentId: string): Promise<Invoice | null> {
+    const row = await this.prisma.invoice.findFirst({
+      where: { shipmentId, docType: { in: ['boleta', 'factura'] }, status: { not: 'rejected' } },
+      include: invoiceInclude,
+    });
+    return row === null ? null : toAggregate(row);
+  }
+
+  async shipmentsToInvoice(limit: number): Promise<string[]> {
+    const rows = await this.prisma.$queryRaw<{ id: string }[]>`
+      SELECT sh.id FROM shipments sh JOIN sales_orders so ON so.id = sh.sales_order_id
+      WHERE so.channel = 'b2b' AND sh.status <> 'cancelled'
+        AND NOT EXISTS (SELECT 1 FROM invoices i
+                        WHERE i.shipment_id = sh.id AND i.doc_type IN ('boleta', 'factura')
+                          AND i.status <> 'rejected')
+      ORDER BY sh.dispatched_at, sh.id
+      LIMIT ${limit}`;
+    return rows.map((row) => row.id);
   }
 
   async findAnnulmentOf(invoiceId: string): Promise<Invoice | null> {
@@ -306,8 +363,19 @@ export class PrismaInvoiceRepository implements InvoiceRepository {
         noteReasonCode: s.noteReasonCode,
         noteReason: s.noteReason,
         externalReference: s.externalReference,
+        shipmentId: s.shipmentId,
+        paymentForm: s.payment.form,
+        netPendingCents: s.payment.netPendingCents,
+        withholdingCents: s.payment.withholdingCents,
         status: 'draft',
         nextAttemptAt: s.nextAttemptAt,
+        installments: {
+          create: s.payment.installments.map((installment) => ({
+            installmentNumber: installment.number,
+            dueDate: dateOf(installment.dueDate),
+            amountCents: installment.amountCents,
+          })),
+        },
         lines: {
           create: s.lines.map((line) => ({
             lineNumber: line.lineNumber,
@@ -333,11 +401,55 @@ export class PrismaInvoiceRepository implements InvoiceRepository {
     });
     await tx.invoice.update({ where: { id: s.id }, data: { status: s.status } });
     await writeStatusEvents(tx, invoice);
-    if (s.docType !== 'nota_credito' && s.origin.salesOrderId !== null) {
-      await tx.$executeRaw`
-        UPDATE sales_order_lines SET quantity_invoiced = quantity
-         WHERE sales_order_id = ${s.origin.salesOrderId}::uuid`;
-    }
+    if (s.docType === 'nota_credito' || s.origin.salesOrderId === null) return;
+    // Lo facturado de cada línea (venta directa: solo las del despacho).
+    const lineIds = s.lines.flatMap((line) =>
+      line.salesOrderLineId === null ? [] : [line.salesOrderLineId],
+    );
+    await tx.$executeRaw`
+      UPDATE sales_order_lines SET quantity_invoiced = quantity WHERE id = ANY(${lineIds}::uuid[])`;
+    if (s.origin.channel === 'b2b') await this.createReceivable(tx, invoice, salesOrder?.customerId ?? null);
+  }
+
+  /**
+   * Cuenta por cobrar al cliente de la venta directa (doc 15 §6.2), en la misma transacción que la
+   * factura y con **sus mismas cuotas** (§5.2: una sola fuente). Al contado, una cuota que vence
+   * el día de emisión. Lo que retendrá el cliente agente de retención no se cobra.
+   */
+  private async createReceivable(
+    tx: Prisma.TransactionClient,
+    invoice: Invoice,
+    customerId: string | null,
+  ): Promise<void> {
+    const s = invoice.snapshot();
+    const owed = s.totals.totalCents - s.payment.withholdingCents;
+    const installments =
+      s.payment.installments.length > 0
+        ? s.payment.installments
+        : [{ number: 1, dueDate: s.issueDate, amountCents: owed }];
+    await tx.receivable.create({
+      data: {
+        id: this.ids.next(),
+        debtorKind: 'customer',
+        customerId,
+        salesOrderId: s.origin.salesOrderId,
+        invoiceId: s.id,
+        currency: s.currency,
+        totalCents: s.totals.totalCents,
+        withheldCents: s.payment.withholdingCents,
+        balanceCents: owed,
+        status: 'open',
+        dueDate: dateOf(installments[installments.length - 1]!.dueDate),
+        installments: {
+          create: installments.map((installment) => ({
+            id: this.ids.next(),
+            installmentNumber: installment.number,
+            dueDate: dateOf(installment.dueDate),
+            amountCents: installment.amountCents,
+          })),
+        },
+      },
+    });
   }
 
   async claimDue(now: Date, limit: number, leaseUntil: Date): Promise<ClaimedInvoice[]> {
@@ -386,7 +498,49 @@ export class PrismaInvoiceRepository implements InvoiceRepository {
 /** El pedido de venta del e-commerce como lo factura `billing`. */
 @Injectable()
 export class SalesBillableOrders implements BillableOrders {
-  constructor(@Inject(SALES_ORDER_REPOSITORY) private readonly orders: SalesOrderRepository) {}
+  constructor(
+    @Inject(SALES_ORDER_REPOSITORY) private readonly orders: SalesOrderRepository,
+    private readonly prisma: PrismaService,
+  ) {}
+
+  async forShipment(shipmentId: string): Promise<BillableShipment | null> {
+    const shipment = await this.prisma.shipment.findUnique({
+      where: { id: shipmentId },
+      select: {
+        salesOrderId: true,
+        items: { select: { salesOrderLineId: true } },
+        salesOrder: { select: { channel: true, customer: { select: { isWithholdingAgent: true } } } },
+      },
+    });
+    if (shipment === null || shipment.salesOrder.channel !== 'b2b') return null;
+    const order = await this.orders.findById(shipment.salesOrderId);
+    if (order === null) return null;
+    const s = order.snapshot();
+    const shipped = new Set(shipment.items.map((item) => item.salesOrderLineId));
+    const lines = s.lines.filter((line) => shipped.has(line.id));
+    return {
+      shipmentId,
+      termsDays: s.paymentTermsDays ?? 0,
+      isWithholdingAgent: shipment.salesOrder.customer?.isWithholdingAgent ?? false,
+      order: {
+        salesOrderId: s.id,
+        channel: 'b2b',
+        externalOrderId: s.externalReference,
+        currency: s.currency,
+        invoiceKind: s.invoiceKind,
+        customer: {
+          documentType: s.buyer.documentType,
+          documentNumber: s.buyer.documentNumber,
+          name: s.buyer.name,
+          address: s.buyer.fiscalAddress,
+          email: s.buyer.email,
+        },
+        shipping: null,
+        taxCents: lines.reduce((sum, line) => sum + line.taxCents, 0),
+        lines: lines.map(billableLine),
+      },
+    };
+  }
 
   async forEcommerceOrder(orderId: string): Promise<BillableOrder | null> {
     const order = await this.orders.findByExternal('ecommerce', orderId);
@@ -413,23 +567,27 @@ export class SalesBillableOrders implements BillableOrders {
         discountCents: shipping.discountCents,
       },
       taxCents: s.totals.taxCents,
-      lines: s.lines.map((line) => ({
-        salesOrderLineId: line.id,
-        externalLineId: line.externalLineId,
-        variantId: line.variantId,
-        sku: line.sku,
-        description: line.description,
-        quantity: line.quantity,
-        unitPriceCents: line.unitPriceCents,
-        discountCents: line.discountCents,
-        totalCents: line.totalCents,
-        taxCategory: line.taxCategory,
-        taxCents: line.taxCents,
-        isGift: line.isGift,
-        referenceUnitPriceCents: line.referenceUnitPriceCents,
-      })),
+      lines: s.lines.map(billableLine),
     };
   }
+}
+
+function billableLine(line: SalesOrderProps['lines'][number]): BillableOrderLine {
+  return {
+    salesOrderLineId: line.id,
+    externalLineId: line.externalLineId,
+    variantId: line.variantId,
+    sku: line.sku,
+    description: line.description,
+    quantity: line.quantity,
+    unitPriceCents: line.unitPriceCents,
+    discountCents: line.discountCents,
+    totalCents: line.totalCents,
+    taxCategory: line.taxCategory,
+    taxCents: line.taxCents,
+    isGift: line.isGift,
+    referenceUnitPriceCents: line.referenceUnitPriceCents,
+  };
 }
 
 /** Tasa del IGV vigente desde `settings` (tax_parameters.igv_rate). */
@@ -444,6 +602,21 @@ export class SettingsTaxRates implements TaxRates {
     return setting.ok && setting.value.decimalValue !== null
       ? rateToBasisPoints(setting.value.decimalValue)
       : null;
+  }
+
+  async withholdingRule(on: IsoDate): Promise<WithholdingRule | null> {
+    const lookup = (key: string): Promise<Result<Setting, DomainError>> =>
+      this.queryBus.execute(new GetEffectiveSettingQuery('tax_parameter', key, on));
+    const [rate, minimum] = await Promise.all([
+      lookup('igv_withholding_rate'),
+      lookup('igv_withholding_min_amount'),
+    ]);
+    if (!rate.ok || !minimum.ok || rate.value.decimalValue === null || minimum.value.decimalValue === null)
+      return null;
+    return {
+      rateBasisPoints: rateToBasisPoints(rate.value.decimalValue),
+      minAmountCents: Math.round(Number(minimum.value.decimalValue) * 100),
+    };
   }
 }
 

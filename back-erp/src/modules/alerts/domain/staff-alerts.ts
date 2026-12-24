@@ -115,6 +115,22 @@ export const ERP_ALERT_RULES = [
     many: 'cierres diarios de ventas con excepciones',
   },
   {
+    code: 'receivables.customer_overdue',
+    severity: 'warning',
+    permission: 'erp:receivables.collect',
+    scope: 'shared',
+    one: 'factura de cliente B2B vencida',
+    many: 'facturas de clientes B2B vencidas',
+  },
+  {
+    code: 'receivables.unidentified_receipts',
+    severity: 'info',
+    permission: 'erp:receivables.collect',
+    scope: 'shared',
+    one: 'cobro por identificar',
+    many: 'cobros por identificar',
+  },
+  {
     code: 'inventory.low_stock',
     severity: 'info',
     permission: 'erp:inventory.read',

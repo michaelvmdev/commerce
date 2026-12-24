@@ -71,6 +71,10 @@ model Invoice {
   totalCents           BigInt            @map("total_cents")
   paymentForm          PaymentForm       @default(contado) @map("payment_form")
   netPendingCents      BigInt?           @map("net_pending_cents")
+  /// Retención del IGV que nos practicará el cliente agente de retención (doc 15 §9.1).
+  withholdingCents     BigInt            @default(0) @map("withholding_cents")
+  /// Venta directa: despacho que factura (una factura por despacho).
+  shipmentId           String?           @map("shipment_id") @db.Uuid
   salesOrderId         String?           @map("sales_order_id") @db.Uuid
   /// NC/ND: comprobante que modifica.
   referenceInvoiceId   String?           @map("reference_invoice_id") @db.Uuid
@@ -112,6 +116,7 @@ model Invoice {
 
   customer         Customer?            @relation(fields: [customerId], references: [id])
   salesOrder       SalesOrder?          @relation(fields: [salesOrderId], references: [id])
+  shipment         Shipment?            @relation(fields: [shipmentId], references: [id])
   referenceInvoice Invoice?             @relation("InvoiceReference", fields: [referenceInvoiceId], references: [id])
   notes            Invoice[]            @relation("InvoiceReference")
   lines            InvoiceLine[]
@@ -325,6 +330,7 @@ model CustomerReceipt {
   createdByUserId      String?               @map("created_by_user_id") @db.Uuid
   createdAt            DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt            DateTime              @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  version              Int                   @default(0)
 
   customer           Customer?            @relation(fields: [customerId], references: [id])
   companyBankAccount CompanyBankAccount?  @relation(fields: [companyBankAccountId], references: [id])
@@ -411,7 +417,8 @@ model DunningStep {
   templateCode String? @map("template_code") @db.VarChar(80)
   blocksCredit Boolean @default(false) @map("blocks_credit")
 
-  policy DunningPolicy @relation(fields: [policyId], references: [id], onDelete: Cascade)
+  policy  DunningPolicy      @relation(fields: [policyId], references: [id], onDelete: Cascade)
+  actions CollectionAction[]
 
   @@unique([policyId, offsetDays, action])
   @@map("dunning_steps")
@@ -430,9 +437,12 @@ model CollectionAction {
   promiseAmountCents BigInt?   @map("promise_amount_cents")
   performedByUserId  String?   @map("performed_by_user_id") @db.Uuid
   performedAt        DateTime  @default(now()) @map("performed_at") @db.Timestamptz(6)
+  /// Paso de la secuencia que hizo el Cron (una vez por cuenta); null si la registró una persona.
+  dunningStepId      String?   @map("dunning_step_id") @db.Uuid
 
-  receivable Receivable @relation(fields: [receivableId], references: [id])
-  customer   Customer   @relation(fields: [customerId], references: [id])
+  receivable  Receivable   @relation(fields: [receivableId], references: [id])
+  customer    Customer     @relation(fields: [customerId], references: [id])
+  dunningStep DunningStep? @relation(fields: [dunningStepId], references: [id])
 
   @@index([receivableId, performedAt])
   @@map("collection_actions")

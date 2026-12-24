@@ -196,6 +196,36 @@ export class SetB2bCustomerBlockedHandler implements ICommandHandler<
   }
 }
 
+/**
+ * Retención por cobranza (doc 15 §7 y §8.4): la pide `receivables` cuando la secuencia de cobranza
+ * llega a un paso que bloquea el crédito, y la levanta cuando ya no debe nada en ese tramo. Un
+ * cliente bloqueado a mano sigue bloqueado. `changed` = si cambió el estado.
+ */
+export class SetCollectionsHoldCommand {
+  constructor(
+    readonly customerId: string,
+    readonly hold: boolean,
+  ) {}
+}
+
+@CommandHandler(SetCollectionsHoldCommand)
+export class SetCollectionsHoldHandler implements ICommandHandler<
+  SetCollectionsHoldCommand,
+  Result<{ changed: boolean }, DomainError>
+> {
+  constructor(@Inject(B2B_CUSTOMER_REPOSITORY) private readonly customers: B2bCustomerRepository) {}
+
+  async execute(command: SetCollectionsHoldCommand): Promise<Result<{ changed: boolean }, DomainError>> {
+    const customer = await this.customers.findById(command.customerId);
+    if (customer === null) return customerNotFound();
+    const version = customer.version;
+    const changed = command.hold ? customer.holdForCollections() : customer.releaseCollectionsHold();
+    if (changed && !(await this.customers.save(customer, version)))
+      return versionMismatch('el cliente', version);
+    return ok({ changed });
+  }
+}
+
 export class RequestCustomerCreditCommand {
   constructor(
     readonly customerId: string,

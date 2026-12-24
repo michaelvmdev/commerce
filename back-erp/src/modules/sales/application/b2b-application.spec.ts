@@ -42,6 +42,8 @@ import {
   SalesApprovalReactor,
   SetB2bCustomerBlockedCommand,
   SetB2bCustomerBlockedHandler,
+  SetCollectionsHoldCommand,
+  SetCollectionsHoldHandler,
   type ShipToInput,
   SubmitQuoteCommand,
   SubmitQuoteHandler,
@@ -444,6 +446,20 @@ describe('Clientes B2B', () => {
     ctx.customers.conflict = true;
     const conflict2 = await ctx.block.execute(new SetB2bCustomerBlockedCommand(id, 2, false));
     expect(conflict2.ok ? null : conflict2.error.code).toBe('sales.version_mismatch');
+    ctx.customers.conflict = false;
+    unwrap(await ctx.block.execute(new SetB2bCustomerBlockedCommand(id, 2, false)));
+
+    const hold = new SetCollectionsHoldHandler(ctx.customers);
+    expect(unwrap(await hold.execute(new SetCollectionsHoldCommand(id, true)))).toEqual({ changed: true });
+    expect(unwrap(await hold.execute(new SetCollectionsHoldCommand(id, true)))).toEqual({ changed: false });
+    expect((await ctx.customers.findById(id))?.snapshot().status).toBe('credit_hold');
+    expect(unwrap(await hold.execute(new SetCollectionsHoldCommand(id, false)))).toEqual({ changed: true });
+    expect(unwrap(await hold.execute(new SetCollectionsHoldCommand(id, false)))).toEqual({ changed: false });
+    const absent = await hold.execute(new SetCollectionsHoldCommand('nope', true));
+    expect(absent.ok ? null : absent.error.code).toBe('sales.customer_not_found');
+    ctx.customers.conflict = true;
+    const raced = await hold.execute(new SetCollectionsHoldCommand(id, true));
+    expect(raced.ok ? null : raced.error.code).toBe('sales.version_mismatch');
   });
 });
 

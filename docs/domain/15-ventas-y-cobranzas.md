@@ -81,6 +81,8 @@ En la venta de bienes muebles el comprobante debe emitirse **cuando se entrega e
 ### 5.2 Factura al crédito
 Si se cobra total o parcialmente después de la emisión, la factura electrónica debe indicar **forma de pago "crédito"**, el **monto neto pendiente de pago** y la **fecha de vencimiento y monto de cada cuota**. La omisión afecta la validez del comprobante. Las cuotas del comprobante **son** las cuotas de la cuenta por cobrar (§6): una sola fuente.
 
+*Implementación (fase 5):* cada **despacho** de un pedido B2B emite su factura (serie `F002`, canal `b2b`) con las líneas despachadas, sin envío. Con plazo del cliente > 0 la forma de pago es **crédito** con **una cuota** al vencimiento (emisión + plazo) por el neto pendiente = total − retención anticipada (§9.1); con plazo 0, **contado**. La BD exige: crédito solo en facturas, neto pendiente = total − retención > 0, cuotas que suman el neto al salir de borrador y que no cambian después. Se emite al publicarse el despacho (evento interno) y el Cron de facturación barre lo que haya quedado sin emitir. Pendiente: varias cuotas y acuerdos de pago.
+
 ### 5.3 Facturación parcial y series
 - Despachos parciales B2B → un comprobante por despacho (o al final, según acuerdo).
 - **Series por canal** (ej. `B001`/`F001` e-commerce, `F002` ventas directas) facilita conciliar y reportar.
@@ -133,6 +135,8 @@ open ──► partially_paid ──► paid
   └──► cancelled      (anulada por nota de crédito total)
 ```
 
+*Implementación (fase 5):* la cuenta por cobrar del cliente B2B nace en la **misma transacción** que la factura (`debtor_kind = customer`), con lo retenido aparte, el saldo = total − retención y las cuotas copiadas del comprobante (al contado, una cuota que vence el día de emisión). `overdue` no se guarda: se ve cuando hay cuotas impagas vencidas. Pendiente: `disputed`, `written_off` y la baja por nota de crédito.
+
 ### 6.3 Anticipos de clientes
 Pago recibido antes de facturar (B2B). Se registra como **anticipo** (pasivo: le debemos mercadería) y se aplica al comprobante final. Va con su propio comprobante (§5.1).
 
@@ -156,7 +160,7 @@ Sobrepagos o notas de crédito sobre comprobantes pagados → saldo aplicable a 
 
 Empezar conservador: clientes nuevos al **contado** y crédito solo tras historial.
 
-*Implementación (fase 5):* la línea se pide con monto, plazo (15/30/60), fecha de revisión y sustento, y la aprueba `admin` (aprobación `customer_credit`); mientras se decide rige la anterior. Suspenderla devuelve al cliente al contado. Pendiente: validar RUC activo/habido en SUNAT y el bloqueo automático por cobranza (llega con las cuotas de §6).
+*Implementación (fase 5):* la línea se pide con monto, plazo (15/30/60), fecha de revisión y sustento, y la aprueba `admin` (aprobación `customer_credit`); mientras se decide rige la anterior. Suspenderla devuelve al cliente al contado. El **bloqueo automático** por cobranza lo pone la secuencia de §8.4 (`credit_hold`) y lo quita el cobro que deja al cliente sin deuda en el tramo que bloquea. Pendiente: validar RUC activo/habido en SUNAT.
 
 ---
 
@@ -181,6 +185,8 @@ El dinero que entra al banco hay que **asignarlo** a comprobantes:
    - Pago mayor → saldo a favor.
    - Pago no identificado → bandeja de **partidas por identificar** (nunca se pierde).
 5. Diferencia de cambio si se factura y cobra en USD con tipos de cambio distintos.
+
+*Implementación (fase 5):* el cobro `COB-000001` se registra con medio (transferencia, depósito, cheque o efectivo), número de operación (obligatorio salvo efectivo), fecha, monto en soles y la cuenta de la empresa donde llegó; sin cliente queda **por identificar** (aviso al personal). Aplicar identifica al cliente si hace falta y reparte a las cuotas indicadas o a la más antigua primero, en una transacción que bloquea el cobro y las cuotas; lo que sobra queda disponible en el cobro (saldo a favor). El cobro no se borra y su monto, número, fecha, medio y operación no cambian. Pendiente: tomarlo de la línea del extracto conciliada (hoy se registra a mano), USD, anticipos, anular un cobro y su asiento contable (banco contra 1212).
 
 ### 8.3 Liquidaciones de Culqi (e-commerce)
 ```
@@ -219,6 +225,8 @@ Secuencia configurable por cliente o segmento:
 - **Acuerdos de pago**: refinanciar en nuevas cuotas con registro del acuerdo.
 - Reportar a centrales de riesgo solo con base legal y autorización correspondiente (validar con el abogado).
 
+*Implementación (fase 5):* política `DEFAULT` de `dunning_steps` (semilla −3, 0, +7, +7 llamada, +15 bloqueo, +30 carta). Un **Vercel Cron** diario toma por cada cuenta del cliente la cuota impaga más antigua y aplica solo el **último tramo** que corresponde y aún no se hizo (una vez por cuenta y tramo, índice único): si es por correo, envía el aviso al correo del cliente (clave de idempotencia por cuenta y tramo) y registra la gestión sin autor; los tramos que no son por correo (llamadas) quedan para que el personal registre la gestión (llamada, correo, WhatsApp, visita, carta o nota, con contacto, resultado y **promesa de pago** con fecha y monto). Un cliente con deuda en un tramo que bloquea queda `credit_hold`; sin ella, vuelve a `active`. Gestiones inmutables. Pendiente: secuencia por cliente o segmento, WhatsApp, intereses, acuerdos de pago y cobranza externa.
+
 ### 8.5 Cobranza dudosa y castigo
 - **Estimación** (contable): por antigüedad (ej. 50 % de lo vencido > 180 días, 100 % > 360 días) o análisis por cliente.
 - **Tributario** (resumen — validar): para deducir la provisión de cobranza dudosa SUNAT y la Corte Suprema exigen acreditar la **morosidad** (en la práctica, más de **12 meses** vencida), haber realizado **gestiones de cobro documentadas** después del vencimiento, y que la deuda esté registrada contablemente, entre otros requisitos. Un certificado de incobrabilidad de Indecopi no basta por sí solo.
@@ -234,11 +242,15 @@ Si el cliente es **agente de retención** designado por SUNAT, al pagarnos retie
 - Registrar el comprobante de retención y aplicarlo a la cuenta por cobrar (cierra la diferencia).
 - Marcar en el cliente si es agente de retención para **anticipar** el monto a cobrar.
 
+*Implementación (fase 5):* con un cliente **agente de retención**, la factura anticipa la retención (`igv_withholding_rate` sobre el total si supera `igv_withholding_min_amount`, parámetros con vigencia; solo con IGV) y la cuenta por cobrar la separa del saldo. Pendiente: registrar el comprobante de retención, nuestra condición de buen contribuyente y la retención en el IGV del periodo.
+
 ### 9.2 Detracciones que nos depositan
 La venta de mercadería minorista normalmente **no** está sujeta a detracciones, pero si vendemos algún bien/servicio sujeto, el cliente deposita un % en **nuestra** cuenta de detracciones del Banco de la Nación. Esos fondos solo sirven para pagar tributos (o se solicita su liberación). Registrar el depósito recibido y aplicarlo a la cuenta por cobrar.
 
 ### 9.3 Bancarización
 Las operaciones de **S/ 2 000 o US$ 500 a más** deben pagarse por medios del sistema financiero también cuando somos el vendedor. No aceptar efectivo desde ese umbral y guardar el número de operación de cada cobro.
+
+*Implementación (fase 5):* un cobro en efectivo se rechaza si alcanza el umbral vigente (`bancarizacion_pen`) o si se aplica a una factura cuyo total lo alcanza (422 `receivables.bancarizacion_required`); sin umbral configurado, no se acepta efectivo.
 
 ### 9.4 Registro de Ventas (SIRE)
 SUNAT arma la propuesta del **Registro de Ventas** con los comprobantes electrónicos que emitimos (vía PSE). Conciliar: todo comprobante emitido en el ERP debe estar en la propuesta y viceversa. Periodos declarados se **cierran**.

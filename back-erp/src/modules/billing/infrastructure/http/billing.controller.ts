@@ -38,6 +38,7 @@ import {
   type InvoiceRow,
   type Page,
 } from '../../application/queries';
+import { PendingShipmentInvoices, type ShipmentInvoicingReport } from '../../application/shipment-invoices';
 import { type BillingDocType, type InvoiceStatus } from '../../domain/invoice';
 
 const READ = 'erp:billing.read';
@@ -143,16 +144,21 @@ export class BillingCronController {
   constructor(
     private readonly config: AppConfig,
     private readonly submitter: InvoiceSubmitter,
+    private readonly shipments: PendingShipmentInvoices,
   ) {}
 
+  /** Factura los despachos de venta directa pendientes y luego envía al PSE lo que está en cola. */
   @Public()
   @Get('submit')
-  submit(@Headers('authorization') authorization?: string): Promise<SubmissionReport> {
+  async submit(
+    @Headers('authorization') authorization?: string,
+  ): Promise<SubmissionReport & { shipmentInvoices: ShipmentInvoicingReport }> {
     const secret = this.config.integration.cronSecret;
     if (secret === null || !sameText(authorization ?? '', `Bearer ${secret}`)) {
       throw new UnauthorizedException('Token del Cron inválido');
     }
-    return this.submitter.runOnce();
+    const shipmentInvoices = await this.shipments.runOnce();
+    return { ...(await this.submitter.runOnce()), shipmentInvoices };
   }
 }
 

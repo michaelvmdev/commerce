@@ -11,9 +11,18 @@ import {
   FixedClock,
   ok,
   type Result,
+  unwrap,
 } from '@commerce/kernel';
 import { orderPaid } from '../../../../test/support/ecommerce-orders';
-import { type BillableOrder, Invoice, type Numbering, type SubmissionOutcome } from '../domain/invoice';
+import { B2bShipmentDispatched } from '../../sales/application/sales-commands';
+import {
+  anticipatedWithholding,
+  type BillableOrder,
+  Invoice,
+  type Numbering,
+  type SubmissionOutcome,
+  type WithholdingRule,
+} from '../domain/invoice';
 import {
   BackgroundSubmission,
   BillingOrderEvents,
@@ -24,6 +33,7 @@ import {
 } from './billing-commands';
 import {
   type BillableOrders,
+  type BillableShipment,
   type BillingMessage,
   type ClaimedInvoice,
   type ElectronicDocument,
@@ -33,6 +43,12 @@ import {
   type Issuer,
   type SeriesRequest,
 } from './ports';
+import {
+  B2bShipmentBillingReactor,
+  IssueShipmentInvoiceCommand,
+  IssueShipmentInvoiceHandler,
+  PendingShipmentInvoices,
+} from './shipment-invoices';
 
 const NOW = new Date('2026-12-16T15:00:00.000Z');
 const ORDER_ID = '0193a1b2-c3d4-7e5f-8a6b-00000000a001';
@@ -70,6 +86,17 @@ class FakeInvoices implements InvoiceRepository {
     return (
       [...this.invoices.values()].find((i) => i.snapshot().externalReference === externalReference) ?? null
     );
+  }
+  async findForShipment(shipmentId: string): Promise<Invoice | null> {
+    return (
+      [...this.invoices.values()].find(
+        (i) => i.snapshot().shipmentId === shipmentId && i.status !== 'rejected',
+      ) ?? null
+    );
+  }
+  pendingShipments: string[] = [];
+  async shipmentsToInvoice(limit: number): Promise<string[]> {
+    return this.pendingShipments.slice(0, limit);
   }
   async creditNotesOf(invoiceId: string): Promise<Invoice[]> {
     return [...this.invoices.values()].filter(
@@ -143,8 +170,12 @@ function billable(overrides: Partial<BillableOrder> = {}): BillableOrder {
 
 class FakeOrders implements BillableOrders {
   order: BillableOrder | null = billable();
+  shipment: BillableShipment | null = null;
   async forEcommerceOrder(): Promise<BillableOrder | null> {
     return this.order;
+  }
+  async forShipment(): Promise<BillableShipment | null> {
+    return this.shipment;
   }
 }
 
@@ -192,7 +223,16 @@ const ISSUER: Issuer = {
 function setup() {
   const invoices = new FakeInvoices();
   const orders = new FakeOrders();
-  const rates = { rate: 1_800 as number | null, igvRateBasisPoints: async () => rates.rate };
+  const rates = {
+    rate: 1_800 as number | null,
+    rule: { rateBasisPoints: 300, minAmountCents: 70_000 } as WithholdingRule | null,
+    withholdingCalls: 0,
+    igvRateBasisPoints: async () => rates.rate,
+    withholdingRule: async () => {
+      rates.withholdingCalls += 1;
+      return rates.rule;
+    },
+  };
   const trigger = { calls: 0, trigger: () => void trigger.calls++ };
   const clock = new FixedClock(NOW);
   let n = 0;
@@ -685,5 +725,140 @@ describe('billing: reintento manual', () => {
     expect(await handler.execute(new RetryInvoiceSubmissionCommand(invoice.id))).toEqual(
       err(expect.objectContaining({ code: 'billing.not_pending' }) as DomainError),
     );
+  });
+});
+
+describe('factura por despacho de venta directa', () => {
+  const SHIPMENT = '0193a1b2-c3d4-7e5f-8a6b-00000000d001';
+  const b2bOrder = (totalCents: number, taxCents: number): BillableOrder =>
+    billable({
+      channel: 'b2b',
+      invoiceKind: 'factura',
+      shipping: null,
+      customer: {
+        documentType: 'ruc',
+        documentNumber: '20100070970',
+        name: 'Andina SAC',
+        address: 'Av. Arequipa 100',
+        email: null,
+      },
+      taxCents,
+      lines: [
+        {
+          ...billable().lines[0]!,
+          quantity: 10,
+          unitPriceCents: totalCents / 10,
+          totalCents,
+          taxCents,
+        },
+      ],
+    });
+  const shipmentOf = (termsDays: number, isWithholdingAgent: boolean): BillableShipment => ({
+    shipmentId: SHIPMENT,
+    order: b2bOrder(118_000, 18_000),
+    termsDays,
+    isWithholdingAgent,
+  });
+  const make = () => {
+    const ctx = setup();
+    const handler = new IssueShipmentInvoiceHandler(
+      ctx.invoices,
+      ctx.orders,
+      ctx.rates,
+      ctx.trigger,
+      ctx.clock,
+      ctx.ids,
+    );
+    return { ...ctx, handler };
+  };
+
+  it('al crédito: monto neto pendiente, retención del agente y una cuota al plazo', async () => {
+    const { handler, orders, invoices, rates, trigger } = make();
+    orders.shipment = shipmentOf(30, true);
+    expect(unwrap(await handler.execute(new IssueShipmentInvoiceCommand(SHIPMENT)))).toBe('issued');
+    expect(invoices.requests).toEqual([{ docType: 'factura', channel: 'b2b', prefix: null }]);
+    const invoice = (await invoices.findForShipment(SHIPMENT))!.snapshot();
+    expect(invoice.payment).toEqual({
+      form: 'credito',
+      netPendingCents: 114_460,
+      withholdingCents: 3_540,
+      installments: [{ number: 1, dueDate: '2027-01-15', amountCents: 114_460 }],
+    });
+    expect(invoice.shipmentId).toBe(SHIPMENT);
+    expect(invoice.lines).toHaveLength(1);
+    expect(rates.withholdingCalls).toBe(1);
+    expect(trigger.calls).toBe(1);
+    expect(unwrap(await handler.execute(new IssueShipmentInvoiceCommand(SHIPMENT)))).toBe('duplicate');
+  });
+
+  it('al contado sin agente de retención: sin cuotas ni consulta de la retención', async () => {
+    const { handler, orders, invoices, rates } = make();
+    orders.shipment = shipmentOf(0, false);
+    unwrap(await handler.execute(new IssueShipmentInvoiceCommand(SHIPMENT)));
+    expect((await invoices.findForShipment(SHIPMENT))!.snapshot().payment).toEqual({
+      form: 'contado',
+      netPendingCents: null,
+      withholdingCents: 0,
+      installments: [],
+    });
+    expect(rates.withholdingCalls).toBe(0);
+  });
+
+  it('despacho ajeno, sin tasa, serie tomada en carrera y datos inválidos', async () => {
+    const { handler, orders, invoices, rates } = make();
+    const missing = await handler.execute(new IssueShipmentInvoiceCommand(SHIPMENT));
+    expect(!missing.ok && missing.error.code).toBe('billing.shipment_not_found');
+    orders.shipment = shipmentOf(30, false);
+    rates.rate = null;
+    const noRate = await handler.execute(new IssueShipmentInvoiceCommand(SHIPMENT));
+    expect(!noRate.ok && noRate.error.code).toBe('billing.igv_rate_missing');
+    rates.rate = 1_800;
+    orders.shipment = { ...shipmentOf(400, false) };
+    const terms = await handler.execute(new IssueShipmentInvoiceCommand(SHIPMENT));
+    expect(!terms.ok && terms.error.code).toBe('billing.invalid_terms');
+    orders.shipment = {
+      ...shipmentOf(30, false),
+      order: { ...b2bOrder(118_000, 18_000), invoiceKind: 'boleta' },
+    };
+    const boleta = await handler.execute(new IssueShipmentInvoiceCommand(SHIPMENT));
+    expect(!boleta.ok && boleta.error.code).toBe('billing.invalid_customer');
+    orders.shipment = shipmentOf(30, false);
+    invoices.raceOnIssue = true;
+    expect(unwrap(await handler.execute(new IssueShipmentInvoiceCommand(SHIPMENT)))).toBe('duplicate');
+  });
+
+  it('el reactor no lanza y el barrido cuenta lo emitido y lo fallido', async () => {
+    const { handler, orders, invoices, rates } = make();
+    const reactor = new B2bShipmentBillingReactor(handler);
+    await reactor.handle(new B2bShipmentDispatched(SHIPMENT));
+    expect(invoices.invoices.size).toBe(0);
+    const broken = new B2bShipmentBillingReactor({
+      execute: async () => {
+        throw new Error('caído');
+      },
+    } as unknown as IssueShipmentInvoiceHandler);
+    await expect(broken.handle(new B2bShipmentDispatched(SHIPMENT))).resolves.toBeUndefined();
+    orders.shipment = shipmentOf(15, false);
+    await reactor.handle(new B2bShipmentDispatched(SHIPMENT));
+    expect(invoices.invoices.size).toBe(1);
+
+    const sweep = new PendingShipmentInvoices(invoices, handler);
+    invoices.pendingShipments = [SHIPMENT];
+    expect(await sweep.runOnce()).toEqual({ issued: 0, failed: 0 });
+    invoices.invoices.clear();
+    expect(await sweep.runOnce()).toEqual({ issued: 1, failed: 0 });
+    invoices.invoices.clear();
+    rates.rate = null;
+    expect(await sweep.runOnce()).toEqual({ issued: 0, failed: 1 });
+  });
+
+  it('retención anticipada solo para agentes, con IGV, sobre el mínimo y con regla vigente', () => {
+    const rule = { rateBasisPoints: 300, minAmountCents: 70_000 };
+    const base = { isWithholdingAgent: true, totalCents: 118_000, igvCents: 18_000, rule };
+    expect(anticipatedWithholding(base)).toBe(3_540);
+    expect(anticipatedWithholding({ ...base, isWithholdingAgent: false })).toBe(0);
+    expect(anticipatedWithholding({ ...base, igvCents: 0 })).toBe(0);
+    expect(anticipatedWithholding({ ...base, rule: null })).toBe(0);
+    expect(anticipatedWithholding({ ...base, totalCents: 70_000 })).toBe(0);
   });
 });

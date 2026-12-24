@@ -9,6 +9,8 @@ export interface StaffRef {
 
 export interface DispatchedShipment {
   readonly shipmentId: string;
+  /** Canal del pedido: la venta directa factura cada despacho (`B2bShipmentDispatched`). */
+  readonly channel: 'ecommerce' | 'b2b';
   readonly number: string;
   readonly warehouseId: string;
   readonly inventoryDocumentId: string;

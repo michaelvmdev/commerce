@@ -70,6 +70,27 @@ const QUOTE = `
   INSERT INTO quote_lines (id, quote_id, line_number, variant_id, description, quantity, list_unit_price_cents, discount_percent, unit_price_cents, total_cents, tax_cents)
     VALUES ('00000000-0000-7000-8000-000000000a03', '00000000-0000-7000-8000-000000000a02', 1, '00000000-0000-7000-8000-000000000011', 'Polo', 1, 11800, 10, 10620, 10620, 1620);`;
 
+const B2B_INVOICE = `
+  INSERT INTO customers (id, kind, document_type, document_number, name)
+    VALUES ('00000000-0000-7000-8000-000000000b01', 'b2b', 'ruc', '20131312955', 'Comercial Sur S.A.C.');
+  INSERT INTO invoices (id, doc_type, sunat_doc_code, series, number, issue_date, customer_doc_type, customer_doc_number,
+                        customer_name, customer_id, taxable_base_cents, igv_cents, total_cents, payment_form, net_pending_cents)
+  VALUES ('00000000-0000-7000-8000-000000000b02', 'factura', '01', 'F002', 1, '2026-12-01', 'ruc', '20131312955',
+          'Comercial Sur S.A.C.', '00000000-0000-7000-8000-000000000b01', 100000, 18000, 118000, 'credito', 118000);
+  INSERT INTO invoice_installments (id, invoice_id, installment_number, due_date, amount_cents)
+    VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000b02', 1, '2026-12-31', 118000);
+  UPDATE invoices SET status = 'queued' WHERE id = '00000000-0000-7000-8000-000000000b02';
+  INSERT INTO receivables (id, debtor_kind, customer_id, invoice_id, total_cents, balance_cents, due_date)
+    VALUES ('00000000-0000-7000-8000-000000000b03', 'customer', '00000000-0000-7000-8000-000000000b01',
+            '00000000-0000-7000-8000-000000000b02', 118000, 118000, '2026-12-31');
+  INSERT INTO receivable_installments (id, receivable_id, installment_number, due_date, amount_cents)
+    VALUES ('00000000-0000-7000-8000-000000000b04', '00000000-0000-7000-8000-000000000b03', 1, '2026-12-31', 118000);`;
+
+const RECEIPT = `
+  INSERT INTO customer_receipts (id, number, customer_id, medium, operation_number, receipt_date, amount_cents, status)
+    VALUES ('00000000-0000-7000-8000-000000000b05', 'COB-000001', '00000000-0000-7000-8000-000000000b01', 'transfer',
+            'OP-1', '2027-01-05', 50000, 'identified');`;
+
 const MANUAL = '00000000-0000-7000-8000-000000000901';
 const manualEntry = (kind = `'manual'`, journal = `'GEN'`, date = `'2026-12-31'`) => `
   INSERT INTO manual_journal_entries (id, kind, journal_code, entry_date, description, total_cents, lines, created_by_user_id)
@@ -1211,6 +1232,76 @@ const cases: Case[] = [
       await db.exec(
         `INSERT INTO sales_orders (id, number, channel, external_reference, status, invoice_kind)
            VALUES (gen_random_uuid(), 'VD-000001', 'b2b', gen_random_uuid()::text, 'approved', 'boleta');`,
+      );
+    },
+  },
+  {
+    name: 'billing: factura al crédito cuyas cuotas no suman el monto neto pendiente → rechazada',
+    expect: /no suman el monto neto pendiente/,
+    run: async (db) => {
+      await db.exec(
+        B2B_INVOICE.replace("'2026-12-31', 118000);\n  UPDATE", "'2026-12-31', 100000);\n  UPDATE"),
+      );
+    },
+  },
+  {
+    name: 'billing: boleta al crédito → rechazada',
+    expect: /ck_invoices_payment_form/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO invoices (id, doc_type, sunat_doc_code, series, number, issue_date, customer_doc_type,
+          customer_doc_number, customer_name, taxable_base_cents, igv_cents, total_cents, payment_form, net_pending_cents)
+        VALUES (gen_random_uuid(), 'boleta', '03', 'B001', 9, '2026-12-01', 'dni', '12345678', 'Ana', 10000, 1800, 11800,
+          'credito', 11800);`);
+    },
+  },
+  {
+    name: 'receivables: cobro identificado sin cliente o en efectivo con número inválido → rechazado',
+    expect: /ck_customer_receipts_status/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO customer_receipts (id, number, medium, operation_number, receipt_date, amount_cents, status)
+        VALUES (gen_random_uuid(), 'COB-000009', 'transfer', 'OP-9', '2027-01-05', 1000, 'identified');`);
+    },
+  },
+  {
+    name: 'receivables: cambiar el monto de un cobro o borrar su aplicación → rechazado',
+    expect: /no cambia|no se modifica/,
+    run: async (db) => {
+      await db.exec(
+        B2B_INVOICE +
+          RECEIPT +
+          `INSERT INTO receipt_applications (id, receipt_id, receivable_installment_id, amount_cents)
+             VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000b05', '00000000-0000-7000-8000-000000000b04', 50000);
+           DELETE FROM receipt_applications WHERE receipt_id = '00000000-0000-7000-8000-000000000b05';`,
+      );
+    },
+  },
+  {
+    name: 'receivables: aplicar un cobro a la cuota de otro cliente → rechazado',
+    expect: /clientes distintos/,
+    run: async (db) => {
+      await db.exec(
+        B2B_INVOICE +
+          QUOTE.split(';')[0] +
+          `; INSERT INTO customer_receipts (id, number, customer_id, medium, operation_number, receipt_date, amount_cents, status)
+             VALUES ('00000000-0000-7000-8000-000000000b06', 'COB-000002', '00000000-0000-7000-8000-000000000a01',
+                     'transfer', 'OP-2', '2027-01-05', 1000, 'identified');
+           INSERT INTO receipt_applications (id, receipt_id, receivable_installment_id, amount_cents)
+             VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000b06', '00000000-0000-7000-8000-000000000b04', 1000);`,
+      );
+    },
+  },
+  {
+    name: 'receivables: editar una gestión de cobranza → rechazado',
+    expect: /gestión de cobranza no se modifica/,
+    run: async (db) => {
+      await db.exec(
+        USERS +
+          B2B_INVOICE +
+          `INSERT INTO collection_actions (id, receivable_id, customer_id, action, channel, result, performed_by_user_id)
+             VALUES ('00000000-0000-7000-8000-000000000b07', '00000000-0000-7000-8000-000000000b03',
+                     '00000000-0000-7000-8000-000000000b01', 'call', 'phone', 'Pagará el viernes',
+                     (SELECT id FROM users ORDER BY id LIMIT 1));
+           UPDATE collection_actions SET result = 'otra cosa' WHERE id = '00000000-0000-7000-8000-000000000b07';`,
       );
     },
   },

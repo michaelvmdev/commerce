@@ -350,6 +350,7 @@ model Shipment {
   warehouse  Warehouse       @relation(fields: [warehouseId], references: [id])
   carrier    Carrier?        @relation(fields: [carrierId], references: [id])
   items      ShipmentItem[]
+  invoices   Invoice[]
   events     ShipmentEvent[]
 
   @@index([salesOrderId])

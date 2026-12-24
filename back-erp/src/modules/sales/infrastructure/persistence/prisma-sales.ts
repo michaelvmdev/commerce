@@ -479,6 +479,7 @@ export class PrismaSalesFulfillment implements SalesFulfillment {
     );
     return {
       shipmentId: sh.id,
+      channel: s.channel,
       number: shipmentNumber,
       warehouseId,
       inventoryDocumentId: document.value.snapshot().id,

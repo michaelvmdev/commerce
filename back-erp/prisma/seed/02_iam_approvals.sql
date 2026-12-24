@@ -98,6 +98,7 @@ FROM (VALUES
   ('sales',            'erp:products.read'),
   ('sales',            'erp:inventory.read'),
   ('sales',            'erp:receivables.read'),
+  ('sales',            'erp:receivables.collect'),
   ('sales',            'ecommerce:orders.read'),
   ('billing',          'erp:billing.%'),
   ('billing',          'erp:sales.read'),

@@ -8,6 +8,7 @@
     { "path": "/api/v1/internal/retention/purge", "schedule": "0 9 * * *" },
     { "path": "/api/v1/internal/accounting/generate", "schedule": "30 11 * * *" },
     { "path": "/api/v1/internal/staff-alerts/digest", "schedule": "0 12 * * *" },
-    { "path": "/api/v1/internal/sales/quotes/expire", "schedule": "0 6 * * *" }
+    { "path": "/api/v1/internal/sales/quotes/expire", "schedule": "0 6 * * *" },
+    { "path": "/api/v1/internal/receivables/dunning", "schedule": "0 13 * * *" }
   ]
 }

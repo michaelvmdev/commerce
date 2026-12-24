@@ -11,6 +11,8 @@ VALUES
   ('1031',  'Efectivo en tránsito (transferencias entre cuentas propias)', '103', 3, 1, 'debit', 'asset', true, false, true),
   ('104',   'Cuentas corrientes en instituciones financieras',       '10',   2, 1, 'debit',  'asset',     false, false, true),
   ('1041',  'Cuentas corrientes operativas',                         '104',  3, 1, 'debit',  'asset',     true,  false, true),
+  ('121',   'Facturas, boletas y otros comprobantes por cobrar',     '12',   2, 1, 'debit',  'asset',     false, false, true),
+  ('1212',  'Emitidas en cartera (venta directa B2B)',               '121',  3, 1, 'debit',  'asset',     true,  true,  true),
   ('162',   'Reclamaciones a terceros',                              '16',   2, 1, 'debit',  'asset',     false, false, false),
   ('1629',  'Otras reclamaciones (contracargos de la pasarela)',     '162',  3, 1, 'debit',  'asset',     true,  false, false),
   ('168',   'Otras cuentas por cobrar diversas',                     '16',   2, 1, 'debit',  'asset',     false, false, false),
@@ -84,6 +86,7 @@ INSERT INTO account_determinations (id, key, dimensions, account_code, priority,
 SELECT gen_random_uuid(), v.key, v.dimensions::jsonb, v.account, 0, DATE '2020-01-01'
   FROM (VALUES
     ('receivable',       '{"channel":"ecommerce"}',          '16821'),
+    ('receivable',       '{"channel":"b2b"}',                '1212'),
     ('sales_account',    '{}',                               '7011'),
     ('sales_account',    '{"itemKind":"service"}',           '7041'),
     ('bank',             '{}',                               '1041'),

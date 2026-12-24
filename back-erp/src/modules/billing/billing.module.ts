@@ -19,6 +19,11 @@ import {
   TAX_RATES,
 } from './application/ports';
 import { BILLING_READ_MODEL } from './application/queries';
+import {
+  B2bShipmentBillingReactor,
+  IssueShipmentInvoiceHandler,
+  PendingShipmentInvoices,
+} from './application/shipment-invoices';
 import { BillingController, BillingCronController } from './infrastructure/http/billing.controller';
 import { PrismaBillingReadModel } from './infrastructure/persistence/prisma-billing-read-model';
 import {
@@ -41,6 +46,9 @@ import { FakeElectronicInvoicing } from './infrastructure/pse/fake-electronic-in
     BillingOrderEvents,
     InvoiceSubmitter,
     RetryInvoiceSubmissionHandler,
+    IssueShipmentInvoiceHandler,
+    B2bShipmentBillingReactor,
+    PendingShipmentInvoices,
     { provide: INVOICE_REPOSITORY, useClass: PrismaInvoiceRepository },
     { provide: BILLABLE_ORDERS, useClass: SalesBillableOrders },
     { provide: TAX_RATES, useClass: SettingsTaxRates },

@@ -14,7 +14,8 @@ export type BillingDocType = 'factura' | 'boleta' | 'nota_credito' | 'nota_debit
 export type InvoiceStatus = 'queued' | 'sent' | 'accepted' | 'observed' | 'rejected' | 'voided';
 export type TaxCategory = 'gravado' | 'exonerado' | 'inafecto';
 export type CustomerDocumentType = 'dni' | 'ce' | 'ruc' | 'passport';
-export type BillingChannel = 'ecommerce';
+export type BillingChannel = 'ecommerce' | 'b2b';
+export type PaymentForm = 'contado' | 'credito';
 
 /** Catálogo 01 de SUNAT (tipo de documento). */
 export const SUNAT_DOC_CODES: Readonly<Record<BillingDocType, string>> = {
@@ -100,12 +101,12 @@ export interface BillableOrder {
   readonly currency: string;
   readonly invoiceKind: 'boleta' | 'factura';
   readonly customer: InvoiceCustomer;
-  /** Método de envío cobrado (va al comprobante como servicio si cuesta algo). */
+  /** Método de envío cobrado (va al comprobante como servicio si cuesta algo); null en la venta directa. */
   readonly shipping: {
     readonly methodName: string;
     readonly priceCents: number;
     readonly discountCents: number;
-  };
+  } | null;
   /** IGV de todo el pedido (líneas + envío). */
   readonly taxCents: number;
   readonly lines: readonly BillableOrderLine[];
@@ -203,6 +204,61 @@ export type SubmissionOutcome =
   /** Falla transitoria (red, PSE caído, datos de la empresa faltantes): se reintenta. */
   | { readonly kind: 'failed'; readonly message: string };
 
+/** Cuota declarada en la factura al crédito (son las cuotas de la cuenta por cobrar, doc 15 §5.2). */
+export interface InvoiceInstallment {
+  readonly number: number;
+  readonly dueDate: IsoDate;
+  readonly amountCents: number;
+}
+
+/**
+ * Forma de pago del comprobante (doc 15 §5.2): al crédito lleva el **monto neto pendiente**
+ * (total − retención del IGV que nos practicará el cliente) y sus cuotas; su omisión invalida la
+ * factura. La retención anticipada también se guarda al contado (la usa la cuenta por cobrar).
+ */
+export interface InvoicePayment {
+  readonly form: PaymentForm;
+  readonly netPendingCents: number | null;
+  readonly withholdingCents: number;
+  readonly installments: readonly InvoiceInstallment[];
+}
+
+export const CASH_PAYMENT: InvoicePayment = {
+  form: 'contado',
+  netPendingCents: null,
+  withholdingCents: 0,
+  installments: [],
+};
+
+/** Parámetros vigentes de la retención del IGV (`tax_parameters`). */
+export interface WithholdingRule {
+  readonly rateBasisPoints: number;
+  /** Solo operaciones **mayores** a este monto con IGV. */
+  readonly minAmountCents: number;
+}
+
+/**
+ * Retención del IGV que nos practicará un cliente agente de retención (doc 15 §9.1): el 3 % del
+ * total en operaciones gravadas mayores a S/ 700. ⚠️ No aplica si la empresa es buen
+ * contribuyente (flag aún pendiente en `settings`): validar con el contador.
+ */
+export function anticipatedWithholding(input: {
+  readonly isWithholdingAgent: boolean;
+  readonly totalCents: number;
+  readonly igvCents: number;
+  readonly rule: WithholdingRule | null;
+}): number {
+  if (!input.isWithholdingAgent || input.igvCents <= 0 || input.rule === null) return 0;
+  if (input.totalCents <= input.rule.minAmountCents) return 0;
+  return roundHalfUpDiv(input.totalCents * input.rule.rateBasisPoints, 10_000);
+}
+
+function plusDays(date: IsoDate, days: number): IsoDate {
+  const value = new Date(`${date}T00:00:00Z`);
+  value.setUTCDate(value.getUTCDate() + days);
+  return value.toISOString().slice(0, 10) as IsoDate;
+}
+
 export interface InvoiceStatusEvent {
   readonly status: InvoiceStatus;
   readonly code: string | null;
@@ -227,6 +283,9 @@ export interface InvoiceProps {
   readonly noteReason: string | null;
   /** Id del reembolso del e-commerce que originó una nota parcial (idempotencia), o null. */
   readonly externalReference: string | null;
+  /** Despacho que factura (venta directa: una factura por despacho, doc 15 §5.3), o null. */
+  readonly shipmentId: string | null;
+  readonly payment: InvoicePayment;
   readonly status: InvoiceStatus;
   readonly pse: PseRecord;
   readonly retryCount: number;
@@ -297,6 +356,8 @@ export class Invoice {
       noteReasonCode: null,
       noteReason: null,
       externalReference: null,
+      shipmentId: null,
+      payment: CASH_PAYMENT,
       status: 'queued',
       pse: EMPTY_PSE,
       retryCount: 0,
@@ -307,6 +368,63 @@ export class Invoice {
       version: 0,
     });
     invoice.statusEvents.push({ status: 'queued', code: null, message: null, occurredAt: input.now });
+    return ok(invoice);
+  }
+
+  /**
+   * Factura de un despacho de venta directa (doc 15 §5.3: una por despacho, emitida al salir la
+   * mercadería; al contado se asume el cobro contra entrega —los anticipos están pendientes—).
+   * Con plazo, va al **crédito** con el monto neto pendiente y una cuota que vence a los días del
+   * plazo desde la emisión.
+   */
+  static issueForShipment(input: {
+    readonly id: string;
+    readonly numbering: Numbering;
+    readonly order: BillableOrder;
+    readonly shipmentId: string;
+    readonly termsDays: number;
+    readonly isWithholdingAgent: boolean;
+    readonly withholding: WithholdingRule | null;
+    readonly igvRateBasisPoints: number;
+    readonly issueDate: IsoDate;
+    readonly now: Date;
+  }): Result<Invoice, DomainError> {
+    if (input.order.invoiceKind !== 'factura') {
+      return err(DomainError.validation('billing.invalid_customer', 'La venta directa se factura con RUC'));
+    }
+    if (!Number.isInteger(input.termsDays) || input.termsDays < 0 || input.termsDays > 365) {
+      return err(DomainError.validation('billing.invalid_terms', 'El plazo de pago va de 0 a 365 días'));
+    }
+    const issued = Invoice.issueForOrder(input);
+    if (!issued.ok) return issued;
+    const invoice = issued.value;
+    const totals = invoice.props.totals;
+    const withholdingCents = anticipatedWithholding({
+      isWithholdingAgent: input.isWithholdingAgent,
+      totalCents: totals.totalCents,
+      igvCents: totals.igvCents,
+      rule: input.withholding,
+    });
+    const netPendingCents = totals.totalCents - withholdingCents;
+    invoice.props = {
+      ...invoice.props,
+      shipmentId: input.shipmentId,
+      payment:
+        input.termsDays === 0
+          ? { ...CASH_PAYMENT, withholdingCents }
+          : {
+              form: 'credito',
+              netPendingCents,
+              withholdingCents,
+              installments: [
+                {
+                  number: 1,
+                  dueDate: plusDays(input.issueDate, input.termsDays),
+                  amountCents: netPendingCents,
+                },
+              ],
+            },
+    };
     return ok(invoice);
   }
 
@@ -403,6 +521,8 @@ export class Invoice {
       noteReasonCode: input.reasonCode,
       noteReason: reason,
       externalReference: null,
+      shipmentId: null,
+      payment: CASH_PAYMENT,
       status: 'queued',
       pse: EMPTY_PSE,
       retryCount: 0,
@@ -812,7 +932,8 @@ export function buildLines(
         : chargedLine(lines.length + 1, source, line, igvRateBasisPoints),
     );
   }
-  const shippingNet = order.shipping.priceCents - order.shipping.discountCents;
+  const shipping = order.shipping ?? { methodName: '', priceCents: 0, discountCents: 0 };
+  const shippingNet = shipping.priceCents - shipping.discountCents;
   if (shippingNet > 0) {
     const shippingTax = order.taxCents - linesTax;
     if (shippingTax < 0 || shippingTax > shippingNet) {
@@ -827,12 +948,12 @@ export function buildLines(
           salesOrderLineId: null,
           variantId: null,
           sku: null,
-          description: `Servicio de envío: ${order.shipping.methodName}`.slice(0, 500),
+          description: `Servicio de envío: ${shipping.methodName}`.slice(0, 500),
           uomCode: 'ZZ',
         },
         {
           quantity: 1,
-          unitPriceCents: order.shipping.priceCents,
+          unitPriceCents: shipping.priceCents,
           totalCents: shippingNet,
           taxCents: shippingTax,
           taxCategory: 'gravado',

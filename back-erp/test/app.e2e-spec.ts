@@ -6950,6 +6950,293 @@ describe('ERP API (e2e con PostgreSQL real)', () => {
         .expect(200);
       expect(expired.body).toEqual({ expired: 0 });
     });
+
+    let receivableId = '';
+    const limaToday = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Lima' }).format(new Date());
+    const receivableOf = async () =>
+      (await http().get(`/api/v1/receivables/b2b/${receivableId}`).set(sales()).expect(200)).body;
+    const cron = () => ({ Authorization: `Bearer ${CRON_SECRET}` });
+
+    it('el despacho emite la factura F002 al crédito con su cuota y la cuenta por cobrar del cliente', async () => {
+      const { version } = await customerOf();
+      await http()
+        .post(`/api/v1/sales/customers/${customerId}/block`)
+        .set(sales())
+        .send({ version, blocked: false })
+        .expect(200);
+      const created = await http()
+        .post('/api/v1/sales/quotes')
+        .set(sales())
+        .send({ customerId, lines: [{ variantId, quantity: 2 }] })
+        .expect(201);
+      await http()
+        .post(`/api/v1/sales/quotes/${created.body.id}/submit`)
+        .set(sales())
+        .send({ version: 0 })
+        .expect(200);
+      const accepted = await http()
+        .post(`/api/v1/sales/quotes/${created.body.id}/accept`)
+        .set(sales())
+        .send({ version: 1, shipTo })
+        .expect(200);
+      expect(accepted.body.status).toBe('in_fulfillment');
+      const order = await orderOf(accepted.body.salesOrderId);
+      const shipped = await http()
+        .post(`/api/v1/sales/orders/${order.id}/shipments`)
+        .set(admin())
+        .send({ version: order.version, warehouseId })
+        .expect(201);
+      expect(shipped.body.orderStatus).toBe('shipped');
+
+      const invoice = await eventually(
+        () =>
+          prisma().invoice.findFirst({
+            where: { salesOrderId: order.id },
+            include: { installments: true },
+          }),
+        (row) => row !== null,
+      );
+      const issueDate = invoice!.issueDate.toISOString().slice(0, 10);
+      const due = new Date(`${issueDate}T00:00:00Z`);
+      due.setUTCDate(due.getUTCDate() + 30);
+      expect(invoice).toMatchObject({
+        series: 'F002',
+        docType: 'factura',
+        paymentForm: 'credito',
+        totalCents: 23_600n,
+        withholdingCents: 0n,
+        netPendingCents: 23_600n,
+      });
+      expect(invoice!.shipmentId).not.toBeNull();
+      expect(invoice!.installments).toEqual([
+        expect.objectContaining({ installmentNumber: 1, amountCents: 23_600n, dueDate: due }),
+      ]);
+
+      const list = await http()
+        .get(`/api/v1/receivables/b2b?customerId=${customerId}`)
+        .set(sales())
+        .expect(200);
+      expect(list.body).toMatchObject({
+        total: 1,
+        items: [
+          {
+            invoiceNumber: `F002-${invoice!.number}`,
+            totalCents: 23_600,
+            balanceCents: 23_600,
+            status: 'open',
+            daysOverdue: 0,
+          },
+        ],
+      });
+      receivableId = list.body.items[0].id;
+      expect((await customerOf()).creditUse.exposureCents).toBe(23_600);
+
+      const sweep = await http().get('/api/v1/internal/billing/submit').set(cron()).expect(200);
+      expect(sweep.body.shipmentInvoices).toEqual({ issued: 0, failed: 0 });
+    });
+
+    it('la cobranza escribe al cliente vencido, lo retiene y el cobro aplicado lo libera', async () => {
+      await prisma().$executeRaw`UPDATE receivable_installments SET due_date = current_date - 16
+                                   WHERE receivable_id = ${receivableId}::uuid`;
+      await prisma()
+        .$executeRaw`UPDATE receivables SET due_date = current_date - 16 WHERE id = ${receivableId}::uuid`;
+      expect((await receivableOf()).status).toBe('overdue');
+
+      await http().get('/api/v1/internal/receivables/dunning').expect(401);
+      const dunning = await http().get('/api/v1/internal/receivables/dunning').set(cron()).expect(200);
+      expect(dunning.body).toMatchObject({ actions: 1, emailed: 1, withoutEmail: 0, failed: 0, held: 1 });
+      expect((await customerOf()).status).toBe('credit_hold');
+      const again = await http().get('/api/v1/internal/receivables/dunning').set(cron()).expect(200);
+      expect(again.body).toMatchObject({ actions: 0, emailed: 0 });
+      const alerts = await http().get('/api/v1/staff-alerts').set(sales()).expect(200);
+      expect(alerts.body.alerts).toEqual(
+        expect.arrayContaining([expect.objectContaining({ code: 'receivables.customer_overdue', count: 1 })]),
+      );
+
+      const badAction = await http()
+        .post(`/api/v1/receivables/b2b/${receivableId}/collection-actions`)
+        .set(sales())
+        .send({ action: 'sms', result: 'Sin respuesta' })
+        .expect(422);
+      expect(badAction.body.code).toBe('receivables.invalid_collection_action');
+      await http()
+        .post(`/api/v1/receivables/b2b/${receivableId}/collection-actions`)
+        .set(sales())
+        .send({ action: 'call', contactName: 'Lucía Ramos', result: 'Pagará hoy por transferencia' })
+        .expect(201);
+
+      const UNKNOWN = '00000000-0000-7000-8000-00000000abcd';
+      const aging = await http().get('/api/v1/receivables/b2b-aging').set(sales()).expect(200);
+      expect(aging.body).toMatchObject({
+        date: limaToday(),
+        customers: [{ customerId, d1_30: 23_600, totalCents: 23_600 }],
+        totals: { d1_30: 23_600, totalCents: 23_600 },
+      });
+      const receipt = (body: Record<string, unknown>) =>
+        http()
+          .post('/api/v1/receivables/receipts')
+          .set(sales())
+          .send({ medium: 'transfer', operationNumber: 'OP-1', receiptDate: limaToday(), ...body });
+      const cash = await receipt({ customerId, medium: 'cash', amountCents: 250_000 }).expect(422);
+      expect(cash.body.code).toBe('receivables.bancarizacion_required');
+      const badAccount = await receipt({
+        customerId,
+        amountCents: 1_000,
+        companyBankAccountId: UNKNOWN,
+      }).expect(422);
+      expect(badAccount.body.code).toBe('receivables.invalid_bank_account');
+      const notB2b = await receipt({ customerId: UNKNOWN, amountCents: 1_000 }).expect(422);
+      expect(notB2b.body.code).toBe('receivables.customer_not_found');
+      await http()
+        .post(`/api/v1/receivables/receipts/${UNKNOWN}/apply`)
+        .set(sales())
+        .send({ version: 0 })
+        .expect(404);
+
+      const first = await receipt({
+        customerId,
+        medium: 'deposit',
+        operationNumber: 'DEP-1',
+        amountCents: 10_000,
+      }).expect(201);
+      expect(first.body.status).toBe('identified');
+      const installmentId = (await receivableOf()).installments[0].id as string;
+      const partial = await http()
+        .post(`/api/v1/receivables/receipts/${first.body.id}/apply`)
+        .set(sales())
+        .send({ version: 0, allocations: [{ installmentId, amountCents: 10_000 }] })
+        .expect(200);
+      expect(partial.body).toMatchObject({ status: 'applied', creditReleased: false });
+      expect((await customerOf()).status).toBe('credit_hold');
+      const stillOverdue = await http()
+        .get('/api/v1/receivables/b2b?overdue=true&q=Andina')
+        .set(sales())
+        .expect(200);
+      expect(stillOverdue.body).toMatchObject({
+        total: 1,
+        items: [{ paidCents: 10_000, balanceCents: 13_600 }],
+      });
+
+      const registered = await receipt({ operationNumber: 'OP-778899', amountCents: 20_000 }).expect(201);
+      expect(registered.body).toMatchObject({
+        number: expect.stringMatching(/^COB-\d{6}$/),
+        status: 'unidentified',
+        version: 0,
+      });
+      const pending = await http().get('/api/v1/staff-alerts').set(sales()).expect(200);
+      expect(pending.body.alerts).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ code: 'receivables.unidentified_receipts', count: 1 }),
+        ]),
+      );
+
+      const stale = await http()
+        .post(`/api/v1/receivables/receipts/${registered.body.id}/apply`)
+        .set(sales())
+        .send({ version: 3, customerId })
+        .expect(409);
+      expect(stale.body.code).toBe('receivables.version_mismatch');
+      const applied = await http()
+        .post(`/api/v1/receivables/receipts/${registered.body.id}/apply`)
+        .set(sales())
+        .send({ version: 0, customerId })
+        .expect(200);
+      expect(applied.body).toMatchObject({
+        status: 'partially_applied',
+        appliedCents: 13_600,
+        availableCents: 6_400,
+        creditReleased: true,
+        allocations: [{ receivableId, installmentId, amountCents: 13_600 }],
+      });
+      expect((await customerOf()).status).toBe('active');
+
+      const detail = await receivableOf();
+      expect(detail).toMatchObject({ status: 'paid', balanceCents: 0, paidCents: 23_600 });
+      expect(detail.installments[0].applications).toEqual([
+        expect.objectContaining({ receiptNumber: first.body.number, amountCents: 10_000 }),
+        expect.objectContaining({ receiptNumber: registered.body.number, amountCents: 13_600 }),
+      ]);
+      expect(detail.actions).toHaveLength(2);
+      const view = await http()
+        .get(`/api/v1/receivables/receipts/${registered.body.id}`)
+        .set(sales())
+        .expect(200);
+      expect(view.body).toMatchObject({
+        status: 'partially_applied',
+        customer: { id: customerId },
+        applications: [{ receivableId }],
+      });
+      const receipts = await http()
+        .get(`/api/v1/receivables/receipts?customerId=${customerId}&q=OP-778899`)
+        .set(sales())
+        .expect(200);
+      expect(receipts.body.total).toBe(1);
+      const applieds = await http()
+        .get('/api/v1/receivables/receipts?status=applied')
+        .set(sales())
+        .expect(200);
+      expect(applieds.body.total).toBe(1);
+      const cleared = await http().get('/api/v1/receivables/b2b-aging').set(sales()).expect(200);
+      expect(cleared.body).toMatchObject({ customers: [], totals: { totalCents: 0 } });
+      const paid = await http().get('/api/v1/receivables/b2b?status=paid').set(sales()).expect(200);
+      expect(paid.body.total).toBe(1);
+      const overdue = await http().get('/api/v1/receivables/b2b?overdue=true').set(sales()).expect(200);
+      expect(overdue.body.total).toBe(0);
+      await http()
+        .get('/api/v1/receivables/b2b/00000000-0000-7000-8000-00000000abcd')
+        .set(sales())
+        .expect(404);
+      await http()
+        .get('/api/v1/receivables/receipts/00000000-0000-7000-8000-00000000abcd')
+        .set(sales())
+        .expect(404);
+    });
+    it('al contado con un agente de retención: la factura anticipa el 3 % y la cuenta lo separa', async () => {
+      const sur = await prisma().customer.findFirstOrThrow({ where: { documentNumber: '20131312955' } });
+      const created = await http()
+        .post('/api/v1/sales/quotes')
+        .set(sales())
+        .send({ customerId: sur.id, lines: [{ variantId, quantity: 10 }] })
+        .expect(201);
+      await http()
+        .post(`/api/v1/sales/quotes/${created.body.id}/submit`)
+        .set(sales())
+        .send({ version: 0 })
+        .expect(200);
+      const accepted = await http()
+        .post(`/api/v1/sales/quotes/${created.body.id}/accept`)
+        .set(sales())
+        .send({ version: 1, shipTo })
+        .expect(200);
+      const order = await orderOf(accepted.body.salesOrderId);
+      await http()
+        .post(`/api/v1/sales/orders/${order.id}/shipments`)
+        .set(admin())
+        .send({ version: order.version, warehouseId })
+        .expect(201);
+      const invoice = await eventually(
+        () =>
+          prisma().invoice.findFirst({ where: { salesOrderId: order.id }, include: { installments: true } }),
+        (row) => row !== null,
+      );
+      expect(invoice).toMatchObject({
+        series: 'F002',
+        paymentForm: 'contado',
+        totalCents: 82_600n,
+        withholdingCents: 2_478n,
+        netPendingCents: null,
+        installments: [],
+      });
+      const list = await http().get(`/api/v1/receivables/b2b?customerId=${sur.id}`).set(sales()).expect(200);
+      expect(list.body.items).toEqual([
+        expect.objectContaining({
+          totalCents: 82_600,
+          withheldCents: 2_478,
+          balanceCents: 80_122,
+          dueDate: invoice!.issueDate.toISOString().slice(0, 10),
+        }),
+      ]);
+    });
   });
 
   describe('límite por IP', () => {
