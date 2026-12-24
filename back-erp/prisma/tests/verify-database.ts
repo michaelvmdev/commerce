@@ -1330,6 +1330,58 @@ const cases: Case[] = [
     },
   },
   {
+    name: 'semilla: tres estados financieros con todas las cuentas del PCGE mapeadas en la situación financiera → ok',
+    expect: 'ok',
+    run: async (db) => {
+      await db.exec(`DO $$ BEGIN
+        IF (SELECT count(DISTINCT statement) FROM financial_statement_lines) <> 3
+          OR EXISTS (
+            SELECT 1 FROM accounts a
+             WHERE a.level = 1 AND a.element BETWEEN 1 AND 9
+               AND NOT EXISTS (
+                 SELECT 1 FROM account_statement_mappings m
+                   JOIN financial_statement_lines l ON l.id = m.line_id AND l.statement = 'balance_sheet'
+                  WHERE m.account_code = a.code))
+        THEN RAISE EXCEPTION 'Estados financieros incompletos'; END IF;
+      END $$;`);
+    },
+  },
+  {
+    name: 'accounting: una cuenta en dos rubros del mismo estado → rechazada',
+    expect: /ya está en otro rubro/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO account_statement_mappings (id, line_id, account_code, sign)
+        SELECT gen_random_uuid(), id, '10', 1 FROM financial_statement_lines
+         WHERE statement = 'balance_sheet' AND code = 'ACT_CXC';`);
+    },
+  },
+  {
+    name: 'accounting: cuentas en un rubro con hijos → rechazadas',
+    expect: /no lleva cuentas/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO account_statement_mappings (id, line_id, account_code, sign)
+        SELECT gen_random_uuid(), id, '33', 1 FROM financial_statement_lines
+         WHERE statement = 'income_nature' AND code = 'RES';`);
+    },
+  },
+  {
+    name: 'accounting: rubro hijo de otro estado → rechazado',
+    expect: /mismo estado/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO financial_statement_lines (id, statement, code, name, parent_id)
+        SELECT gen_random_uuid(), 'income_nature', 'OTRO', 'Otro', id FROM financial_statement_lines
+         WHERE statement = 'balance_sheet' AND code = 'ACT';`);
+    },
+  },
+  {
+    name: 'accounting: rubro con código o estado inválido → rechazado',
+    expect: /ck_financial_statement_lines/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO financial_statement_lines (id, statement, code, name)
+        VALUES (gen_random_uuid(), 'cash_flow', 'bad', 'Malo');`);
+    },
+  },
+  {
     name: 'semilla: Ubigeo INEI completo (1892 distritos, 196 provincias, 25 departamentos) → ok',
     expect: 'ok',
     run: async (db) => {

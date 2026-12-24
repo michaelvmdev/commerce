@@ -255,6 +255,8 @@ Registros de compras y ventas → **SIRE** (docs 14 §11 y 15 §9.4). Libros con
 
 Diseño: el sistema guarda en asientos y documentos **todos** los campos que piden los formatos de los libros electrónicos (CUO, correlativo, cuenta, glosa, tercero, comprobante, fechas), para que generar cada libro sea un **reporte**, no un trabajo manual. Empezar con lo que se exige al inicio (probablemente diario simplificado) y crecer.
 
+> **Implementación (fase B, 2026-12-24).** `GET /accounting/exports/ple/diario?period=` (formato **5.1**) y `…/ple/mayor` (**6.1**) generan el TXT del PLE desde las líneas contabilizadas del mes (con la apertura en enero y el cierre en diciembre): campos separados por `|`, fechas `dd/mm/aaaa`, correlativo `A`/`M`/`C` + línea, comprobante `00` cuando no hay, glosa sin `|` ni saltos (200 caracteres) y, en el mayor, el dato estructurado `050100&periodo&CUO&correlativo` que enlaza con el diario. El nombre del archivo sale del RUC de la empresa (`LE` + RUC + `AAAAMM00` + libro + `00` + con información + `111`). ⚠️ Validar con el validador del PLE y el contador antes de presentar (unidad de operación vacía, glosa referencial, codificación ANSI); faltan el diario simplificado (5.2), Caja y Bancos, Inventarios y Balances y el Registro de Activos Fijos.
+
 ---
 
 ## 11. Reportes contables
@@ -272,6 +274,8 @@ Diseño: el sistema guarda en asientos y documentos **todos** los campos que pid
 | Conciliación auxiliares vs mayor | Control de cuadre |
 
 Los estados financieros se arman con un **mapeo de cuentas a rubros** (configurable).
+
+> **Implementación (fase B, 2026-12-24).** Libro mayor `GET /accounting/ledger?accountCode&period` (la cuenta con sus subcuentas: saldo anterior, movimientos paginados con saldo corrido y saldo final); análisis de cuenta `GET /accounting/account-analysis?accountCode&date` (saldo por tercero y comprobante a una fecha del ejercicio; solo lo que tiene saldo). Estados `GET /accounting/financial-statements/:statement?period` (`balance_sheet`, `income_nature`, `income_function`; acumulados del ejercicio hasta el mes) con el **mapeo editable** `GET`/`PUT /accounting/statement-definitions/:statement` (rubros con padre, orden y signo; cada cuenta mapeada vale con sus subcuentas y va al mapeo más específico; un rubro suma cuentas o rubros hijos; los rubros **ocultos** guardan lo que no se presenta —la 79 por naturaleza, los gastos por naturaleza en el estado por función—; se reemplaza entera y se audita). El estado informa las cuentas con saldo sin mapeo y la situación financiera debe dar total 0 (el resultado del ejercicio va en el patrimonio hasta el cierre anual). Semilla `05_financial_statements.sql` con una propuesta sobre el PCGE (⚠️ validar con el contador). Pendientes: flujo de efectivo, cambios en el patrimonio, conciliación de auxiliares contra el mayor, resumen tributario, asiento de destino (79/9x) y cierre anual con sus asientos de cierre y apertura.
 
 ---
 

@@ -45,9 +45,19 @@ import {
   POSTING_ISSUES,
   POSTING_SOURCES,
 } from './application/ports';
+import {
+  ExportPleHandler,
+  FINANCIAL_REPORTS,
+  GetAccountAnalysisHandler,
+  GetFinancialStatementHandler,
+  GetLedgerHandler,
+  GetStatementDefinitionHandler,
+  ReplaceStatementDefinitionHandler,
+} from './application/reporting';
 import { AccountingMaintenanceController } from './infrastructure/http/accounting-maintenance.controller';
 import { AccountingController } from './infrastructure/http/accounting.controller';
 import { ClosingController } from './infrastructure/http/closing.controller';
+import { AccountingReportingController } from './infrastructure/http/reporting.controller';
 import {
   PrismaAccountingConfig,
   PrismaAccountingPeriods,
@@ -61,17 +71,24 @@ import {
   PrismaManualEntries,
 } from './infrastructure/persistence/prisma-closing';
 import { PrismaPostingSources } from './infrastructure/persistence/prisma-posting-sources';
+import { PrismaFinancialReports } from './infrastructure/persistence/prisma-reporting';
 
 /**
  * Contabilidad fase A (doc 16, decisiones §15): asientos automáticos desde los documentos de los
  * demás módulos con reglas de contabilización configurables, extornos, asientos manuales aprobados
  * por otra persona (ajustes, apertura y planilla), diferencia de cambio de cierre, cierre mensual con
- * lista de verificación y bloqueo, y la exportación para el contador. Solo lee las tablas de los
+ * lista de verificación y bloqueo, y la exportación para el contador. Fase B: libro mayor, análisis de
+ * cuenta, estados financieros con mapeo editable y libros del PLE. Solo lee las tablas de los
  * demás módulos; escribe las suyas.
  */
 @Module({
   imports: [CqrsModule],
-  controllers: [AccountingController, ClosingController, AccountingMaintenanceController],
+  controllers: [
+    AccountingController,
+    ClosingController,
+    AccountingMaintenanceController,
+    AccountingReportingController,
+  ],
   providers: [
     { provide: ACCOUNTING_CONFIG, useClass: PrismaAccountingConfig },
     { provide: POSTING_SOURCES, useClass: PrismaPostingSources },
@@ -82,6 +99,7 @@ import { PrismaPostingSources } from './infrastructure/persistence/prisma-postin
     { provide: MANUAL_ENTRIES, useClass: PrismaManualEntries },
     { provide: FX_LEDGER, useClass: PrismaFxLedger },
     { provide: CLOSING_FACTS, useClass: PrismaClosingFacts },
+    { provide: FINANCIAL_REPORTS, useClass: PrismaFinancialReports },
     ClosingChecklistBuilder,
     GenerateJournalEntriesHandler,
     ListPendingHandler,
@@ -111,6 +129,12 @@ import { PrismaPostingSources } from './infrastructure/persistence/prisma-postin
     ManualEntryApprovalReactor,
     RevalueForeignCurrencyHandler,
     GetClosingChecklistHandler,
+    GetFinancialStatementHandler,
+    GetStatementDefinitionHandler,
+    ReplaceStatementDefinitionHandler,
+    GetLedgerHandler,
+    GetAccountAnalysisHandler,
+    ExportPleHandler,
   ],
 })
 export class AccountingModule {}

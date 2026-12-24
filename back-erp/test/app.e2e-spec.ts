@@ -6466,6 +6466,120 @@ describe('ERP API (e2e con PostgreSQL real)', () => {
         'supplier_payment',
       ]);
     });
+
+    it('fase B: estados financieros que cuadran con el mapeo editable', async () => {
+      const period = currentPeriod();
+      const get = (path: string, status = 200) => http().get(path).set(accountant()).expect(status);
+      const sheet = await get(`/api/v1/accounting/financial-statements/balance_sheet?period=${period}`);
+      expect(sheet.body.unmapped).toEqual([]);
+      expect(sheet.body.totalCents).toBe(0);
+      const [assets, liabilities] = sheet.body.lines as { code: string; amountCents: number }[];
+      expect(assets!.code).toBe('ACT');
+      expect(assets!.amountCents).toBeGreaterThan(0);
+      expect(liabilities!.amountCents).toBe(assets!.amountCents);
+      type Node = { code: string; amountCents: number; children: Node[] };
+      const find = (nodes: Node[], code: string): Node | undefined =>
+        nodes.map((n) => (n.code === code ? n : find(n.children, code))).find(Boolean);
+      const nature = await get(`/api/v1/accounting/financial-statements/income_nature?period=${period}`);
+      expect(nature.body.unmapped).toEqual([]);
+      const fn = await get(`/api/v1/accounting/financial-statements/income_function?period=${period}`);
+      expect(fn.body.unmapped).toEqual([]);
+      // Resultado del ejercicio en el patrimonio = por naturaleza − lo que no se presenta (79) − destino (9x).
+      const [year] = period.split('-').map(Number);
+      const [destination] = await prisma().$queryRaw<{ total: bigint }[]>`
+        SELECT COALESCE(SUM(l.debit_cents - l.credit_cents), 0)::bigint AS total
+          FROM journal_entry_lines l JOIN journal_entries e ON e.id = l.entry_id
+          JOIN accounting_periods p ON p.id = e.period_id
+         WHERE e.status IN ('posted', 'reversed') AND p.fiscal_year = ${year} AND p.month <= ${Number(period.slice(5))}
+           AND l.account_code LIKE '9%'`;
+      const hidden = (nature.body.excluded as { amountCents: number }[])[0]!.amountCents;
+      expect(find(sheet.body.lines, 'PAT_EJE')!.amountCents).toBe(
+        nature.body.totalCents - hidden - Number(destination!.total),
+      );
+      await get(`/api/v1/accounting/financial-statements/cash_flow?period=${period}`, 404);
+      await get('/api/v1/accounting/financial-statements/balance_sheet?period=2026-13', 422);
+      await http()
+        .get(`/api/v1/accounting/financial-statements/balance_sheet?period=${period}`)
+        .set({ Authorization: `Bearer ${buyerToken}` })
+        .expect(403);
+
+      const definition = await get('/api/v1/accounting/statement-definitions/income_nature');
+      const lines = definition.body.lines as { code: string; name: string }[];
+      expect(lines.length).toBeGreaterThan(5);
+      const put = (body: object, status: number) =>
+        http()
+          .put('/api/v1/accounting/statement-definitions/income_nature')
+          .set(accountant())
+          .send(body)
+          .expect(status);
+      const invalid = await put(
+        { lines: lines.map((l) => (l.code === 'VTA' ? { ...l, parentCode: 'NOPE' } : l)) },
+        422,
+      );
+      expect(invalid.body.code).toBe('accounting.invalid_statement');
+      await put(
+        { lines: lines.map((l) => (l.code === 'VTA' ? { ...l, name: 'Ventas netas de bienes' } : l)) },
+        200,
+      );
+      const renamed = await get(`/api/v1/accounting/financial-statements/income_nature?period=${period}`);
+      expect(find(renamed.body.lines, 'VTA')).toMatchObject({ name: 'Ventas netas de bienes' });
+      expect(renamed.body.totalCents).toBe(nature.body.totalCents);
+      const audit = await prisma().auditLog.count({
+        where: { action: 'accounting.statement_replaced', entityId: 'income_nature' },
+      });
+      expect(audit).toBe(1);
+      await put({ lines }, 200);
+      await http()
+        .put('/api/v1/accounting/statement-definitions/income_nature')
+        .set({ Authorization: `Bearer ${buyerToken}` })
+        .send({ lines })
+        .expect(403);
+    });
+
+    it('fase B: libro mayor, análisis de cuenta y libros del PLE', async () => {
+      const period = currentPeriod();
+      const get = (path: string, status = 200) => http().get(path).set(accountant()).expect(status);
+      const ledger = await get(`/api/v1/accounting/ledger?accountCode=10&period=${period}&pageSize=100`);
+      const view = ledger.body;
+      expect(view.account.code).toBe('10');
+      expect(view.closingCents).toBe(view.openingCents + view.debitCents - view.creditCents);
+      expect(view.movements.total).toBeGreaterThan(0);
+      if (view.movements.total <= 100) {
+        expect(view.movements.items.at(-1).balanceCents).toBe(view.closingCents);
+      }
+      for (const item of view.movements.items) expect(item.accountCode.startsWith('10')).toBe(true);
+      await get(`/api/v1/accounting/ledger?accountCode=9999&period=${period}`, 404);
+      await get('/api/v1/accounting/ledger?accountCode=10&period=2026-1', 422);
+
+      const today = limaDate(new Date());
+      const analysis = await get(`/api/v1/accounting/account-analysis?accountCode=42&date=${today}`);
+      const balance = await get(`/api/v1/accounting/trial-balance?period=${period}`);
+      const payables = (balance.body.rows as { accountCode: string; closingCents: number }[])
+        .filter((r) => r.accountCode.startsWith('42'))
+        .reduce((sum, r) => sum + r.closingCents, 0);
+      expect(analysis.body.totalCents).toBe(payables);
+      for (const party of analysis.body.thirdParties) expect(party.balanceCents).not.toBe(0);
+      await get(`/api/v1/accounting/account-analysis?accountCode=9999&date=${today}`, 404);
+
+      const [year, month] = period.split('-').map(Number);
+      const count = await prisma().journalEntryLine.count({
+        where: {
+          entry: { status: { in: ['posted', 'reversed'] }, period: { fiscalYear: year!, month: month! } },
+        },
+      });
+      const diario = await get(`/api/v1/accounting/exports/ple/diario?period=${period}`);
+      expect(diario.headers['content-type']).toContain('text/plain');
+      expect(diario.headers['content-disposition']).toMatch(
+        new RegExp(`filename="LE\\d{11}${year}${String(month).padStart(2, '0')}00050100001111\\.txt"`),
+      );
+      const rows = diario.text.trim().split('\r\n');
+      expect(rows.length).toBeGreaterThanOrEqual(count);
+      for (const row of rows) expect(row.split('|')).toHaveLength(22);
+      const mayor = await get(`/api/v1/accounting/exports/ple/mayor?period=${period}`);
+      expect(mayor.headers['content-disposition']).toContain('060100');
+      expect(mayor.text.split('\r\n')[0]!.split('|')[19]).toMatch(/^050100&\d{8}&[A-Z]{3}\d+&[AMC]\d+$/);
+      await get(`/api/v1/accounting/exports/ple/compras?period=${period}`, 404);
+    });
   });
 
   describe('venta directa B2B (clientes con crédito, cotizaciones y pedidos VD)', () => {
