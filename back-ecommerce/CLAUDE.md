@@ -2,7 +2,7 @@
 
 API REST en **NestJS + TypeScript** que da servicio a `front-ecommerce` (a través de su BFF). Arquitectura **hexagonal + DDD**. Stack, reglas comunes, despliegue en Vercel y requisitos de Perú en `../CLAUDE.md` (se carga automáticamente).
 
-**Estado:** capa de base de datos (`prisma/`: 121 tablas, migraciones, semillas, verificación) y **aplicación NestJS base** (fase 0): módulos `health` (`GET /api/v1/health`, público), `files` (casos de uso cableados; `GET /api/v1/files/:id` público solo para archivos `public`) y `backoffice` (`GET /api/v1/backoffice/me`). **Fase 1:** verificación de los JWT del personal lista (ver «Auth»), recepción de eventos del ERP y proyección del catálogo (ver «Integración con el ERP»), ficha editable, publicación y catálogo de la tienda (ver «Catálogo: ficha y tienda»), cuentas de clientes con sesión, perfil y consentimientos (ver «Clientes: cuenta y sesión») y contenido de la tienda (ver «Contenido»). **Fase 2 en curso:** carrito (ver «Carrito»), núcleo de promociones y cupones (ver «Promociones»), cotización de envío con direcciones de clientes (ver «Envíos»), checkout con pedidos (ver «Checkout y pedidos»), cobro con Culqi, webhook, devoluciones, contracargos y conciliación diaria (ver «Pagos»), Libro de Reclamaciones virtual (ver «Libro de Reclamaciones»), correos transaccionales con registro, rebotes y reintentos (ver «Notificaciones»), derechos ARCO con anonimización (ver «Derechos ARCO»), purga diaria por retención (ver «Retención»), avisos al personal con foto diaria para el ERP (ver «Avisos al personal»), copia de la configuración del ERP (ver «Configuración del ERP») y aprobación de promociones con descuento alto por el ERP, con el **relay del outbox** hacia el ERP (ver «Integración con el ERP» y «Promociones»). **Fase 5 en curso:** reseñas y preguntas de producto (ver «Reseñas» y «Preguntas y respuestas») encuestas NPS/CSAT/CES con seguimiento de detractores (ver «Encuestas») y programa de puntos con canje por cupón (ver «Puntos») y segmentos de clientes con métricas, RFM y promociones por segmento (ver «Segmentos»). Guía de BD en `../docs/database.md`.
+**Estado:** capa de base de datos (`prisma/`: 121 tablas, migraciones, semillas, verificación) y **aplicación NestJS base** (fase 0): módulos `health` (`GET /api/v1/health`, público), `files` (casos de uso cableados; `GET /api/v1/files/:id` público solo para archivos `public`) y `backoffice` (`GET /api/v1/backoffice/me`). **Fase 1:** verificación de los JWT del personal lista (ver «Auth»), recepción de eventos del ERP y proyección del catálogo (ver «Integración con el ERP»), ficha editable, publicación y catálogo de la tienda (ver «Catálogo: ficha y tienda»), cuentas de clientes con sesión, perfil y consentimientos (ver «Clientes: cuenta y sesión») y contenido de la tienda (ver «Contenido»). **Fase 2 en curso:** carrito (ver «Carrito»), núcleo de promociones y cupones (ver «Promociones»), cotización de envío con direcciones de clientes (ver «Envíos»), checkout con pedidos (ver «Checkout y pedidos»), cobro con Culqi, webhook, devoluciones, contracargos y conciliación diaria (ver «Pagos»), Libro de Reclamaciones virtual (ver «Libro de Reclamaciones»), correos transaccionales con registro, rebotes y reintentos (ver «Notificaciones»), derechos ARCO con anonimización (ver «Derechos ARCO»), purga diaria por retención (ver «Retención»), avisos al personal con foto diaria para el ERP (ver «Avisos al personal»), copia de la configuración del ERP (ver «Configuración del ERP») y aprobación de promociones con descuento alto por el ERP, con el **relay del outbox** hacia el ERP (ver «Integración con el ERP» y «Promociones»). **Fase 5 en curso:** reseñas y preguntas de producto (ver «Reseñas» y «Preguntas y respuestas») encuestas NPS/CSAT/CES con seguimiento de detractores (ver «Encuestas») y programa de puntos con canje por cupón (ver «Puntos») y segmentos de clientes con métricas, RFM y promociones por segmento (ver «Segmentos») y marketing por correo con flujos, campañas, preferencias, baja en un clic y avisos de stock y precio (ver «Marketing») y feeds del catálogo para Google y Meta (ver «Feeds de productos»). Guía de BD en `../docs/database.md`.
 
 ## Datos de ejecución
 
@@ -28,7 +28,9 @@ API REST en **NestJS + TypeScript** que da servicio a `front-ecommerce` (a trav�
 | `feedback`      | Encuestas NPS/CSAT/CES tras la entrega, métricas por periodo y tema, y cierre del ciclo con los detractores | 07 |
 | `segments`      | Métricas por cliente y RFM recalculados cada noche, segmentos estáticos y dinámicos (con consentimiento de perfilamiento) y elegibilidad de promociones por segmento | 08 |
 | `loyalty`       | Programa de puntos con canje por cupón personal (hecho); gift cards, saldo a favor y referidos (pendientes) — ledger de cuentas de valor | 08 |
-| `notifications` | Correos/WhatsApp transaccionales y de marketing, flujos, preferencias, supresión | 09 |
+| `feeds`         | Feeds del catálogo publicado para Google Merchant Center (RSS) y el catálogo de Meta (CSV) | 17 §3.14 |
+| `notifications` | Envío de correos (transaccionales y de marketing): plantillas versionadas, registro, reintentos, supresión, webhook del proveedor | 09 |
+| `marketing`     | Flujos automáticos, campañas, tope semanal, centro de preferencias, baja en un clic y avisos de vuelta al stock y de baja de precio | 09 |
 | `content`       | Páginas, banners, menús, **textos legales versionados** (fuente única de T&C, privacidad, devoluciones y T&C de promociones), `store_settings` | 17 §3.3 |
 | `files`         | Metadatos de archivos (imágenes, fotos de devoluciones/reseñas) en Vercel Blob, con clasificación y retención | 17 §3.8 |
 
@@ -96,7 +98,7 @@ Agregados clave: `Customer`, `Product`, `Cart`, `Promotion`, `Order`, `Payment`,
 - **Desde la cuenta** (`@CustomerAuth()`): `GET /api/v1/customers/me/data-export` (`no-store`, descarga `mis-datos.json`: perfil, direcciones, empresas, consentimientos, pedidos con líneas, devoluciones, hojas de reclamación y solicitudes; queda registrada como acceso atendido) y `POST /api/v1/customers/me/deletion` (`{password, reason?}`; 422 `customers.wrong_password`, 409 `customers.cancellation_blocked` con `unpaidOrders`, `ordersInProgress` y `returnsInProgress`; borra las cookies de sesión y responde `{requestId}`).
 - **Backoffice** `/api/v1/backoffice/data-requests` (`ecommerce:customers.data_requests`, roles `customer_service` y `admin`): `GET` (`status`, `type`, `overdue`, `q` = correo, paginado; abiertas primero por vencimiento), `POST` (201, `{type, email, details?}`; la vincula a la cuenta por correo), `GET :requestId` (con `overdue`), `GET :requestId/export` (lo mismo que descarga el titular, para responder un acceso), `POST :requestId/start` (`{version}`), `POST :requestId/complete` y `POST :requestId/reject` (`{version, response}`). Atender una **cancelación** anonimiza. Errores: 409 `customers.request_version_mismatch` (con `currentVersion`), `request_not_open`, `cancellation_blocked`; 404 `customers.request_not_found`.
 - **Anonimizar** (`PrismaPersonalDataVault.anonymize`, una transacción con la solicitud): bloquea si hay pedidos sin pagar, pagados y no entregados o devoluciones abiertas (`PersonalDataVault.obligations`). Alcance: la cuenta **y** los pedidos de invitado con el mismo correo. Reemplaza correo (`anonimizado+<cliente o solicitud>@anonimizado.invalid`, así el correo real puede registrarse de nuevo), nombres (`Anonimizado`), teléfono, documento, nota, IP, user agent y dirección exacta de pedidos (queda el Ubigeo); quita el correo de carritos, canjes y datos del comprobante (quedan documento, nombre y domicilio fiscal); cancela los correos pendientes y vacía variables y destinatario del registro (salvo los del Libro de Reclamaciones); borra credencial, sesiones, verificaciones, direcciones, empresas, preferencias, bandeja, segmentos y métricas, notas, listas de deseos, suscripciones e intentos de login. **Se conservan** consentimientos (evidencia), hojas de reclamación, la solicitud y la lista de supresión. Si había pedidos **pagados**, `CustomerAnonymized@1` (`requestId`, `customerId`, `orderIds`, `anonymizedAt`) va al outbox en la misma transacción.
-- ⚠️ Deuda: los eventos ya publicados del outbox conservan datos personales hasta que la purga los borra, a los 30 días de entregados (ver «Retención»); el JWT de acceso vigente dura hasta 15 min (el perfil ya responde 404); marketing se anonimizará al implementarlo (los puntos ya: se pierde el saldo y se cierra la cuenta; las reseñas, preguntas y respuestas ya: quedan con el nombre «Cliente»; las encuestas conservan las respuestas sin el correo).
+- ⚠️ Deuda: los eventos ya publicados del outbox conservan datos personales hasta que la purga los borra, a los 30 días de entregados (ver «Retención»); el JWT de acceso vigente dura hasta 15 min (el perfil ya responde 404); marketing ya: salen de los flujos y campañas pendientes y se reemplaza el correo; los puntos ya: se pierde el saldo y se cierra la cuenta; las reseñas, preguntas y respuestas ya: quedan con el nombre «Cliente»; las encuestas conservan las respuestas sin el correo).
 
 ## Retención
 
@@ -284,6 +286,98 @@ Agregados clave: `Customer`, `Product`, `Cart`, `Promotion`, `Order`, `Payment`,
 - Migración `20270101000000_customer_segments` (columnas del año, autor y `version`, CHECK `ck_segments_*`, `ck_customer_metrics_*`, `ck_promotion_eligibility_segment` e índice parcial `promotion_eligibility_segment_idx`).
 - Pendiente: banners y listas de precios por segmento, campañas de marketing sobre segmentos, CLV predictivo y reglas de cumpleaños (el perfil aún no guarda la fecha de nacimiento).
 
+## Marketing
+
+- Módulo `marketing` (doc 09 §4–§5; decisiones en §5.1). Envía por `NOTIFIER`, con la categoría `marketing` de la plantilla.
+- **Audiencia** (`domain/audience.ts`, `marketingBlock`), revisada antes de cada envío y en este orden:
+  1. cuenta activa;
+  2. último consentimiento `marketing_email` otorgado;
+  3. dirección no suprimida;
+  4. tema no desactivado (`offers`, `news`, `recommendations`; `surveys` solo en preferencias);
+  5. tope semanal: correos de marketing de los últimos 7 días contra `marketing_settings.weekly_cap` (3 por defecto, de 0 a 20).
+- **Flujos** (agregado `MarketingFlow`, `domain/flow.ts`):
+  - Código `[a-z0-9_]{3,60}`. Disparador fijo: `welcome`, `cart_abandoned`, `win_back` (con `inactivityDays` 30–730) o `post_purchase`.
+  - Prioridad de 0 a 100, tema y segmento opcional.
+  - De 1 a 5 pasos, cada uno con espera en minutos (el primero del carrito, ≥ 30), plantilla **de marketing** y cupón opcional (promoción activa por cupón y no gestionada, con días de validez de 1 a 90).
+  - Nace inactivo. Activar fija `activatedAt`: solo entra lo que ocurre después, con una ventana de 7 días.
+  - Concurrencia con `version` (409 `marketing.flow_version_mismatch`).
+  - Errores 422: `marketing.invalid_flow` (con `problems`), `template_not_found`, `template_not_marketing`, `promotion_not_usable`, `segment_not_found`.
+  - Error 409: `marketing.code_taken`.
+- **Corrida** (Vercel Cron cada 15 min, `GET /api/v1/internal/marketing/run` con `Bearer $CRON_SECRET`; `RunMarketingHandler`):
+  1. **Inscribe** a los nuevos de cada flujo activo (candado por flujo, una inscripción por flujo y contexto).
+  2. Toma **hasta 200 pasos vencidos**, por prioridad, con lease de 10 min y `SKIP LOCKED`.
+  3. **Sale** si corresponde (`purchased`, `cart_closed`, `flow_inactive`, `no_consent`, `topic_disabled`, `suppressed`, `customer_inactive`, `coupon_unavailable`, `anonymized`).
+  4. **Posterga 24 h** si se alcanzó el tope.
+  5. Si el paso lleva cupón, **emite** un cupón personal: código `MKT` + 9 caracteres, determinista por inscripción y paso, de un solo uso, colgado del cupón `customer_bound` «Flujos de marketing» de la promoción.
+  6. **Envía** con clave `flow:<inscripción>:<paso>`. Un error reintenta en 1 h.
+  7. **Inicia** las campañas programadas (foto de destinatarios) y manda hasta 500 por campaña.
+  8. Envía los **avisos** de stock y precio (200 por tipo).
+  - Respuesta: `{marketingEnabled, enrolled, stepsSent, exited, postponed, completed, campaignsStarted, campaignMessages, campaignSkipped, campaignsFinished, alertsSent, failed}`.
+  - Sin `CUSTOMER_TOKEN_SECRET` no hay enlace de baja: no sale marketing (`marketingEnabled: false`), pero sí los avisos.
+  - Variables: `firstName`, `storeUrl`, `preferencesUrl` (`/cuenta/preferencias`), `unsubscribeUrl` (`/baja?token=`), cupón (`couponCode`, `couponDescription`, `couponExpiresOn`), carrito (`cartUrl`, `lines`) y pedido (`orderNumber`).
+- **Campañas** (agregado `MarketingCampaign`, `domain/campaign.ts`):
+  - Código, nombre, tema, segmento opcional y contenido (asunto, HTML y texto con `{{unsubscribeUrl}}`; 422 `notifications.missing_variables` si falta).
+  - El contenido vive en la plantilla `campaign_<código>`, con una versión nueva por cada cambio de contenido.
+  - Estados: `draft` → `scheduled` (fecha futura o ahora; `unschedule` vuelve) → `sending` → `sent`, o `cancelled`.
+  - Se edita solo en borrador (409 `marketing.campaign_not_editable`). Versión: 409 `marketing.campaign_version_mismatch`.
+  - Destinatarios en `marketing_campaign_recipients`: `pending` → `sent`/`skipped` con el motivo.
+- **Backoffice** `/api/v1/backoffice/marketing` (`ecommerce:marketing.write`, rol `marketing`):
+  - Ajustes: `GET|PUT settings` (`{weeklyCap, version}`; 409 `marketing.version_mismatch`).
+  - Flujos: `GET|POST flows` y `GET|PUT flows/:flowId` (`{version, isActive, …}`; el detalle trae inscripciones, motivos de salida y estadísticas de envío).
+  - Campañas: `GET|POST campaigns`, `GET|PUT campaigns/:campaignId` y `POST campaigns/:campaignId/schedule|unschedule|cancel` (`{version}`, `scheduledAt?`).
+  - Audiencia: `GET audience?segmentId&topic` (cuántos recibirían hoy).
+  - Estadísticas: enviados, entregados, abiertos, clics, rebotes, quejas, suprimidos, fallidos, y pedidos e ingresos atribuidos (pagados en los 5 días siguientes al envío).
+- **Cliente** `/api/v1/customers/me` (`@CustomerAuth()`):
+  - `GET|PUT notification-preferences` (`{topics}`; 422 `marketing.invalid_preferences`).
+  - `GET product-alerts` y `DELETE product-alerts/:kind/:alertId` (204; `kind` = `back-in-stock`/`price-drop`).
+- **Tienda** (`@Public()`):
+  - `POST /api/v1/store/product-alerts/:kind` (201 `{status: created|exists}`; con sesión o con `email`; `thresholdCents` en price-drop).
+    - 404 `marketing.variant_not_found`; 422 `marketing.invalid_threshold`, `invalid_email`.
+    - 409: `marketing.already_in_stock`, `no_price`, `too_many_alerts` (50 por correo).
+  - `GET|POST /api/v1/store/unsubscribe?token=` (correo enmascarado y si sigue suscrito; 422 `marketing.invalid_unsubscribe_token`).
+- **Baja en un clic** (`HmacMarketingCrypto`):
+  - El token es el id del cliente + HMAC con una clave derivada de `CUSTOMER_TOKEN_SECRET`, y no vence.
+  - La baja inserta un consentimiento revocado (canal `unsubscribe_link`) y saca al cliente de sus flujos.
+  - ⚠️ El BFF debe reenviar el `POST /baja` (Gmail/Yahoo) a `POST /api/v1/store/unsubscribe`.
+- **Avisos**: `back_in_stock` (vuelve a estar a la venta) y `price_drop` (baja del precio guardado al suscribirse, o hasta el umbral). Son transaccionales y se mandan una vez; suscribirse de nuevo re-arma el aviso.
+- **ARCO**:
+  - La descarga trae `marketing` (temas, avisos, flujos y campañas).
+  - La anonimización saca de los flujos (`anonymized`), omite los destinatarios pendientes, reemplaza los correos y borra preferencias y suscripciones.
+- Migración `20270102000000_marketing_flows`. Plantillas nuevas `post_purchase` y `price_drop` en la semilla `01_reference.sql`: correr `pnpm db:seed` en los entornos desplegados.
+- Pendiente:
+  - flujos de navegación abandonada, reposición, cumpleaños y niveles;
+  - WhatsApp/SMS y horario;
+  - prueba A/B y vista previa con un cliente real;
+  - envíos de campaña en segundo plano con Vercel Queues si las audiencias crecen;
+  - el dominio de marketing separado (SPF/DKIM/DMARC).
+
+## Feeds de productos
+
+- Módulo `feeds` (doc 17 §3.14). Calcula el feed **al pedirlo**, sin tabla propia: lee las fichas `published` con el producto activo en el ERP, por lotes de 500. `domain/feed.ts` (puro) arma los ítems y los renderiza.
+- **Un ítem por variante activa** que cumpla tres cosas: es vendible, tiene precio vigente en la lista `DEFAULT` y tiene al menos una imagen. Las que no entran se cuentan en `X-Feed-Skipped` (`no_price`, `no_image`, `not_sellable`).
+- **Campos de cada ítem:**
+  - `id` = SKU y `mpn` = SKU.
+  - `item_group_id` = id del producto, solo si tiene más de una variante. En ese caso el título agrega la variante («Polo básico - Rojo / M») y el enlace lleva `?variante=<id>`.
+  - Título de hasta 150 caracteres. Descripción en texto plano desde el Markdown, de hasta 5 000; si no hay, el subtítulo o el título.
+  - Imagen de la variante primero y luego las del producto, sin repetir, con hasta 10 adicionales. Las URL relativas (`/api/v1/files/…`) se completan con `STOREFRONT_URL`.
+  - Disponibilidad con la misma regla que la tienda: `in_stock`, `out_of_stock`, `preorder` o `backorder`.
+  - Con precio tachado, `price` lleva el regular y `sale_price` el de oferta, en formato «159.90 PEN».
+  - `brand`.
+  - `gtin` solo si el código de barras es un GTIN-8/12/13/14 con dígito verificador válido; si no, `identifier_exists = no`.
+  - `condition = new`.
+  - `product_type`: las migas de la categoría principal.
+  - `color` y `size`, desde las opciones llamadas Color/Tono y Talla/Size/Tamaño/Medida.
+- **Endpoints** (`@Public()`; `Cache-Control: public, s-maxage=3600, stale-while-revalidate=86400`; cabeceras `X-Feed-Items` y `X-Feed-Skipped`):
+  - `GET /api/v1/store/feeds/google.xml`: RSS 2.0 con el espacio `g:`. Meta también lo acepta.
+  - `GET /api/v1/store/feeds/meta.csv`: CSV RFC 4180 con las columnas del catálogo de Meta; la disponibilidad va en palabras (`in stock`, `available for order`…).
+- ⚠️ Para que Google acepte las variantes, la ficha del front debe mostrar la variante de `?variante=` con su precio. El envío y los impuestos se configuran en Merchant Center, porque en Perú el precio ya incluye el IGV.
+- Pendiente:
+  - excluir productos del feed;
+  - `google_product_category` por categoría;
+  - etiquetas personalizadas (`custom_label_*`) para campañas;
+  - feeds por país o idioma (no aplica: una sola tienda en Perú);
+  - la API de Content de Google en lugar del archivo.
+
 ## Notificaciones
 
 - Módulo `notifications` (doc 09), **solo correo transaccional** por ahora. Los módulos piden un envío con el puerto `NOTIFIER` (`src/shared/application/notifications.ts`, global): `{template, to, idempotencyKey, source, variables, sensitive?}`. `notify()` **nunca lanza**: devuelve `sent` / `duplicate` / `suppressed` / `failed`, así la operación de negocio sigue aunque el correo falle. `EMAIL_SENDER` (Mailpit / Resend / log) queda como adaptador de bajo nivel y solo lo usa el despachador.
@@ -302,6 +396,8 @@ Agregados clave: `Customer`, `Product`, `Cart`, `Promotion`, `Order`, `Payment`,
   | `review_request` | `reviews` (Cron, 5 días tras la entrega) | `review_request:<pedido>` |
   | `question_answered` | `reviews` al publicarse una respuesta | `question_answered:<respuesta>` |
   | `nps_survey` | `feedback` (Cron, N días tras la entrega) | `survey_invitation:<invitación>` |
+  | `back_in_stock`, `price_drop` (transaccionales) | `marketing` (Cron) | `<plantilla>:<suscripción>` |
+  | `welcome`, `abandoned_cart_1/2/3`, `win_back`, `post_purchase`, `campaign_<código>` (marketing) | `marketing` (Cron) | `flow:<inscripción>:<paso>` · `campaign:<campaña>:<cliente>` |
 
 - **Registro** (`notification_log`): clave de idempotencia **única** (la misma petición dos veces = un correo; el id del registro va como `Idempotency-Key` a Resend), plantilla y versión enviadas, asunto, variables (null si son sensibles), proveedor e id del mensaje, intentos y estados (`queued` → `sent` → `delivered`/`opened`/`clicked`, o `bounced`/`complained`/`failed`/`suppressed`).
 - **Reintentos**: un fallo del proveedor queda `failed` con `next_attempt_at` (1 min, 5 min, 30 min, 2 h, 12 h; 6 intentos). Un envío que murió a medias se retoma a los 10 min. Vercel Cron cada 5 min: `GET /api/v1/internal/notifications/retry` con `Authorization: Bearer $CRON_SECRET`. Un envío logrado más tarde publica `NotificationSentLater` (EventBus; `complaints` lo usa para marcar la fecha de envío).
@@ -309,7 +405,8 @@ Agregados clave: `Customer`, `Product`, `Cart`, `Promotion`, `Order`, `Payment`,
 - **Webhook de Resend** `POST /api/v1/notifications/resend/webhook` (`@Public()`, fuera de Swagger): firma **Svix** (`svix-id`, `svix-timestamp`, `svix-signature`; tolerancia 5 min) con `RESEND_WEBHOOK_SECRET` (`whsec_…`; sin él, 503; firma inválida, 401). Los eventos solo hacen avanzar el estado; rebote duro y queja de spam son finales y alimentan la supresión (también si el mensaje no está en el registro).
 - **Backoffice** `/api/v1/backoffice/notifications` (`ecommerce:notifications.manage`, roles `marketing` y `customer_service` en la semilla del ERP): `GET templates`, `GET templates/:code` (versiones, contenido integrado y variables de ejemplo), `POST templates/:code/versions` (`{subject, bodyHtml, bodyText, activate?}`; activa por defecto), `POST templates/:code/activate` (`{versionNumber}`; `null` = la integrada), `POST templates/:code/enable|disable`, `POST templates/:code/preview` (`{content?, variables?}`); `GET log` (`recipient`, `status`, `template`, paginado), `GET log/:id`, `POST log/:id/resend` (clave nueva; 422 `notifications.not_resendable` si no hay variables); `GET|POST suppressions`, `DELETE suppressions/:id`.
 - Formato para los correos en `src/shared/application/formatting.ts`: `formatSoles` (`S/ 1,249.90`), fechas de Lima (`dd/mm/aaaa`, con hora).
-- Pendiente: el PDF del comprobante llega con el PSE real (hoy el correo enlaza al pedido), en reparto / entrega fallida / listo para recoger (con el courier), marketing (preferencias, consentimiento, baja en un clic, flujos, campañas), WhatsApp, centro de notificaciones del cliente y enviar en segundo plano con Vercel Queues si los envíos alargan las respuestas.
+- Un correo de marketing sin `unsubscribeUrl` no sale (`failed`, «Un correo de marketing necesita el enlace de baja»); con él lleva `List-Unsubscribe` y `List-Unsubscribe-Post`. Las versiones de las plantillas de marketing deben usar `{{unsubscribeUrl}}`. El registro guarda `flow_enrollment_id` o `campaign_id` (atribución).
+- Pendiente: el PDF del comprobante llega con el PSE real (hoy el correo enlaza al pedido), en reparto / entrega fallida / listo para recoger (con el courier), WhatsApp, centro de notificaciones del cliente y enviar en segundo plano con Vercel Queues si los envíos alargan las respuestas.
 
 ## Avisos al personal
 
@@ -349,6 +446,7 @@ Agregados clave: `Customer`, `Product`, `Cart`, `Promotion`, `Order`, `Payment`,
   | `questionWrite` | `POST store/products/:slug/questions`, `POST store/questions/:id/answers` | 10 / 1 h |
   | `surveyResponse` | `GET store/surveys/:token`, `POST store/surveys/:token/response` | 30 / 10 min |
   | `pointsRedeem` | `POST customers/me/loyalty/redemptions`, `DELETE customers/me/loyalty/coupons/:id` | 10 / 10 min |
+  | `productAlert` / `unsubscribe` | `POST store/product-alerts/:kind` · `GET`/`POST store/unsubscribe` | 20 / 1 h · 30 / 10 min |
 
 - Contadores en **Redis** (`REDIS_URL`; Upstash en Vercel, el `redis` de docker compose en local): `RedisThrottlerStorage` con un script Lua atómico (probado contra Redis real en `test/rate-limit-redis.e2e-spec.ts`). Si Redis falla o tarda más de 1 s, **deja pasar** y avisa en el log. Sin `REDIS_URL`, en memoria por instancia (aviso en producción). `RATE_LIMIT_ENABLED=false` lo apaga; `RATE_LIMIT_ALLOWLIST` exime IPs (los e2e eximen el loopback y prueban con la IP del BFF).
 - Pendiente: límite por correo además de por IP (registro y recuperación) y Vercel Firewall/BotID delante de los formularios públicos.

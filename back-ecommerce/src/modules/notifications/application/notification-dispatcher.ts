@@ -11,7 +11,7 @@ import {
 } from '../../../shared/application/notifications';
 import { CLOCK, ID_GENERATOR } from '../../../shared/application/tokens';
 import { nextRetryAt, SEND_LEASE_MS, suppressionBlocks } from '../domain/delivery';
-import { type NotificationTemplate } from '../domain/notification-template';
+import { type NotificationTemplate, UNSUBSCRIBE_VARIABLE } from '../domain/notification-template';
 import { renderContent } from '../domain/template';
 import {
   NOTIFICATION_LOG_STORE,
@@ -118,6 +118,8 @@ export class NotificationDispatcher implements Notifier {
       customerId: request.customerId ?? null,
       sourceType: request.source?.type ?? null,
       sourceId: request.source?.id ?? null,
+      flowEnrollmentId: request.attribution?.flowEnrollmentId ?? null,
+      campaignId: request.attribution?.campaignId ?? null,
       // Con variables secretas no se guarda nada: no se podrá reintentar ni reenviar.
       variables: secret ? null : { ...request.variables },
       queuedAt: now,
@@ -144,6 +146,10 @@ export class NotificationDispatcher implements Notifier {
     if (template.channel !== 'email') return this.giveUp(record, `Canal ${template.channel} sin proveedor`);
     const content = template.effectiveContent();
     if (content === null) return this.giveUp(record, 'La plantilla no tiene una versión activa');
+    const unsubscribeUrl = variables[UNSUBSCRIBE_VARIABLE];
+    if (template.category === 'marketing' && (typeof unsubscribeUrl !== 'string' || unsubscribeUrl === '')) {
+      return this.giveUp(record, 'Un correo de marketing necesita el enlace de baja');
+    }
 
     const rendered = renderContent(content.parsed, variables);
     const templateVersionId = content.source === 'version' ? content.version.id : null;
@@ -155,6 +161,14 @@ export class NotificationDispatcher implements Notifier {
         html: rendered.html,
         text: rendered.text,
         idempotencyKey: record.id,
+        ...(template.category === 'marketing'
+          ? {
+              headers: {
+                'List-Unsubscribe': `<${String(unsubscribeUrl)}>`,
+                'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+              },
+            }
+          : {}),
       });
       const at = this.clock.now();
       await this.log.update(record.id, {

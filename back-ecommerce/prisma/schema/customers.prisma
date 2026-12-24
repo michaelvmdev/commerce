@@ -270,6 +270,7 @@ model Segment {
   memberships SegmentMembership[]
   banners     Banner[]
   campaigns   MarketingCampaign[]
+  flows       MarketingFlow[]
 
   @@map("segments")
 }

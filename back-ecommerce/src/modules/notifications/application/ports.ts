@@ -61,6 +61,8 @@ export interface NewLogEntry {
   readonly customerId: string | null;
   readonly sourceType: string | null;
   readonly sourceId: string | null;
+  readonly flowEnrollmentId: string | null;
+  readonly campaignId: string | null;
   readonly variables: Record<string, unknown> | null;
   readonly queuedAt: Date;
   /** Plazo del envío en curso (o `null` si no se podrá retomar). */

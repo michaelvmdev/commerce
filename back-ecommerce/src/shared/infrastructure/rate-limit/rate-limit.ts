@@ -38,6 +38,10 @@ export const RATE_LIMITS = {
   surveyResponse: { limit: 30, windowSeconds: 600 },
   /** Programa de puntos: canjear por un cupón y anularlo. */
   pointsRedeem: { limit: 10, windowSeconds: 600 },
+  /** Avisos de «volvió a stock» y «bajó de precio» (sin sesión se pide el correo). */
+  productAlert: { limit: 20, windowSeconds: 3_600 },
+  /** Baja en un clic desde el correo de marketing (el token es imposible de adivinar). */
+  unsubscribe: { limit: 30, windowSeconds: 600 },
 } as const satisfies Record<string, RateLimitRule>;
 
 /** Nombre del único throttler registrado (los límites van por ruta con `@RateLimit`). */

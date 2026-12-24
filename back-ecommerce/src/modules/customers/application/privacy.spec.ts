@@ -130,6 +130,7 @@ class FakeVault implements PersonalDataVault {
       surveyResponses: [],
       segmentation: null,
       loyaltyPoints: [],
+      marketing: {},
       dataRequests: [],
     };
   }

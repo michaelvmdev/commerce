@@ -23,6 +23,8 @@ export interface NotificationRequest {
    * se reintenta ni se reenvía después (el cliente pide otro enlace).
    */
   readonly sensitive?: readonly string[];
+  /** Marketing: el flujo o la campaña que lo envía (métricas e ingresos atribuidos). */
+  readonly attribution?: { readonly flowEnrollmentId?: string; readonly campaignId?: string };
 }
 
 export type NotificationOutcomeStatus =

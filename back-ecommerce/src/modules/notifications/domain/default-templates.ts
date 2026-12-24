@@ -25,6 +25,25 @@ ${body}
 
 const note = (text: string) => `<p style="font-size:12px;color:#555">${text}</p>`;
 
+/** Pie obligatorio de todo correo de marketing (doc 09 §5): por qué lo recibe y baja en un clic. */
+const marketingFooterHtml = note(
+  'Recibes este correo porque aceptaste recibir novedades de la tienda. <a href="{{preferencesUrl}}">Elige qué recibir</a> · <a href="{{unsubscribeUrl}}">Darme de baja</a>',
+);
+const marketingFooterText = `
+Recibes este correo porque aceptaste recibir novedades de la tienda.
+Elige qué recibir: {{preferencesUrl}}
+Darme de baja: {{unsubscribeUrl}}`;
+const couponHtml = `{{#if couponCode}}<p>Tu código: <strong>{{couponCode}}</strong> — {{couponDescription}}{{#if couponExpiresOn}}, válido hasta el {{couponExpiresOn}}{{/if}}. Es personal y de un solo uso.</p>{{/if}}`;
+const couponText = `{{#if couponCode}}
+Tu código: {{couponCode}} — {{couponDescription}}{{#if couponExpiresOn}}, válido hasta el {{couponExpiresOn}}{{/if}}. Es personal y de un solo uso.
+{{/if}}`;
+const marketingSample = {
+  firstName: 'Ana',
+  storeUrl: 'https://tienda.pe',
+  preferencesUrl: 'https://tienda.pe/cuenta/preferencias',
+  unsubscribeUrl: 'https://tienda.pe/baja?token=EJEMPLO',
+};
+
 const sampleLines = [
   { title: 'Zapatilla Andina', details: 'Talla 42 · Negro', quantity: 1, total: 'S/ 249.90' },
   { title: 'Medias deportivas', details: '', quantity: 3, total: 'S/ 45.00' },
@@ -522,6 +541,162 @@ Te reembolsaremos {{approvedRefund}} al mismo medio de pago. Te avisaremos cuand
 {{#if answeredAt}}
 Fecha de respuesta: {{answeredAt}}{{/if}}{{#if provider}}
 {{provider}}{{/if}}`,
+    },
+  },
+  // ─── Solicitudes del cliente (transaccionales: las pidió para ese producto) ──
+  {
+    code: 'back_in_stock',
+    mandatory: false,
+    required: ['productTitle', 'productUrl'],
+    sample: {
+      productTitle: 'Zapatilla Andina',
+      variantDetails: 'Talla 42 · Negro',
+      price: 'S/ 249.90',
+      productUrl: 'https://tienda.pe/productos/zapatilla-andina',
+    },
+    content: {
+      subject: 'Volvió: {{productTitle}}',
+      bodyHtml:
+        page(`<p>Nos pediste avisarte: <strong>{{productTitle}}</strong>{{#if variantDetails}} ({{variantDetails}}){{/if}} ya está disponible{{#if price}} a {{price}}{{/if}}.</p>
+<p><a href="{{productUrl}}">Ver el producto</a></p>
+${note('Te avisamos una sola vez. Las unidades son limitadas y no las reservamos.')}`),
+      bodyText: `Nos pediste avisarte: {{productTitle}}{{#if variantDetails}} ({{variantDetails}}){{/if}} ya está disponible{{#if price}} a {{price}}{{/if}}.
+
+{{productUrl}}
+
+Te avisamos una sola vez. Las unidades son limitadas y no las reservamos.`,
+    },
+  },
+  {
+    code: 'price_drop',
+    mandatory: false,
+    required: ['productTitle', 'productUrl', 'price'],
+    sample: {
+      productTitle: 'Zapatilla Andina',
+      variantDetails: 'Talla 42 · Negro',
+      previousPrice: 'S/ 249.90',
+      price: 'S/ 199.90',
+      productUrl: 'https://tienda.pe/productos/zapatilla-andina',
+    },
+    content: {
+      subject: 'Bajó de precio: {{productTitle}}',
+      bodyHtml:
+        page(`<p>Nos pediste avisarte: <strong>{{productTitle}}</strong>{{#if variantDetails}} ({{variantDetails}}){{/if}} bajó de {{previousPrice}} a <strong>{{price}}</strong>.</p>
+<p><a href="{{productUrl}}">Ver el producto</a></p>
+${note('Te avisamos una sola vez. El precio puede volver a cambiar.')}`),
+      bodyText: `Nos pediste avisarte: {{productTitle}}{{#if variantDetails}} ({{variantDetails}}){{/if}} bajó de {{previousPrice}} a {{price}}.
+
+{{productUrl}}
+
+Te avisamos una sola vez. El precio puede volver a cambiar.`,
+    },
+  },
+  // ─── Marketing (solo con consentimiento; siempre con el enlace de baja) ───────
+  {
+    code: 'welcome',
+    mandatory: false,
+    required: ['unsubscribeUrl'],
+    sample: {
+      ...marketingSample,
+      couponCode: 'MKT7KQ2M9XPA',
+      couponDescription: '10 % en tu primera compra',
+      couponExpiresOn: '31/01/2027',
+    },
+    content: {
+      subject: 'Bienvenida, {{firstName}}',
+      bodyHtml: page(`<p>Hola {{firstName}}, gracias por suscribirte a nuestras novedades.</p>
+<p>Te escribiremos con ofertas y lanzamientos, sin llenar tu bandeja.</p>
+${couponHtml}
+<p><a href="{{storeUrl}}">Ir a la tienda</a></p>
+${marketingFooterHtml}`),
+      bodyText: `Hola {{firstName}}, gracias por suscribirte a nuestras novedades.
+Te escribiremos con ofertas y lanzamientos, sin llenar tu bandeja.
+${couponText}
+Ir a la tienda: {{storeUrl}}
+${marketingFooterText}`,
+    },
+  },
+  ...[1, 2, 3].map((n) => ({
+    code: `abandoned_cart_${n}`,
+    mandatory: false,
+    required: ['unsubscribeUrl', 'cartUrl'],
+    sample: {
+      ...marketingSample,
+      cartUrl: 'https://tienda.pe/carrito',
+      lines: [{ title: 'Zapatilla Andina', details: 'Talla 42 · Negro', quantity: 1 }],
+      ...(n === 3
+        ? {
+            couponCode: 'MKT7KQ2M9XPA',
+            couponDescription: 'S/ 20 de descuento',
+            couponExpiresOn: '31/01/2027',
+          }
+        : {}),
+    },
+    content: {
+      subject:
+        n === 1
+          ? 'Dejaste algo en tu carrito'
+          : n === 2
+            ? '¿Lo pensaste mejor? Tu carrito te espera'
+            : 'Un regalo para completar tu compra',
+      bodyHtml:
+        page(`<p>Hola {{firstName}}, ${n === 1 ? 'guardamos tu carrito para que termines tu compra cuando quieras.' : n === 2 ? 'lo que elegiste sigue en tu carrito. Mira lo que opinan otros clientes antes de decidir.' : 'queremos ayudarte a terminar tu compra.'}</p>
+<ul>{{#each lines}}<li>{{title}}{{#if details}} ({{details}}){{/if}} × {{quantity}}</li>{{/each}}</ul>
+${couponHtml}
+<p><a href="{{cartUrl}}">Volver a mi carrito</a></p>
+${note('Los precios y la disponibilidad pueden cambiar hasta que pagues.')}
+${marketingFooterHtml}`),
+      bodyText: `Hola {{firstName}}, ${n === 1 ? 'guardamos tu carrito para que termines tu compra cuando quieras.' : n === 2 ? 'lo que elegiste sigue en tu carrito. Mira lo que opinan otros clientes antes de decidir.' : 'queremos ayudarte a terminar tu compra.'}
+
+{{#each lines}}- {{title}}{{#if details}} ({{details}}){{/if}} × {{quantity}}
+{{/each}}${couponText}
+Volver a mi carrito: {{cartUrl}}
+
+Los precios y la disponibilidad pueden cambiar hasta que pagues.
+${marketingFooterText}`,
+    },
+  })),
+  {
+    code: 'win_back',
+    mandatory: false,
+    required: ['unsubscribeUrl'],
+    sample: {
+      ...marketingSample,
+      couponCode: 'MKT7KQ2M9XPA',
+      couponDescription: '15 % en tu próxima compra',
+      couponExpiresOn: '31/01/2027',
+    },
+    content: {
+      subject: '{{firstName}}, te extrañamos',
+      bodyHtml:
+        page(`<p>Hola {{firstName}}, hace tiempo que no nos visitas. Tenemos novedades que te pueden gustar.</p>
+${couponHtml}
+<p><a href="{{storeUrl}}">Ver las novedades</a></p>
+${marketingFooterHtml}`),
+      bodyText: `Hola {{firstName}}, hace tiempo que no nos visitas. Tenemos novedades que te pueden gustar.
+${couponText}
+Ver las novedades: {{storeUrl}}
+${marketingFooterText}`,
+    },
+  },
+  {
+    code: 'post_purchase',
+    mandatory: false,
+    required: ['unsubscribeUrl'],
+    sample: { ...marketingSample, orderNumber: '#10458' },
+    content: {
+      subject: 'Ideas para acompañar tu pedido {{orderNumber}}',
+      bodyHtml:
+        page(`<p>Hola {{firstName}}, esperamos que estés disfrutando tu pedido <strong>{{orderNumber}}</strong>.</p>
+<p>Te dejamos algunas ideas que combinan con lo que compraste.</p>
+${couponHtml}
+<p><a href="{{storeUrl}}">Ver recomendaciones</a></p>
+${marketingFooterHtml}`),
+      bodyText: `Hola {{firstName}}, esperamos que estés disfrutando tu pedido {{orderNumber}}.
+Te dejamos algunas ideas que combinan con lo que compraste.
+${couponText}
+Ver recomendaciones: {{storeUrl}}
+${marketingFooterText}`,
     },
   },
 ];

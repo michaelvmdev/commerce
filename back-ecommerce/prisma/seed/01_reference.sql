@@ -148,5 +148,7 @@ INSERT INTO notification_templates (id, code, name, channel, category) VALUES
   (gen_random_uuid(), 'abandoned_cart_2',       'Carrito abandonado 24 h',             'email', 'marketing'),
   (gen_random_uuid(), 'abandoned_cart_3',       'Carrito abandonado 72 h (cupón)',     'email', 'marketing'),
   (gen_random_uuid(), 'win_back',               'Recuperar cliente',                   'email', 'marketing'),
-  (gen_random_uuid(), 'birthday',               'Cumpleaños',                          'email', 'marketing')
+  (gen_random_uuid(), 'birthday',               'Cumpleaños',                          'email', 'marketing'),
+  (gen_random_uuid(), 'post_purchase',          'Poscompra (venta cruzada)',           'email', 'marketing'),
+  (gen_random_uuid(), 'price_drop',             'Bajó de precio (solicitado)',         'email', 'transactional')
 ON CONFLICT (code) DO NOTHING;

@@ -38,6 +38,9 @@ export type EffectiveContent =
 
 const MAX_VERSIONS = 200;
 
+/** Variable con el enlace de baja: obligatoria en las plantillas de marketing. */
+export const UNSUBSCRIBE_VARIABLE = 'unsubscribeUrl';
+
 export class NotificationTemplate {
   private props: NotificationTemplateProps;
   private readonly added: TemplateVersionProps[] = [];
@@ -83,8 +86,12 @@ export class NotificationTemplate {
     return this.builtin?.mandatory ?? false;
   }
 
+  /** Las de fábrica y, en todo correo de marketing, el enlace de baja en un clic (doc 09 §5). */
   get requiredVariables(): readonly string[] {
-    return this.builtin?.required ?? [];
+    const required = this.builtin?.required ?? [];
+    return this.props.category === 'marketing' && !required.includes(UNSUBSCRIBE_VARIABLE)
+      ? [...required, UNSUBSCRIBE_VARIABLE]
+      : required;
   }
 
   /** Versiones creadas en esta operación (el repositorio las inserta). */

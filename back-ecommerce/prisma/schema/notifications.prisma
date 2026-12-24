@@ -37,6 +37,7 @@ model NotificationTemplate {
   versions  NotificationTemplateVersion[]
   logs      NotificationLog[]
   flowSteps MarketingFlowStep[]
+  campaigns MarketingCampaign[]
 
   @@map("notification_templates")
 }
@@ -150,17 +151,28 @@ model SuppressionEntry {
 }
 
 model MarketingFlow {
-  id             String   @id @default(uuid(7)) @db.Uuid
-  code           String   @unique @db.VarChar(60)
-  name           String   @db.VarChar(160)
+  id             String    @id @default(uuid(7)) @db.Uuid
+  code           String    @unique @db.VarChar(60)
+  name           String    @db.VarChar(160)
   /// Evento disparador: "cart.abandoned", "customer.subscribed"…
-  trigger        String   @db.VarChar(80)
-  priority       Int      @default(0)
-  exitConditions Json?    @map("exit_conditions")
-  isActive       Boolean  @default(false) @map("is_active")
-  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt      DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  trigger        String    @db.VarChar(80)
+  priority       Int       @default(0)
+  /// Sin uso: las salidas dependen del disparador (`marketing/domain/flow.ts`).
+  exitConditions Json?     @map("exit_conditions")
+  isActive       Boolean   @default(false) @map("is_active")
+  /// Tema del centro de preferencias que respeta el flujo (offers, news, recommendations).
+  topic          String    @default("offers") @db.VarChar(30)
+  /// Solo inscribe a miembros de este segmento (null = todos los suscritos).
+  segmentId      String?   @map("segment_id") @db.Uuid
+  /// win_back: días sin comprar para entrar.
+  inactivityDays Int?      @map("inactivity_days") @db.SmallInt
+  /// Última activación: la bienvenida no inscribe suscripciones anteriores.
+  activatedAt    DateTime? @map("activated_at") @db.Timestamptz(6)
+  version        Int       @default(0)
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
+  segment     Segment?                  @relation(fields: [segmentId], references: [id])
   steps       MarketingFlowStep[]
   enrollments MarketingFlowEnrollment[]
 
@@ -176,9 +188,12 @@ model MarketingFlowStep {
   templateId        String  @map("template_id") @db.Uuid
   /// Promoción para generar un cupón único en este paso (ej. último recordatorio).
   couponPromotionId String? @map("coupon_promotion_id") @db.Uuid
+  /// Días de validez del cupón personal generado (con `couponPromotionId`).
+  couponValidDays   Int?    @map("coupon_valid_days") @db.SmallInt
 
-  flow     MarketingFlow        @relation(fields: [flowId], references: [id], onDelete: Cascade)
-  template NotificationTemplate @relation(fields: [templateId], references: [id])
+  flow            MarketingFlow        @relation(fields: [flowId], references: [id], onDelete: Cascade)
+  template        NotificationTemplate @relation(fields: [templateId], references: [id])
+  couponPromotion Promotion?           @relation(fields: [couponPromotionId], references: [id])
 
   @@unique([flowId, position])
   @@map("marketing_flow_steps")
@@ -209,8 +224,10 @@ model MarketingFlowEnrollment {
   flow MarketingFlow     @relation(fields: [flowId], references: [id])
   logs NotificationLog[]
 
+  @@unique([flowId, contextType, contextId], where: raw("context_id IS NOT NULL"), map: "flow_enrollments_context_key")
   @@index([nextRunAt], where: raw("status = 'active'"), map: "flow_enrollments_due_idx")
   @@index([flowId, email])
+  @@index([customerId], where: raw("status = 'active'"), map: "flow_enrollments_customer_active_idx")
   @@map("marketing_flow_enrollments")
 }
 
@@ -230,21 +247,59 @@ model MarketingCampaign {
   code              String              @unique @db.VarChar(60)
   name              String              @db.VarChar(160)
   channel           NotificationChannel
+  /// Plantilla propia de la campaña (`campaign_<código>`, de marketing) y su versión vigente.
+  templateId        String?             @map("template_id") @db.Uuid
   templateVersionId String?             @map("template_version_id") @db.Uuid
   segmentId         String?             @map("segment_id") @db.Uuid
+  topic             String              @default("offers") @db.VarChar(30)
   status            CampaignStatus      @default(draft)
   scheduledAt       DateTime?           @map("scheduled_at") @db.Timestamptz(6)
+  startedAt         DateTime?           @map("started_at") @db.Timestamptz(6)
   sentAt            DateTime?           @map("sent_at") @db.Timestamptz(6)
+  cancelledAt       DateTime?           @map("cancelled_at") @db.Timestamptz(6)
   recipientsCount   Int                 @default(0) @map("recipients_count")
+  version           Int                 @default(0)
   createdByStaffId  String?             @map("created_by_staff_id") @db.Uuid
   createdAt         DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt         DateTime            @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
+  template        NotificationTemplate?        @relation(fields: [templateId], references: [id])
   templateVersion NotificationTemplateVersion? @relation(fields: [templateVersionId], references: [id])
   segment         Segment?                     @relation(fields: [segmentId], references: [id])
   logs            NotificationLog[]
+  recipients      MarketingCampaignRecipient[]
 
   @@map("marketing_campaigns")
+}
+
+/// Destinatarios fijados al empezar el envío de una campaña; se envían por lotes. `status`:
+/// pending, sent, skipped (con `skip_reason`).
+model MarketingCampaignRecipient {
+  campaignId        String    @map("campaign_id") @db.Uuid
+  customerId        String    @map("customer_id") @db.Uuid
+  email             String    @db.VarChar(254)
+  status            String    @default("pending") @db.VarChar(20)
+  skipReason        String?   @map("skip_reason") @db.VarChar(40)
+  notificationLogId String?   @map("notification_log_id") @db.Uuid
+  processedAt       DateTime? @map("processed_at") @db.Timestamptz(6)
+
+  campaign MarketingCampaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+
+  @@id([campaignId, customerId])
+  @@index([campaignId], where: raw("(status)::text = 'pending'::text"), map: "campaign_recipients_pending_idx")
+  @@map("marketing_campaign_recipients")
+}
+
+/// Reglas de presión del marketing (doc 09 §4.1): una sola fila (`id = 1`).
+model MarketingSettings {
+  id             Int      @id @default(1) @db.SmallInt
+  /// Máximo de correos de marketing por cliente en 7 días.
+  weeklyCap      Int      @default(3) @map("weekly_cap") @db.SmallInt
+  version        Int      @default(0)
+  updatedByStaff String?  @map("updated_by_staff_id") @db.Uuid
+  updatedAt      DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("marketing_settings")
 }
 
 model BackInStockSubscription {
@@ -262,13 +317,15 @@ model BackInStockSubscription {
 }
 
 model PriceDropSubscription {
-  id             String    @id @default(uuid(7)) @db.Uuid
-  variantId      String    @map("variant_id") @db.Uuid
-  customerId     String?   @map("customer_id") @db.Uuid
-  email          String    @db.VarChar(254)
-  thresholdCents BigInt?   @map("threshold_cents")
-  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
-  notifiedAt     DateTime? @map("notified_at") @db.Timestamptz(6)
+  id                       String    @id @default(uuid(7)) @db.Uuid
+  variantId                String    @map("variant_id") @db.Uuid
+  customerId               String?   @map("customer_id") @db.Uuid
+  email                    String    @db.VarChar(254)
+  thresholdCents           BigInt?   @map("threshold_cents")
+  /// Precio con IGV al suscribirse: avisa si baja de este (o del umbral, si se dio).
+  priceAtSubscriptionCents BigInt    @map("price_at_subscription_cents")
+  createdAt                DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  notifiedAt               DateTime? @map("notified_at") @db.Timestamptz(6)
 
   variant Variant @relation(fields: [variantId], references: [id], onDelete: Cascade)
 

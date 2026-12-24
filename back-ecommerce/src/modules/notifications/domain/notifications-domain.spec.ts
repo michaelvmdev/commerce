@@ -269,13 +269,13 @@ describe('NotificationTemplate', () => {
   });
 
   it('errores al activar y plantillas sin fábrica', () => {
-    const template = NotificationTemplate.restore(props({ code: 'win_back', category: 'marketing' }), null);
+    const template = NotificationTemplate.restore(props({ code: 'birthday', category: 'marketing' }), null);
     expect(template.effectiveContent()).toBeNull();
     const none = template.activate(null);
     expect(!none.ok && none.error.code).toBe('notifications.no_builtin');
     const missing = template.activate(9);
     expect(!missing.ok && missing.error.code).toBe('notifications.version_not_found');
-    expect(template.requiredVariables).toEqual([]);
+    expect(template.requiredVariables).toEqual(['unsubscribeUrl']);
   });
 
   it('una versión guardada que no parsea cae a la de fábrica', () => {

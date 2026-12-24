@@ -252,7 +252,7 @@ Implica mover `reviews`, `feedback`, `loyalty` y B2B de la fase 4 a la 5 (antes 
 ### 3.14 Brechas menores
 | Tema | Recomendación |
 |------|---------------|
-| **Feeds de productos** (Google Merchant Center, catálogo de Meta) para publicidad | Exportación del catálogo publicado en fase 5 |
+| **Feeds de productos** (Google Merchant Center, catálogo de Meta) para publicidad | Exportación del catálogo publicado en fase 5. ✅ Implementado (2026-12-24, `feeds` de back-ecommerce): `GET /api/v1/store/feeds/google.xml` (RSS con `g:`) y `meta.csv`, calculados al pedirlos con caché de 1 h en la CDN, un ítem por variante a la venta con GTIN validado y precio de oferta |
 | **Contingencia del PSE** | Si el PSE falla, los pedidos siguen; los comprobantes quedan en cola con reintentos y alerta si superan N horas sin emitirse (riesgo de plazos de SUNAT) |
 | **Empresa única** | Declarar explícitamente: un solo RUC. Multiempresa fuera de alcance (ADR) |
 | **Cookies y consentimiento de analítica** | Banner con opción de rechazar tan visible como aceptar (patrones oscuros, doc 10); registrar el consentimiento |

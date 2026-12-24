@@ -6466,6 +6466,544 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
     });
   });
 
+  describe('marketing: flujos, campañas, preferencias, baja en un clic y avisos de stock y precio', () => {
+    const prisma = () => app.get(PrismaService);
+    const BASE = '/api/v1/backoffice/marketing';
+    const BOOK_V = '0193a1b2-c3d4-7e5f-8a6b-00000000d003';
+    const as = (token: string) => ({ Authorization: `Bearer ${token}` });
+    const run = async () =>
+      (
+        await http()
+          .get('/api/v1/internal/marketing/run')
+          .set('Authorization', `Bearer ${CRON_SECRET}`)
+          .expect(200)
+      ).body as Record<string, number | boolean>;
+    const customer = { token: '', id: '', email: 'marketing.ana@correo.pe' };
+    const optOut = { token: '', id: '', email: 'marketing.sin@correo.pe' };
+    let writer: string;
+    let flowId = '';
+    let campaignId = '';
+    let unsubscribeToken = '';
+
+    const register = async (who: typeof customer, marketingEmail: boolean) => {
+      const res = await http()
+        .post('/api/v1/customers/auth/register')
+        .send({
+          email: who.email,
+          password: 'olas altas en punta rocas',
+          firstName: 'Ana',
+          lastName: 'Marketing',
+          acceptTerms: true,
+          acceptPrivacy: true,
+          marketingEmail,
+        })
+        .expect(201);
+      who.token = res.body.accessToken as string;
+      who.id = res.body.customerId as string;
+    };
+
+    beforeAll(async () => {
+      writer = await issuer.sign({ permissions: ['ecommerce:marketing.write'] });
+    });
+
+    it('ajustes con permiso y versión', async () => {
+      await http().get(`${BASE}/settings`).expect(401);
+      const reader = await issuer.sign({ permissions: ['ecommerce:customers.read'] });
+      await http().get(`${BASE}/settings`).set(as(reader)).expect(403);
+      const current = await http().get(`${BASE}/settings`).set(as(writer)).expect(200);
+      expect(current.body).toMatchObject({ weeklyCap: 3, version: 0 });
+      const bad = await http()
+        .put(`${BASE}/settings`)
+        .set(as(writer))
+        .send({ weeklyCap: 50, version: 0 })
+        .expect(422);
+      expect(bad.body.code).toBe('marketing.invalid_settings');
+      const saved = await http()
+        .put(`${BASE}/settings`)
+        .set(as(writer))
+        .send({ weeklyCap: 5, version: 0 })
+        .expect(200);
+      expect(saved.body).toMatchObject({ weeklyCap: 5, version: 1 });
+      const stale = await http()
+        .put(`${BASE}/settings`)
+        .set(as(writer))
+        .send({ weeklyCap: 4, version: 0 })
+        .expect(409);
+      expect(stale.body.code).toBe('marketing.version_mismatch');
+    });
+
+    it('un flujo de bienvenida activo envía a quien dio el consentimiento, con baja y atribución', async () => {
+      const transactional = await http()
+        .post(`${BASE}/flows`)
+        .set(as(writer))
+        .send({
+          code: 'bienvenida_mal',
+          trigger: 'welcome',
+          name: 'Bienvenida',
+          steps: [{ delayMinutes: 0, templateCode: 'order_confirmation' }],
+        })
+        .expect(422);
+      expect(transactional.body.code).toBe('marketing.template_not_marketing');
+      const created = await http()
+        .post(`${BASE}/flows`)
+        .set(as(writer))
+        .send({
+          code: 'bienvenida_e2e',
+          trigger: 'welcome',
+          name: 'Bienvenida',
+          steps: [{ delayMinutes: 0, templateCode: 'welcome' }],
+        })
+        .expect(201);
+      expect(created.body).toMatchObject({ isActive: false, version: 0, topic: 'offers' });
+      flowId = created.body.id as string;
+      const activated = await http()
+        .put(`${BASE}/flows/${flowId}`)
+        .set(as(writer))
+        .send({
+          version: 0,
+          isActive: true,
+          name: 'Bienvenida',
+          steps: [{ delayMinutes: 0, templateCode: 'welcome' }],
+        })
+        .expect(200);
+      expect(activated.body).toMatchObject({ isActive: true, version: 1 });
+
+      await register(customer, true);
+      await register(optOut, false);
+      await http().get('/api/v1/internal/marketing/run').expect(401);
+      const result = await run();
+      expect(result).toMatchObject({ marketingEnabled: true, failed: 0 });
+      expect(result.stepsSent).toBeGreaterThanOrEqual(1);
+
+      const sent = await prisma().notificationLog.findFirstOrThrow({
+        where: { recipient: customer.email, idempotencyKey: { startsWith: 'flow:' } },
+      });
+      expect(sent).toMatchObject({ category: 'marketing', status: 'sent' });
+      expect(sent.flowEnrollmentId).not.toBeNull();
+      const url = (sent.variables as { unsubscribeUrl: string }).unsubscribeUrl;
+      expect(url).toMatch(/^https:\/\/tienda\.test\/baja\?token=/);
+      unsubscribeToken = new URL(url).searchParams.get('token')!;
+      expect(
+        await prisma().notificationLog.count({ where: { recipient: optOut.email, category: 'marketing' } }),
+      ).toBe(0);
+
+      const enrollment = await prisma().marketingFlowEnrollment.findFirstOrThrow({
+        where: { flowId, customerId: customer.id },
+      });
+      expect(enrollment).toMatchObject({ status: 'completed', currentStep: 1 });
+      expect((await run()).stepsSent).toBe(0);
+
+      const detail = await http().get(`${BASE}/flows/${flowId}`).set(as(writer)).expect(200);
+      expect(detail.body.enrollments.completed).toBeGreaterThanOrEqual(1);
+      expect(detail.body.stats.sent).toBeGreaterThanOrEqual(1);
+      const list = await http().get(`${BASE}/flows`).set(as(writer)).expect(200);
+      expect(list.body.map((f: { code: string }) => f.code)).toContain('bienvenida_e2e');
+    });
+
+    it('una campaña programada llega a su audiencia y queda enviada', async () => {
+      const audience = await http().get(`${BASE}/audience?topic=news`).set(as(writer)).expect(200);
+      expect(audience.body.recipients).toBeGreaterThanOrEqual(1);
+      const noLink = await http()
+        .post(`${BASE}/campaigns`)
+        .set(as(writer))
+        .send({
+          code: 'sin_baja_e2e',
+          name: 'Sin baja',
+          content: { subject: 'Hola', bodyHtml: '<p>Hola</p>', bodyText: 'Hola' },
+        })
+        .expect(422);
+      expect(noLink.body.code).toBe('notifications.missing_variables');
+      const created = await http()
+        .post(`${BASE}/campaigns`)
+        .set(as(writer))
+        .send({
+          code: 'novedades_e2e',
+          name: 'Novedades',
+          topic: 'news',
+          content: {
+            subject: 'Novedades para ti, {{firstName}}',
+            bodyHtml: '<p>Hola {{firstName}}</p><a href="{{unsubscribeUrl}}">Darme de baja</a>',
+            bodyText: 'Hola {{firstName}}. Baja: {{unsubscribeUrl}}',
+          },
+        })
+        .expect(201);
+      campaignId = created.body.id as string;
+      expect(created.body).toMatchObject({ status: 'draft', templateCode: 'campaign_novedades_e2e' });
+      const scheduled = await http()
+        .post(`${BASE}/campaigns/${campaignId}/schedule`)
+        .set(as(writer))
+        .send({ version: created.body.version })
+        .expect(200);
+      expect(scheduled.body.status).toBe('scheduled');
+      await http()
+        .put(`${BASE}/campaigns/${campaignId}`)
+        .set(as(writer))
+        .send({ version: scheduled.body.version, name: 'Otra', content: created.body.content })
+        .expect(409);
+
+      const result = await run();
+      expect(result.campaignsStarted).toBe(1);
+      expect(result.campaignMessages).toBeGreaterThanOrEqual(1);
+      expect(result.campaignsFinished).toBe(1);
+      const detail = await http().get(`${BASE}/campaigns/${campaignId}`).set(as(writer)).expect(200);
+      expect(detail.body.status).toBe('sent');
+      expect(detail.body.recipients.sent).toBeGreaterThanOrEqual(1);
+      const mail = await prisma().notificationLog.findUniqueOrThrow({
+        where: { idempotencyKey: `campaign:${campaignId}:${customer.id}` },
+      });
+      expect(mail).toMatchObject({ campaignId, subject: 'Novedades para ti, Ana' });
+      const list = await http().get(`${BASE}/campaigns?status=sent`).set(as(writer)).expect(200);
+      expect(list.body.items.map((c: { code: string }) => c.code)).toContain('novedades_e2e');
+      await http()
+        .post(`${BASE}/campaigns/${campaignId}/cancel`)
+        .set(as(writer))
+        .send({ version: detail.body.version })
+        .expect(409);
+    });
+
+    it('una campaña en borrador guarda una versión nueva de su contenido al editarlo', async () => {
+      const content = {
+        subject: 'Borrador {{firstName}}',
+        bodyHtml: '<p>Hola</p><a href="{{unsubscribeUrl}}">Baja</a>',
+        bodyText: 'Hola. Baja: {{unsubscribeUrl}}',
+      };
+      const created = await http()
+        .post(`${BASE}/campaigns`)
+        .set(as(writer))
+        .send({ code: 'borrador_e2e', name: 'Borrador', content })
+        .expect(201);
+      const edited = await http()
+        .put(`${BASE}/campaigns/${created.body.id}`)
+        .set(as(writer))
+        .send({
+          version: created.body.version,
+          name: 'Borrador editado',
+          content: { ...content, subject: 'Editado {{firstName}}' },
+        })
+        .expect(200);
+      expect(edited.body).toMatchObject({ name: 'Borrador editado', status: 'draft' });
+      const template = await prisma().notificationTemplate.findUniqueOrThrow({
+        where: { code: 'campaign_borrador_e2e' },
+        include: { versions: true },
+      });
+      expect(template).toMatchObject({ activeVersionNumber: 2, name: 'Campaña: Borrador editado' });
+      expect(template.versions).toHaveLength(2);
+      const cancelled = await http()
+        .post(`${BASE}/campaigns/${created.body.id}/cancel`)
+        .set(as(writer))
+        .send({ version: edited.body.version })
+        .expect(200);
+      expect(cancelled.body.status).toBe('cancelled');
+    });
+
+    it('carrito abandonado: inscribe, manda el recordatorio con cupón y sale si se vacía el carrito', async () => {
+      const promoWriter = await issuer.sign({ permissions: ['ecommerce:promotions.write'] });
+      const DAY = 86_400_000;
+      const promo = await http()
+        .post('/api/v1/backoffice/promotions')
+        .set(as(promoWriter))
+        .send({
+          code: 'VUELVE-E2E',
+          name: 'Vuelve al carrito',
+          publicName: '5 % para terminar tu compra',
+          promotionClass: 'order',
+          trigger: 'coupon',
+          startsAt: new Date(Date.now() - DAY).toISOString(),
+          endsAt: new Date(Date.now() + 30 * DAY).toISOString(),
+          action: { type: 'percentage_off_order', percent: 5 },
+        })
+        .expect(201);
+      await http()
+        .post(`/api/v1/backoffice/promotions/${promo.body.id}/activate`)
+        .set(as(promoWriter))
+        .send({ version: 0 })
+        .expect(200);
+      const steps = [
+        {
+          delayMinutes: 30,
+          templateCode: 'abandoned_cart_1',
+          couponPromotionId: promo.body.id,
+          couponValidDays: 7,
+        },
+        { delayMinutes: 60, templateCode: 'abandoned_cart_2' },
+      ];
+      const created = await http()
+        .post(`${BASE}/flows`)
+        .set(as(writer))
+        .send({ code: 'carrito_e2e', trigger: 'cart_abandoned', name: 'Carrito', priority: 50, steps })
+        .expect(201);
+      const active = await http()
+        .put(`${BASE}/flows/${created.body.id}`)
+        .set(as(writer))
+        .send({ version: 0, isActive: true, name: 'Carrito', priority: 50, steps })
+        .expect(200);
+      expect(active.body.isActive).toBe(true);
+
+      await http()
+        .post('/api/v1/store/cart/items')
+        .set(as(customer.token))
+        .send({ variantId: BOOK_V, quantity: 1 })
+        .expect(200);
+      const cart = await prisma().cart.findFirstOrThrow({
+        where: { customerId: customer.id, status: 'active' },
+      });
+      // El cliente dejó el carrito hace 40 min, después de activarse el flujo.
+      const now = Date.now();
+      await prisma().marketingFlow.update({
+        where: { id: created.body.id },
+        data: { activatedAt: new Date(now - 2 * 3_600_000) },
+      });
+      await prisma().cart.update({
+        where: { id: cart.id },
+        data: { lastActivityAt: new Date(now - 40 * 60_000) },
+      });
+
+      try {
+        const first = await run();
+        expect(first.enrolled).toBeGreaterThanOrEqual(1);
+        const enrollment = await prisma().marketingFlowEnrollment.findFirstOrThrow({
+          where: { flowId: created.body.id, customerId: customer.id },
+        });
+        expect(enrollment).toMatchObject({
+          contextType: 'cart',
+          contextId: cart.id,
+          currentStep: 1,
+          status: 'active',
+        });
+        const mail = await prisma().notificationLog.findUniqueOrThrow({
+          where: { idempotencyKey: `flow:${enrollment.id}:1` },
+        });
+        const variables = mail.variables as { couponCode: string; cartUrl: string; lines: unknown[] };
+        expect(variables.couponCode).toMatch(/^MKT[A-Z0-9]{9}$/);
+        expect(variables.lines).toHaveLength(1);
+        const code = await prisma().couponCode.findUniqueOrThrow({ where: { code: variables.couponCode } });
+        expect(code.customerId).toBe(customer.id);
+
+        // Vacía el carrito: el segundo recordatorio ya no sale.
+        await http().delete('/api/v1/store/cart').set(as(customer.token)).expect(200);
+        await prisma().marketingFlowEnrollment.update({
+          where: { id: enrollment.id },
+          data: { nextRunAt: new Date(Date.now() - 1000) },
+        });
+        const second = await run();
+        expect(second.exited).toBeGreaterThanOrEqual(1);
+        expect(
+          await prisma().marketingFlowEnrollment.findUniqueOrThrow({ where: { id: enrollment.id } }),
+        ).toMatchObject({ status: 'exited', exitReason: 'cart_closed' });
+      } finally {
+        await prisma().marketingFlow.update({ where: { id: created.body.id }, data: { isActive: false } });
+      }
+    });
+
+    it('preferencias por tema y baja en un clic con el enlace del correo', async () => {
+      const prefs = await http()
+        .get('/api/v1/customers/me/notification-preferences')
+        .set(as(customer.token))
+        .expect(200);
+      expect(prefs.body).toMatchObject({ marketingConsent: true, topics: { offers: true, surveys: true } });
+      const changed = await http()
+        .put('/api/v1/customers/me/notification-preferences')
+        .set(as(customer.token))
+        .send({ topics: { recommendations: false } })
+        .expect(200);
+      expect(changed.body.topics.recommendations).toBe(false);
+      await http()
+        .put('/api/v1/customers/me/notification-preferences')
+        .set(as(customer.token))
+        .send({ topics: { spam: true } })
+        .expect(422);
+
+      await http().get('/api/v1/store/unsubscribe?token=nope').expect(422);
+      const info = await http().get(`/api/v1/store/unsubscribe?token=${unsubscribeToken}`).expect(200);
+      expect(info.body).toEqual({ email: 'm************@correo.pe', subscribed: true });
+      const done = await http().post(`/api/v1/store/unsubscribe?token=${unsubscribeToken}`).expect(200);
+      expect(done.body.subscribed).toBe(false);
+      await http().post(`/api/v1/store/unsubscribe?token=${unsubscribeToken}`).expect(200);
+      const consent = await prisma().consent.findFirstOrThrow({
+        where: { customerId: customer.id, purpose: 'marketing_email' },
+        orderBy: { occurredAt: 'desc' },
+      });
+      expect(consent).toMatchObject({ action: 'revoked', channel: 'unsubscribe_link' });
+      const after = await http()
+        .get('/api/v1/customers/me/notification-preferences')
+        .set(as(customer.token))
+        .expect(200);
+      expect(after.body.marketingConsent).toBe(false);
+    });
+
+    it('avisos de vuelta al stock y de baja de precio, una sola vez', async () => {
+      const availability = await prisma().variantAvailability.findUnique({ where: { variantId: BOOK_V } });
+      const prices = await prisma().variantPrice.findMany({ where: { variantId: BOOK_V } });
+      try {
+        await prisma().variantAvailability.upsert({
+          where: { variantId: BOOK_V },
+          create: { variantId: BOOK_V, availableQuantity: 0, status: 'out_of_stock' },
+          update: { availableQuantity: 0, status: 'out_of_stock', allowBackorder: false },
+        });
+        const noEmail = await http()
+          .post('/api/v1/store/product-alerts/back-in-stock')
+          .send({ variantId: BOOK_V })
+          .expect(422);
+        expect(noEmail.body.code).toBe('marketing.invalid_email');
+        const created = await http()
+          .post('/api/v1/store/product-alerts/back-in-stock')
+          .send({ variantId: BOOK_V, email: 'Avisame.Stock@Correo.pe' })
+          .expect(201);
+        expect(created.body).toEqual({ status: 'created' });
+        const again = await http()
+          .post('/api/v1/store/product-alerts/back-in-stock')
+          .send({ variantId: BOOK_V, email: 'avisame.stock@correo.pe' })
+          .expect(201);
+        expect(again.body).toEqual({ status: 'exists' });
+        const drop = await http()
+          .post('/api/v1/store/product-alerts/price-drop')
+          .set(as(optOut.token))
+          .send({ variantId: BOOK_V })
+          .expect(201);
+        expect(drop.body).toEqual({ status: 'created' });
+        const mine = await http()
+          .get('/api/v1/customers/me/product-alerts')
+          .set(as(optOut.token))
+          .expect(200);
+        expect(mine.body).toHaveLength(1);
+        expect(mine.body[0]).toMatchObject({ kind: 'price_drop', variantId: BOOK_V, notifiedAt: null });
+
+        expect((await run()).alertsSent).toBe(0);
+        await prisma().variantAvailability.update({
+          where: { variantId: BOOK_V },
+          data: { availableQuantity: 20, status: 'in_stock' },
+        });
+        for (const price of prices) {
+          await prisma().variantPrice.updateMany({
+            where: { variantId: BOOK_V, priceListCode: price.priceListCode, priceCents: price.priceCents },
+            data: { priceCents: price.priceCents - 1000n },
+          });
+        }
+        expect((await run()).alertsSent).toBe(2);
+        expect((await run()).alertsSent).toBe(0);
+        const stock = await prisma().notificationLog.findFirstOrThrow({
+          where: { recipient: 'avisame.stock@correo.pe' },
+        });
+        expect(stock).toMatchObject({ category: 'transactional', status: 'sent' });
+        const priceMail = await prisma().notificationLog.findFirstOrThrow({
+          where: { recipient: optOut.email, idempotencyKey: { startsWith: 'price_drop:' } },
+        });
+        expect(priceMail.status).toBe('sent');
+        await http()
+          .delete(`/api/v1/customers/me/product-alerts/price-drop/${mine.body[0].id}`)
+          .set(as(optOut.token))
+          .expect(204);
+        await http()
+          .delete(`/api/v1/customers/me/product-alerts/price-drop/${mine.body[0].id}`)
+          .set(as(optOut.token))
+          .expect(404);
+        const inStock = await http()
+          .post('/api/v1/store/product-alerts/back-in-stock')
+          .send({ variantId: BOOK_V, email: 'otra@correo.pe' })
+          .expect(409);
+        expect(inStock.body.code).toBe('marketing.already_in_stock');
+      } finally {
+        for (const price of prices) {
+          await prisma().variantPrice.updateMany({
+            where: { variantId: BOOK_V, priceListCode: price.priceListCode },
+            data: { priceCents: price.priceCents },
+          });
+        }
+        if (availability === null) {
+          await prisma().variantAvailability.deleteMany({ where: { variantId: BOOK_V } });
+        } else {
+          const { variantId: _variantId, updatedAt: _updatedAt, ...rest } = availability;
+          await prisma().variantAvailability.update({ where: { variantId: BOOK_V }, data: rest });
+        }
+      }
+    });
+
+    it('ARCO: la descarga trae el marketing y la eliminación cierra las inscripciones', async () => {
+      const exported = await http()
+        .get('/api/v1/customers/me/data-export')
+        .set(as(customer.token))
+        .expect(200);
+      const body = JSON.parse(exported.text) as {
+        marketing: { topics: unknown; flows: unknown[]; campaigns: unknown[] };
+      };
+      expect(body.marketing.flows.length).toBeGreaterThanOrEqual(1);
+      expect(body.marketing.campaigns.length).toBeGreaterThanOrEqual(1);
+      await http()
+        .post('/api/v1/customers/me/deletion')
+        .set(as(customer.token))
+        .send({ password: 'olas altas en punta rocas' })
+        .expect(200);
+      const enrollments = await prisma().marketingFlowEnrollment.findMany({
+        where: { customerId: customer.id },
+      });
+      expect(enrollments.every((e) => !e.email.includes('marketing.ana'))).toBe(true);
+      const recipients = await prisma().marketingCampaignRecipient.findMany({
+        where: { customerId: customer.id },
+      });
+      expect(recipients.every((r) => !r.email.includes('marketing.ana'))).toBe(true);
+    });
+
+    afterAll(async () => {
+      if (flowId !== '') {
+        await prisma().marketingFlow.update({ where: { id: flowId }, data: { isActive: false } });
+      }
+    });
+  });
+
+  describe('feeds de productos para Google y Meta', () => {
+    const prisma = () => app.get(PrismaService);
+
+    it('el catálogo publicado sale en XML y CSV, con caché y sin lo que no está a la venta', async () => {
+      const published = await prisma().variant.findFirstOrThrow({
+        where: {
+          erpStatus: 'active',
+          isSellable: true,
+          product: { publicationStatus: 'published', erpStatus: 'active', isSellable: true },
+          prices: { some: {} },
+        },
+        include: { product: true },
+      });
+      const draft = await prisma().variant.findFirst({ where: { product: { publicationStatus: 'draft' } } });
+      // Las fichas de las pruebas se publicaron directo en la BD, sin imagen: el feed las omite.
+      const before = await http().get('/api/v1/store/feeds/google.xml').expect(200);
+      expect(before.text).not.toContain(`<g:id>${published.sku}</g:id>`);
+      expect(Number(before.headers['x-feed-skipped'])).toBeGreaterThanOrEqual(1);
+
+      const media = await prisma().productMedia.create({
+        data: {
+          productId: published.productId,
+          url: '/api/v1/files/feed-e2e',
+          altText: 'Portada',
+          position: 0,
+        },
+      });
+      try {
+        const xml = await http().get('/api/v1/store/feeds/google.xml').expect(200);
+        expect(xml.headers['content-type']).toBe('application/xml; charset=utf-8');
+        expect(xml.headers['cache-control']).toContain('s-maxage=3600');
+        expect(Number(xml.headers['x-feed-items'])).toBeGreaterThanOrEqual(1);
+        const text = xml.text;
+        expect(text).toContain('<rss version="2.0" xmlns:g="http://base.google.com/ns/1.0">');
+        expect(text).toContain(`<g:id>${published.sku}</g:id>`);
+        expect(text).toContain(`https://tienda.test/productos/${published.product.slug}`);
+        expect(text).toContain('<g:image_link>https://tienda.test/api/v1/files/feed-e2e</g:image_link>');
+        expect(text).toMatch(/<g:price>\d+\.\d{2} PEN<\/g:price>/);
+        if (draft !== null) expect(text).not.toContain(`<g:id>${draft.sku}</g:id>`);
+
+        const csv = await http().get('/api/v1/store/feeds/meta.csv').expect(200);
+        expect(csv.headers['content-type']).toBe('text/csv; charset=utf-8');
+        const lines = csv.text.split('\r\n');
+        expect(lines[0]).toBe(
+          'id,item_group_id,title,description,availability,condition,price,sale_price,link,image_link,' +
+            'additional_image_link,brand,gtin,mpn,product_type,color,size',
+        );
+        expect(lines.some((line) => line.startsWith(`${published.sku},`))).toBe(true);
+      } finally {
+        await prisma().productMedia.delete({ where: { id: media.id } });
+      }
+    });
+  });
+
   describe('avisos al personal (bandeja y foto diaria para el ERP, ADR 0005)', () => {
     const prisma = () => app.get(PrismaService);
     const PARKED_ID = '0193a1b2-c3d4-7e5f-8a6b-0000000a1e31';

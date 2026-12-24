@@ -209,6 +209,73 @@ export class PrismaPersonalDataVault implements PersonalDataVault {
     };
   }
 
+  /** Lo de marketing del titular para la descarga ARCO. */
+  private async marketingOf(db: PrismaService, subject: DataSubject): Promise<Record<string, unknown>> {
+    const alertWhere = byCustomerOrEmail(subject, 'email');
+    const product = { variant: { select: { title: true, product: { select: { title: true } } } } } as const;
+    const [preferences, backInStock, priceDrops, flows, campaigns] = await Promise.all([
+      subject.customerId === null
+        ? Promise.resolve([])
+        : db.notificationPreference.findMany({ where: { customerId: subject.customerId } }),
+      db.backInStockSubscription.findMany({
+        where: alertWhere as Prisma.BackInStockSubscriptionWhereInput,
+        include: product,
+      }),
+      db.priceDropSubscription.findMany({
+        where: alertWhere as Prisma.PriceDropSubscriptionWhereInput,
+        include: product,
+      }),
+      subject.customerId === null
+        ? Promise.resolve([])
+        : db.marketingFlowEnrollment.findMany({
+            where: { customerId: subject.customerId },
+            orderBy: { enrolledAt: 'asc' },
+            include: { flow: { select: { name: true } } },
+          }),
+      subject.customerId === null
+        ? Promise.resolve([])
+        : db.marketingCampaignRecipient.findMany({
+            where: { customerId: subject.customerId },
+            include: { campaign: { select: { name: true, startedAt: true } } },
+          }),
+    ]);
+    const productName = (row: (typeof backInStock)[number]) =>
+      [row.variant.product.title, row.variant.title].filter(Boolean).join(' · ');
+    return {
+      topics: preferences.map((p) => ({
+        channel: p.channel,
+        topic: p.topic,
+        enabled: p.enabled,
+        updatedAt: p.updatedAt,
+      })),
+      backInStock: backInStock.map((row) => ({
+        product: productName(row),
+        createdAt: row.createdAt,
+        notifiedAt: row.notifiedAt,
+      })),
+      priceDrops: priceDrops.map((row) => ({
+        product: productName(row),
+        thresholdCents: row.thresholdCents === null ? null : Number(row.thresholdCents),
+        createdAt: row.createdAt,
+        notifiedAt: row.notifiedAt,
+      })),
+      flows: flows.map((e) => ({
+        flow: e.flow.name,
+        status: e.status,
+        stepsSent: e.currentStep,
+        exitReason: e.exitReason,
+        enrolledAt: e.enrolledAt,
+        completedAt: e.completedAt,
+      })),
+      campaigns: campaigns.map((r) => ({
+        campaign: r.campaign.name,
+        status: r.status,
+        skipReason: r.skipReason,
+        processedAt: r.processedAt,
+      })),
+    };
+  }
+
   async export(subject: DataSubject, now: Date): Promise<PersonalDataExport> {
     const db = this.prisma;
     const customer =
@@ -223,7 +290,7 @@ export class PrismaPersonalDataVault implements PersonalDataVault {
               segmentMemberships: { include: { segment: { select: { name: true } } } },
             },
           });
-    const [consents, orders, complaints, requests, reviews, questions, answers, surveys, points] =
+    const [consents, orders, complaints, requests, reviews, questions, answers, surveys, points, marketing] =
       await Promise.all([
         db.consent.findMany({
           where: byCustomerOrEmail(subject, 'email'),
@@ -281,6 +348,7 @@ export class PrismaPersonalDataVault implements PersonalDataVault {
               orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
               include: { order: { select: { number: true } }, couponCode: { select: { code: true } } },
             }),
+        this.marketingOf(db, subject),
       ]);
     return {
       generatedAt: now.toISOString(),
@@ -445,6 +513,7 @@ export class PrismaPersonalDataVault implements PersonalDataVault {
                 addedAt: m.addedAt,
               })),
             },
+      marketing,
       loyaltyPoints: points.map((t) => ({
         type: t.type,
         points: Number(t.amount),
@@ -574,6 +643,23 @@ export class PrismaPersonalDataVault implements PersonalDataVault {
         await tx.notificationPreference.deleteMany({ where: { customerId } });
         await tx.inboxNotification.deleteMany({ where: { customerId } });
         await tx.segmentMembership.deleteMany({ where: { customerId } });
+        // Marketing: sale de los flujos y de las campañas pendientes; el historial queda sin el correo.
+        await tx.marketingFlowEnrollment.updateMany({
+          where: { customerId, status: 'active' },
+          data: { status: 'exited', exitReason: 'anonymized', nextRunAt: null, completedAt: now },
+        });
+        await tx.marketingFlowEnrollment.updateMany({
+          where: { customerId },
+          data: { email: replacementEmail },
+        });
+        await tx.marketingCampaignRecipient.updateMany({
+          where: { customerId, status: 'pending' },
+          data: { status: 'skipped', skipReason: 'anonymized', processedAt: now },
+        });
+        await tx.marketingCampaignRecipient.updateMany({
+          where: { customerId },
+          data: { email: replacementEmail },
+        });
         await tx.customerMetrics.deleteMany({ where: { customerId } });
         await tx.customerNote.deleteMany({ where: { customerId } });
         await tx.wishlist.deleteMany({ where: { customerId } });

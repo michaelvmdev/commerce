@@ -256,7 +256,7 @@ function setup() {
   const events = { publish: (event: unknown) => published.push(event) } as unknown as EventBus;
   const dispatcher = new NotificationDispatcher(templates, log, suppressions, email, ids, clock, events);
   for (const code of ['order_cancelled', 'order_confirmation', 'password_reset']) templates.add(code);
-  templates.add('win_back', { category: 'marketing' });
+  templates.add('birthday', { category: 'marketing' });
   return { clock, ids, templates, log, suppressions, email, published, events, dispatcher };
 }
 
@@ -324,7 +324,7 @@ describe('NotificationDispatcher', () => {
     });
     expect((await dispatcher.notify(cancelled('k-2'))).status).toBe('sent');
     expect(
-      (await dispatcher.notify({ ...cancelled('k-3'), template: 'win_back', variables: {} })).status,
+      (await dispatcher.notify({ ...cancelled('k-3'), template: 'birthday', variables: {} })).status,
     ).toBe('suppressed');
     suppressions.rows[0] = { ...suppressions.rows[0]!, reason: 'hard_bounce' };
     expect((await dispatcher.notify(cancelled('k-4'))).status).toBe('suppressed');
@@ -332,9 +332,28 @@ describe('NotificationDispatcher', () => {
     expect(email.sent).toHaveLength(1);
   });
 
+  it('el marketing exige el enlace de baja y lo manda en las cabeceras', async () => {
+    const { dispatcher, templates, log, email } = setup();
+    templates.add('welcome', { category: 'marketing' });
+    const base = { ...cancelled('m-1'), template: 'welcome', attribution: { flowEnrollmentId: 'enr-1' } };
+    expect((await dispatcher.notify({ ...base, variables: { firstName: 'Ana' } })).status).toBe('failed');
+    expect(log.rows[0]).toMatchObject({ error: 'Un correo de marketing necesita el enlace de baja' });
+    const sent = await dispatcher.notify({
+      ...base,
+      idempotencyKey: 'm-2',
+      variables: { firstName: 'Ana', unsubscribeUrl: 'https://api.tienda.pe/baja?token=t' },
+    });
+    expect(sent.status).toBe('sent');
+    expect(email.sent.at(-1)!.headers).toEqual({
+      'List-Unsubscribe': '<https://api.tienda.pe/baja?token=t>',
+      'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+    });
+    expect(email.sent.at(-1)!.text).toContain('https://api.tienda.pe/baja?token=t');
+  });
+
   it('sin contenido o canal sin proveedor queda fallido sin reintento', async () => {
     const { dispatcher, templates, log } = setup();
-    expect((await dispatcher.notify({ ...cancelled('k-1'), template: 'win_back' })).status).toBe('failed');
+    expect((await dispatcher.notify({ ...cancelled('k-1'), template: 'birthday' })).status).toBe('failed');
     expect(log.rows[0]).toMatchObject({
       status: 'failed',
       nextAttemptAt: null,
@@ -439,6 +458,8 @@ async function baseEntry(key: string, code: string): Promise<NewLogEntry> {
     customerId: null,
     sourceType: null,
     sourceId: null,
+    flowEnrollmentId: null,
+    campaignId: null,
     variables: { orderNumber: '#1' },
     queuedAt: new Date('2027-01-07T14:00:00Z'),
     nextAttemptAt: null,
@@ -460,7 +481,7 @@ describe('plantillas en el backoffice', () => {
       contentSource: 'builtin',
       versionsCount: 0,
     });
-    expect(list.find((t) => t.code === 'win_back')!.contentSource).toBe('none');
+    expect(list.find((t) => t.code === 'birthday')!.contentSource).toBe('none');
 
     const created = await new CreateTemplateVersionHandler(templates, ids, clock).execute(
       new CreateTemplateVersionCommand('order_cancelled', content, true, 'staff-1'),
@@ -482,7 +503,7 @@ describe('plantillas en el backoffice', () => {
     );
     expect(detail.ok && detail.value.versions.map((v) => v.versionNumber)).toEqual([1]);
     const none = await new GetNotificationTemplateHandler(templates).execute(
-      new GetNotificationTemplateQuery('win_back'),
+      new GetNotificationTemplateQuery('birthday'),
     );
     expect(none.ok && none.value.current).toBeNull();
   });
@@ -532,7 +553,7 @@ describe('plantillas en el backoffice', () => {
       new PreviewTemplateQuery('order_cancelled', { ...content, subject: '{{/if}}' }, null),
     );
     expect(!invalid.ok && invalid.error.code).toBe('notifications.template_syntax');
-    const none = await preview.execute(new PreviewTemplateQuery('win_back', null, null));
+    const none = await preview.execute(new PreviewTemplateQuery('birthday', null, null));
     expect(!none.ok && none.error.code).toBe('notifications.no_content');
     expect((await preview.execute(new PreviewTemplateQuery('nope', null, null))).ok).toBe(false);
   });

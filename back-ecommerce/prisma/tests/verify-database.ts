@@ -123,7 +123,7 @@ const cases: Case[] = [
       );
       assertEqual(
         (await one<{ n: number }>(db, 'SELECT count(*)::int AS n FROM notification_templates')).n,
-        28,
+        30,
         'plantillas',
       );
       assertEqual(
@@ -649,6 +649,103 @@ const cases: Case[] = [
           VALUES ('00000000-0000-7000-8000-0000000000f3', 'VIP10', 'VIP 10', 'VIP 10', 'order', 'automatic', now());
         INSERT INTO promotion_eligibility (id, promotion_id, kind, value)
           VALUES (gen_random_uuid(), '00000000-0000-7000-8000-0000000000f3', 'segment', 'vip');`);
+    },
+  },
+  {
+    name: 'marketing: tope semanal fuera de 0–20 → rechazado',
+    expect: /ck_marketing_settings_values/,
+    run: async (db) => {
+      await db.exec(`UPDATE marketing_settings SET weekly_cap = 21 WHERE id = 1;`);
+    },
+  },
+  {
+    name: 'marketing: recuperación sin días sin comprar o flujo activo sin fecha → rechazado',
+    expect: /ck_marketing_flows_inactivity/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO marketing_flows (id, code, name, trigger, updated_at)
+        VALUES (gen_random_uuid(), 'recuperar', 'Recuperar', 'win_back', now());`);
+    },
+  },
+  {
+    name: 'marketing: flujo activo sin fecha de activación → rechazado',
+    expect: /ck_marketing_flows_active/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO marketing_flows (id, code, name, trigger, is_active, updated_at)
+        VALUES (gen_random_uuid(), 'bienvenida', 'Bienvenida', 'welcome', true, now());`);
+    },
+  },
+  {
+    name: 'marketing: paso con cupón sin días de validez → rechazado',
+    expect: /ck_marketing_flow_steps_coupon/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO marketing_flows (id, code, name, trigger, updated_at)
+          VALUES ('00000000-0000-7000-8000-0000000000e1', 'bienvenida', 'Bienvenida', 'welcome', now());
+        INSERT INTO promotions (id, code, name, public_name, class, trigger, starts_at)
+          VALUES ('00000000-0000-7000-8000-0000000000e2', 'BIENV10', 'Bienvenida', 'Bienvenida', 'order', 'coupon', now());
+        INSERT INTO marketing_flow_steps (id, flow_id, position, delay_minutes, template_id, coupon_promotion_id)
+          SELECT gen_random_uuid(), '00000000-0000-7000-8000-0000000000e1', 1, 0, id, '00000000-0000-7000-8000-0000000000e2'
+          FROM notification_templates WHERE code = 'welcome';`);
+    },
+  },
+  {
+    name: 'marketing: inscripción activa sin próxima ejecución → rechazado',
+    expect: /ck_marketing_flow_enrollments_state/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO marketing_flows (id, code, name, trigger, updated_at)
+          VALUES ('00000000-0000-7000-8000-0000000000e1', 'bienvenida', 'Bienvenida', 'welcome', now());
+        INSERT INTO marketing_flow_enrollments (id, flow_id, email, status)
+          VALUES (gen_random_uuid(), '00000000-0000-7000-8000-0000000000e1', 'ana@example.com', 'active');`);
+    },
+  },
+  {
+    name: 'marketing: una inscripción por flujo y contexto → la segunda rechazada',
+    expect: /flow_enrollments_context_key/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO marketing_flows (id, code, name, trigger, updated_at)
+          VALUES ('00000000-0000-7000-8000-0000000000e1', 'carrito', 'Carrito', 'cart_abandoned', now());
+        INSERT INTO marketing_flow_enrollments (id, flow_id, email, context_type, context_id, next_run_at)
+          VALUES (gen_random_uuid(), '00000000-0000-7000-8000-0000000000e1', 'ana@example.com', 'cart',
+                  '00000000-0000-7000-8000-0000000000e9', now()),
+                 (gen_random_uuid(), '00000000-0000-7000-8000-0000000000e1', 'ana@example.com', 'cart',
+                  '00000000-0000-7000-8000-0000000000e9', now());`);
+    },
+  },
+  {
+    name: 'marketing: campaña programada sin versión de contenido → rechazado',
+    expect: /ck_marketing_campaigns_state/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO marketing_campaigns (id, code, name, channel, status, scheduled_at, updated_at)
+        VALUES (gen_random_uuid(), 'verano', 'Verano', 'email', 'scheduled', now(), now());`);
+    },
+  },
+  {
+    name: 'marketing: destinatario omitido sin motivo → rechazado',
+    expect: /ck_campaign_recipients_state/,
+    run: async (db) => {
+      await db.exec(CUSTOMER);
+      await db.exec(`INSERT INTO marketing_campaigns (id, code, name, channel, updated_at)
+          VALUES ('00000000-0000-7000-8000-0000000000e3', 'verano', 'Verano', 'email', now());
+        INSERT INTO marketing_campaign_recipients (campaign_id, customer_id, email, status, processed_at)
+          VALUES ('00000000-0000-7000-8000-0000000000e3', '00000000-0000-7000-8000-000000000001',
+                  'ana@example.com', 'skipped', now());`);
+    },
+  },
+  {
+    name: 'marketing: tema de preferencia desconocido → rechazado',
+    expect: /ck_notification_preferences_topic/,
+    run: async (db) => {
+      await db.exec(CUSTOMER);
+      await db.exec(`INSERT INTO notification_preferences (customer_id, channel, topic, enabled)
+        VALUES ('00000000-0000-7000-8000-000000000001', 'email', 'spam', true);`);
+    },
+  },
+  {
+    name: 'marketing: aviso de precio con umbral mayor al precio → rechazado',
+    expect: /ck_price_drop_values/,
+    run: async (db) => {
+      await db.exec(PRODUCT);
+      await db.exec(`INSERT INTO price_drop_subscriptions (id, variant_id, email, threshold_cents, price_at_subscription_cents)
+        VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000011', 'ana@example.com', 5000, 4990);`);
     },
   },
   {

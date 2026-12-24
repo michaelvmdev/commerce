@@ -40,6 +40,8 @@ export interface PersonalDataExport {
   readonly segmentation: Record<string, unknown> | null;
   /** Movimientos del programa de puntos (ganados, canjeados, vencidos…). */
   readonly loyaltyPoints: readonly Record<string, unknown>[];
+  /** Preferencias, avisos de producto, flujos y campañas de marketing recibidas. */
+  readonly marketing: Readonly<Record<string, unknown>>;
   readonly dataRequests: readonly Record<string, unknown>[];
 }
 

@@ -116,6 +116,7 @@ model Promotion {
   gifts            PromotionGift[]
   coupons          Coupon[]
   redemptions      Redemption[]
+  flowSteps        MarketingFlowStep[]
   cartLines        CartLine[]
   lineAdjustments  OrderLineAdjustment[]
   orderAdjustments OrderAdjustment[]

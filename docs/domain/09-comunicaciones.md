@@ -76,6 +76,18 @@ Componentes de un flujo: **disparador** (evento) → **esperas** → **condicion
 
 Por canal (email, WhatsApp, SMS) y por tema (ofertas, novedades, recomendaciones, encuestas). Enlace en cada correo de marketing. Baja en **1 clic** (cabeceras `List-Unsubscribe` y `List-Unsubscribe-Post`, exigidas por Gmail y Yahoo para envíos masivos). Cada cambio se registra como evento de consentimiento (doc 08).
 
+### 5.1 Decisiones de la implementación (2026-12-24, `back-ecommerce/marketing`)
+
+- **Flujos implementados:** bienvenida, carrito abandonado, win-back y poscompra. Cada flujo tiene hasta 5 pasos (espera + plantilla de marketing + cupón personal opcional), una prioridad, un tema y un segmento opcional. Navegación abandonada, reposición, cumpleaños y VIP quedan pendientes: faltan los datos (navegación, duración del consumible, fecha de nacimiento, niveles).
+- **Inscripción** por Vercel Cron cada 15 min, con una ventana de 7 días desde el disparo y nunca antes de activar el flujo (no se escribe a todo el histórico al activar). Hay una inscripción por flujo y contexto: cliente, carrito, último pedido o pedido.
+- **Antes de cada paso** se vuelve a mirar todo: cuenta activa, último consentimiento `marketing_email` otorgado, tema no desactivado, dirección no suprimida y tope semanal (por defecto 3 correos de marketing en 7 días, editable de 0 a 20). Al llegar al tope, el paso **se posterga 24 h** en lugar de perderse.
+- **Salidas** del flujo: compra (salvo en poscompra), carrito cerrado o vaciado, flujo desactivado, sin consentimiento, tema desactivado, dirección suprimida, cupón no disponible y anonimización.
+- **Campañas:** contenido propio versionado como plantilla `campaign_<código>`. El contenido debe incluir `{{unsubscribeUrl}}`. Las campañas pasan por borrador → programada → en envío → enviada, o se cancelan. Los destinatarios son una **foto** tomada al empezar el envío y se mandan en lotes de 500 con las mismas reglas de audiencia y tope.
+- **Baja en un clic:** el enlace lleva un token HMAC con el id del cliente (no el correo), que no vence. Cada correo de marketing trae las cabeceras `List-Unsubscribe` (a `<tienda>/baja?token=…`) y `List-Unsubscribe-Post: List-Unsubscribe=One-Click`. La baja registra un consentimiento revocado con canal `unsubscribe_link` y saca al cliente de sus flujos. ⚠️ El BFF del front debe aceptar el `POST` en `/baja` y reenviarlo a `POST /api/v1/store/unsubscribe`, porque Gmail y Yahoo hacen ese POST sin abrir la página.
+- **Avisos de vuelta al stock y de baja de precio:** son **transaccionales**, porque los pidió la persona. Se mandan una sola vez por suscripción, que se puede re-armar suscribiéndose otra vez. Se puede suscribir un invitado (con su correo) o un cliente con sesión. El límite es de 50 avisos por correo.
+- **Atribución:** el registro de correos guarda el flujo o la campaña. Los ingresos atribuidos son los pedidos pagados del mismo cliente en los 5 días siguientes al envío.
+- ⚠️ Validar con el abogado el criterio de consentimiento (el último hecho de `marketing_email` manda) y el uso de los cupones personales en los flujos.
+
 ## 6. Entregabilidad
 
 - Dominio propio con **SPF, DKIM y DMARC** configurados.

@@ -9,6 +9,11 @@ export interface EmailMessage {
    * (Resend: cabecera `Idempotency-Key`, 24 h).
    */
   readonly idempotencyKey?: string;
+  /**
+   * Cabeceras extra. En marketing: `List-Unsubscribe` y `List-Unsubscribe-Post` (baja en un
+   * clic, RFC 8058; Gmail y Yahoo la exigen para envíos masivos).
+   */
+  readonly headers?: Readonly<Record<string, string>>;
 }
 
 export interface EmailReceipt {

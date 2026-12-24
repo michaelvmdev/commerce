@@ -18,6 +18,8 @@ import { ReviewsModule } from './modules/reviews/reviews.module';
 import { FeedbackModule } from './modules/feedback/feedback.module';
 import { LoyaltyModule } from './modules/loyalty/loyalty.module';
 import { SegmentsModule } from './modules/segments/segments.module';
+import { MarketingModule } from './modules/marketing/marketing.module';
+import { FeedsModule } from './modules/feeds/feeds.module';
 import { RetentionModule } from './modules/retention/retention.module';
 import { AlertsModule } from './modules/alerts/alerts.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
@@ -48,6 +50,8 @@ import { SharedModule } from './shared/shared.module';
     FeedbackModule,
     LoyaltyModule,
     SegmentsModule,
+    MarketingModule,
+    FeedsModule,
     CartModule,
     IntegrationModule,
     RetentionModule,

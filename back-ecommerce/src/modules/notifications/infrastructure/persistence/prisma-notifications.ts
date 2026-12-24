@@ -170,6 +170,8 @@ export class PrismaNotificationLogStore implements NotificationLogStore {
           sourceEventType: entry.sourceType,
           // `source_event_id` es UUID: un origen con otro formato queda solo en el tipo.
           sourceEventId: entry.sourceId !== null && UUID_PATTERN.test(entry.sourceId) ? entry.sourceId : null,
+          flowEnrollmentId: entry.flowEnrollmentId,
+          campaignId: entry.campaignId,
           status: 'queued',
           variables: entry.variables === null ? Prisma.DbNull : (entry.variables as Prisma.InputJsonObject),
           queuedAt: entry.queuedAt,
