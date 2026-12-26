@@ -127,7 +127,9 @@ export class ImportsController {
 
   @Post('products')
   @RequirePermissions(RUN, 'erp:products.write', 'erp:prices.write')
-  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: MAX_FILE_BYTES, files: 1 } }))
+  @UseInterceptors(
+    FileInterceptor('file', { limits: { fileSize: MAX_FILE_BYTES, files: 1 }, defParamCharset: 'utf8' }),
+  )
   @ApiConsumes('multipart/form-data')
   @ApiBody(CSV_BODY)
   @ApiCreatedResponse({
@@ -162,7 +164,9 @@ export class ImportsController {
    */
   @Post('initial-stock')
   @RequirePermissions(RUN, 'erp:inventory.adjust')
-  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: MAX_FILE_BYTES, files: 1 } }))
+  @UseInterceptors(
+    FileInterceptor('file', { limits: { fileSize: MAX_FILE_BYTES, files: 1 }, defParamCharset: 'utf8' }),
+  )
   @ApiConsumes('multipart/form-data')
   @ApiBody(CSV_BODY)
   @ApiCreatedResponse({

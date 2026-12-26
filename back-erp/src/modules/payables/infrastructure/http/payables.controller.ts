@@ -378,7 +378,9 @@ export class PayablesController {
 
   @Post('invoices')
   @RequirePermissions(WRITE)
-  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: MAX_XML_BYTES, files: 1 } }))
+  @UseInterceptors(
+    FileInterceptor('file', { limits: { fileSize: MAX_XML_BYTES, files: 1 }, defParamCharset: 'utf8' }),
+  )
   @ApiConsumes('multipart/form-data')
   @ApiBody(XML_BODY)
   @ApiCreatedResponse({
