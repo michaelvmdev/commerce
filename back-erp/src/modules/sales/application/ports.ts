@@ -1,5 +1,5 @@
 import { type DomainError, type Result } from '@commerce/kernel';
-import { type SalesOrderStatus } from '../domain/sales-order';
+import { type SalesChannel, type SalesOrderStatus } from '../domain/sales-order';
 import { type ShipmentStatus } from '../domain/shipment';
 
 export interface StaffRef {
@@ -10,7 +10,7 @@ export interface StaffRef {
 export interface DispatchedShipment {
   readonly shipmentId: string;
   /** Canal del pedido: la venta directa factura cada despacho (`B2bShipmentDispatched`). */
-  readonly channel: 'ecommerce' | 'b2b';
+  readonly channel: SalesChannel;
   readonly number: string;
   readonly warehouseId: string;
   readonly inventoryDocumentId: string;

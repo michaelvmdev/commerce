@@ -236,14 +236,15 @@ model SalesOrder {
   updatedAt          DateTime         @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
   version            Int              @default(0)
 
-  customer       Customer?        @relation(fields: [customerId], references: [id])
-  warehouse      Warehouse?       @relation(fields: [warehouseId], references: [id])
-  lines          SalesOrderLine[]
-  quote          Quote?
-  shipments      Shipment[]
-  invoices       Invoice[]
-  returnReceipts ReturnReceipt[]
-  receivables    Receivable[]
+  customer         Customer?         @relation(fields: [customerId], references: [id])
+  warehouse        Warehouse?        @relation(fields: [warehouseId], references: [id])
+  lines            SalesOrderLine[]
+  quote            Quote?
+  shipments        Shipment[]
+  invoices         Invoice[]
+  returnReceipts   ReturnReceipt[]
+  receivables      Receivable[]
+  marketplaceOrder MarketplaceOrder?
 
   @@unique([channel, externalReference])
   @@index([status, placedAt])

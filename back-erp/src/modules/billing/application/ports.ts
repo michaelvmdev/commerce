@@ -88,6 +88,8 @@ export interface BillableShipment {
 /** Pedido de venta listo para facturar, buscado por el id del pedido en el e-commerce. */
 export interface BillableOrders {
   forEcommerceOrder(orderId: string): Promise<BillableOrder | null>;
+  /** Cualquier pedido de venta cobrado (marketplace); null si no existe o es de venta directa. */
+  forSalesOrder(salesOrderId: string): Promise<BillableOrder | null>;
   /** null si el despacho no existe o no es de venta directa. */
   forShipment(shipmentId: string): Promise<BillableShipment | null>;
 }

@@ -24,6 +24,7 @@ import {
   type AllocationOutcome,
   type ConfirmOutcome,
   type InventoryDocumentRepository,
+  type ReservationChannel,
   type ReservationStore,
   type ReserveOutcome,
   type StockLedger,
@@ -589,9 +590,6 @@ const sumByVariant = (
 
 const CHANNEL = 'ecommerce';
 
-/** Canales con reservas: la tienda (reserva de red al pagar) y la venta directa B2B (solo asignación). */
-export type ReservationChannel = 'ecommerce' | 'b2b';
-
 @Injectable()
 export class PrismaReservationStore implements ReservationStore {
   constructor(
@@ -745,8 +743,9 @@ export class PrismaReservationStore implements ReservationStore {
     channel?: ReservationChannel;
   }): Promise<AllocationOutcome> {
     const channel = input.channel ?? CHANNEL;
-    // La tienda solo sale de los almacenes que venden online; la venta directa, de cualquiera activo.
-    const online = channel === 'ecommerce';
+    // La tienda y los marketplaces solo salen de los almacenes que venden online; la venta directa,
+    // de cualquiera activo.
+    const online = channel !== 'b2b';
     return this.prisma.$transaction(async (tx) => {
       // 1. Reservas del pedido (las que ya tienen almacén solo se informan).
       const existing = new Map(

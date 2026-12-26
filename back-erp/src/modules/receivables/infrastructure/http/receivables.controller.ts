@@ -151,7 +151,15 @@ class SettlementItemDto {
 }
 
 class RegisterSettlementDto {
-  @ApiProperty({ description: 'Id de la liquidación en el reporte de Culqi' })
+  @ApiPropertyOptional({
+    description: 'Quién liquida: `culqi` o el código de la cuenta de marketplace en minúsculas',
+    default: 'culqi',
+  })
+  @IsOptional()
+  @Matches(/^[a-z][a-z0-9]{1,19}$/)
+  provider?: string;
+
+  @ApiProperty({ description: 'Id de la liquidación en el reporte de Culqi o del marketplace' })
   @IsString()
   @MinLength(1)
   @MaxLength(SETTLEMENT_LIMITS.externalId)
@@ -275,7 +283,7 @@ export class ReceivablesController {
     const result: Result<PspSettlementProps, DomainError> = await this.commandBus.execute(
       new RegisterSettlementCommand(
         {
-          provider: 'culqi',
+          provider: body.provider ?? 'culqi',
           externalId: body.externalId,
           settlementDate: body.settlementDate,
           currency: body.currency ?? 'PEN',

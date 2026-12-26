@@ -52,6 +52,12 @@ const VARIANT = `
   INSERT INTO variants (id, product_id, sku, name)
   VALUES ('00000000-0000-7000-8000-000000000011', '00000000-0000-7000-8000-000000000010', 'POLO-ROJ-M', 'Polo básico rojo M');`;
 
+const MARKETPLACE = `
+  INSERT INTO marketplace_accounts (id, code, name, provider)
+    VALUES ('00000000-0000-7000-8000-000000000901', 'FAL', 'Falabella', 'fake');
+  INSERT INTO marketplace_orders (id, account_id, external_order_id, source, payload, placed_at, total_cents)
+    VALUES ('00000000-0000-7000-8000-000000000902', '00000000-0000-7000-8000-000000000901', 'ORD-1', 'api', '{}', now(), 5000);`;
+
 const STATEMENT = `
   INSERT INTO company_bank_accounts (id, bank_name, currency, account_number) VALUES ('00000000-0000-7000-8000-000000000801', 'BCP', 'PEN', '191-0000001-0-01');
   INSERT INTO bank_statements (id, company_bank_account_id, period_from, period_to, opening_balance_cents, closing_balance_cents, imported_by_user_id)
@@ -177,7 +183,7 @@ const cases: Case[] = [
       assertEqual((await one<{ n: number }>(db, 'SELECT count(*)::int AS n FROM roles')).n, 12, 'roles');
       assertEqual(
         (await one<{ n: number }>(db, 'SELECT count(*)::int AS n FROM permissions')).n,
-        57,
+        59,
         'permisos',
       );
       assertEqual(
@@ -187,7 +193,7 @@ const cases: Case[] = [
             "SELECT count(*)::int AS n FROM role_permissions rp JOIN roles r ON r.id = rp.role_id WHERE r.code = 'admin'",
           )
         ).n,
-        57,
+        59,
         'permisos del admin',
       );
       assertEqual(
@@ -1379,6 +1385,83 @@ const cases: Case[] = [
     run: async (db) => {
       await db.exec(`INSERT INTO financial_statement_lines (id, statement, code, name)
         VALUES (gen_random_uuid(), 'cash_flow', 'bad', 'Malo');`);
+    },
+  },
+  {
+    name: 'marketplaces: cuenta con código reservado (WEB) → rechazada',
+    expect: /ck_marketplace_accounts/,
+    run: async (db) => {
+      await db.exec(
+        `INSERT INTO marketplace_accounts (id, code, name, provider) VALUES (gen_random_uuid(), 'WEB', 'Tienda', 'fake');`,
+      );
+    },
+  },
+  {
+    name: 'marketplaces: cambiar el código de una cuenta → rechazado',
+    expect: /El código y el proveedor de la cuenta no cambian/,
+    run: async (db) => {
+      await db.exec(MARKETPLACE);
+      await db.exec(
+        `UPDATE marketplace_accounts SET code = 'FAL2' WHERE id = '00000000-0000-7000-8000-000000000901';`,
+      );
+    },
+  },
+  {
+    name: 'marketplaces: publicación con stock publicado sin fecha → rechazada',
+    expect: /ck_marketplace_listings/,
+    run: async (db) => {
+      await db.exec(VARIANT + MARKETPLACE);
+      await db.exec(`INSERT INTO marketplace_listings (id, account_id, variant_id, external_sku, published_stock)
+        VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000901', '00000000-0000-7000-8000-000000000011', 'POLO-ROJ-M', 3);`);
+    },
+  },
+  {
+    name: 'marketplaces: pedido importado sin pedido de venta → rechazado',
+    expect: /ck_marketplace_orders/,
+    run: async (db) => {
+      await db.exec(MARKETPLACE);
+      await db.exec(
+        `UPDATE marketplace_orders SET status = 'imported' WHERE id = '00000000-0000-7000-8000-000000000902';`,
+      );
+    },
+  },
+  {
+    name: 'marketplaces: borrar un pedido → rechazado',
+    expect: /Un pedido de marketplace no se borra/,
+    run: async (db) => {
+      await db.exec(MARKETPLACE);
+      await db.exec(`DELETE FROM marketplace_orders WHERE id = '00000000-0000-7000-8000-000000000902';`);
+    },
+  },
+  {
+    name: 'marketplaces: reabrir un pedido cancelado → rechazado',
+    expect: /Un pedido cancelado no se reabre/,
+    run: async (db) => {
+      await db.exec(MARKETPLACE);
+      await db.exec(`UPDATE marketplace_orders SET status = 'cancelled', cancelled_at = now(), cancel_reason = 'Cliente'
+        WHERE id = '00000000-0000-7000-8000-000000000902';`);
+      await db.exec(`UPDATE marketplace_orders SET status = 'received', cancelled_at = NULL
+        WHERE id = '00000000-0000-7000-8000-000000000902';`);
+    },
+  },
+  {
+    name: 'sales: pedido de marketplace con número o referencia inválidos → rechazado',
+    expect: /ck_sales_orders_marketplace/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO sales_orders (id, number, channel, external_reference, status, invoice_kind)
+        VALUES (gen_random_uuid(), 'WEB-1', 'marketplace', 'FAL:1', 'approved', 'boleta');`);
+    },
+  },
+  {
+    name: 'semilla: series y determinaciones de marketplaces → ok',
+    expect: 'ok',
+    run: async (db) => {
+      await db.exec(`DO $$ BEGIN
+        IF (SELECT count(*) FROM invoice_series WHERE channel = 'marketplace') <> 4
+          OR NOT EXISTS (SELECT 1 FROM accounts WHERE code = '16823' AND is_postable)
+          OR NOT EXISTS (SELECT 1 FROM posting_rule_lines WHERE determination_key = 'psp_receivable')
+        THEN RAISE EXCEPTION 'Semilla de marketplaces incompleta'; END IF;
+      END $$;`);
     },
   },
   {

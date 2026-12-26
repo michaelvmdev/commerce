@@ -1,8 +1,19 @@
 import { DomainError, err, ok, type Result } from '@commerce/kernel';
 
-/** Pasarelas que liquidan cargos (hoy solo Culqi). */
-export const PSP_PROVIDERS = ['culqi'] as const;
-export type PspProvider = (typeof PSP_PROVIDERS)[number];
+/** Pasarelas de pago que liquidan cargos (hoy solo Culqi). */
+export const PAYMENT_GATEWAYS = ['culqi'] as const;
+
+/**
+ * Quién liquida el cobro: una pasarela (`culqi`) o un marketplace (el código de su cuenta en
+ * minúsculas, `fal`; doc 18 §6).
+ */
+export type PspProvider = string;
+
+export const isPspProvider = (value: string): boolean => /^[a-z][a-z0-9]{1,19}$/.test(value);
+
+/** Deudor de la cuenta por cobrar según quién liquida. */
+export const debtorKindOf = (provider: PspProvider): 'psp' | 'marketplace' =>
+  (PAYMENT_GATEWAYS as readonly string[]).includes(provider) ? 'psp' : 'marketplace';
 
 export type ReceivableStatus = 'open' | 'partially_paid' | 'paid' | 'cancelled';
 
@@ -92,6 +103,11 @@ export class PspReceivable {
   static fromCharge(id: string, charge: ChargeInput, now: Date): Result<PspReceivable, DomainError> {
     if (charge.chargeId.trim() === '') {
       return invalid('receivables.invalid_charge', 'El cargo no tiene id');
+    }
+    if (!isPspProvider(charge.provider)) {
+      return invalid('receivables.invalid_provider', 'El proveedor del cobro no es válido', {
+        provider: charge.provider,
+      });
     }
     if (!isCents(charge.amountCents) || charge.amountCents === 0) {
       return invalid('receivables.invalid_charge', 'El monto del cargo debe ser mayor que cero');

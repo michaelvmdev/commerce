@@ -43,7 +43,7 @@ export async function allocate(
         quantity: line.quantity,
       })),
       s.shipTo.ubigeoCode,
-      s.channel === 'b2b' ? 'b2b' : 'ecommerce',
+      s.channel,
     ),
   );
   const version = order.version;

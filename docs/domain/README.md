@@ -22,6 +22,7 @@ Las decisiones técnicas están en `../../CLAUDE.md`; aquí se describe **qué**
 | 15 | [Ventas y cobranzas](15-ventas-y-cobranzas.md) | Canales, clientes B2B, cotizaciones, pedidos de venta, momento de emisión, factura al crédito, cuentas por cobrar (cliente/Culqi), crédito, aplicación de pagos, liquidaciones Culqi, gestión de cobranza, retenciones, cobranza dudosa, cierre diario |
 | 16 | [Contabilidad](16-contabilidad.md) | PCGE, asientos y partida doble, contabilización automática desde los módulos, reconocimiento de ingresos, moneda extranjera, activos fijos, cierres mensual/anual, libros obligatorios, reportes, controles |
 | 17 | [Revisión integral y brechas](17-revision-integral.md) | Mapa completo de módulos, inconsistencias corregidas, módulos faltantes y decisiones pendientes |
+| 18 | [Marketplaces](18-marketplaces.md) | Cuentas de marketplace, publicación de stock y precio, importación de pedidos al pedido de venta, comprobante, cuenta por cobrar al marketplace y liquidación |
 
 ---
 

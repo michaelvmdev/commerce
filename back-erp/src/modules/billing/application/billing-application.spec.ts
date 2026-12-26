@@ -44,6 +44,12 @@ import {
   type SeriesRequest,
 } from './ports';
 import {
+  AnnulSalesOrderInvoiceCommand,
+  AnnulSalesOrderInvoiceHandler,
+  IssueSalesOrderInvoiceCommand,
+  IssueSalesOrderInvoiceHandler,
+} from './sales-order-invoices';
+import {
   B2bShipmentBillingReactor,
   IssueShipmentInvoiceCommand,
   IssueShipmentInvoiceHandler,
@@ -172,6 +178,9 @@ class FakeOrders implements BillableOrders {
   order: BillableOrder | null = billable();
   shipment: BillableShipment | null = null;
   async forEcommerceOrder(): Promise<BillableOrder | null> {
+    return this.order;
+  }
+  async forSalesOrder(): Promise<BillableOrder | null> {
     return this.order;
   }
   async forShipment(): Promise<BillableShipment | null> {
@@ -860,5 +869,45 @@ describe('factura por despacho de venta directa', () => {
     expect(anticipatedWithholding({ ...base, igvCents: 0 })).toBe(0);
     expect(anticipatedWithholding({ ...base, rule: null })).toBe(0);
     expect(anticipatedWithholding({ ...base, totalCents: 70_000 })).toBe(0);
+  });
+});
+
+describe('Comprobante de un pedido de venta (marketplace)', () => {
+  const make = () => {
+    const ctx = setup();
+    return {
+      ...ctx,
+      issue: new IssueSalesOrderInvoiceHandler(ctx.orders, ctx.events),
+      annul: new AnnulSalesOrderInvoiceHandler(ctx.orders, ctx.events),
+    };
+  };
+
+  it('emite el comprobante, repetido = duplicate, y lo anula con una nota de crédito total', async () => {
+    const { issue, annul, orders, invoices } = make();
+    const salesOrderId = orders.order!.salesOrderId;
+    expect(unwrap(await issue.execute(new IssueSalesOrderInvoiceCommand(salesOrderId)))).toBe('applied');
+    expect(unwrap(await issue.execute(new IssueSalesOrderInvoiceCommand(salesOrderId)))).toBe('duplicate');
+    expect(
+      unwrap(await annul.execute(new AnnulSalesOrderInvoiceCommand(salesOrderId, 'FAL FAL-1', 'Cancelado'))),
+    ).toBe('applied');
+    expect(invoices.requests.at(-1)).toMatchObject({ docType: 'nota_credito' });
+    expect(
+      unwrap(await annul.execute(new AnnulSalesOrderInvoiceCommand(salesOrderId, 'FAL FAL-1', 'Cancelado'))),
+    ).toBe('duplicate');
+  });
+
+  it('sin comprobante la anulación es stale; sin pedido facturable → 404', async () => {
+    const { issue, annul, orders } = make();
+    const salesOrderId = orders.order!.salesOrderId;
+    expect(unwrap(await annul.execute(new AnnulSalesOrderInvoiceCommand(salesOrderId, 'X', 'y')))).toBe(
+      'stale',
+    );
+    orders.order = null;
+    for (const result of [
+      await issue.execute(new IssueSalesOrderInvoiceCommand('nope')),
+      await annul.execute(new AnnulSalesOrderInvoiceCommand('nope', 'X', 'y')),
+    ]) {
+      expect(result).toMatchObject({ ok: false, error: { code: 'billing.order_not_found' } });
+    }
   });
 });

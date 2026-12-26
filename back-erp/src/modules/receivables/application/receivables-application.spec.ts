@@ -39,6 +39,12 @@ import {
   RunDailyClosingHandler,
 } from './receivables-commands';
 import {
+  CreditMarketplaceReceivableCommand,
+  CreditMarketplaceReceivableHandler,
+  OpenMarketplaceReceivableCommand,
+  OpenMarketplaceReceivableHandler,
+} from './marketplace-receivables';
+import {
   GetReceivableHandler,
   GetReceivableQuery,
   GetSettlementHandler,
@@ -548,5 +554,78 @@ describe('consultas', () => {
         new ListDailyClosingsQuery({ ...filter, from: null, to: null }),
       ),
     ).toBe(page);
+  });
+});
+
+describe('Cuenta por cobrar al marketplace', () => {
+  const open = (overrides: Partial<OpenMarketplaceReceivableCommand['input']> = {}) =>
+    new OpenMarketplaceReceivableCommand({
+      provider: 'fal',
+      externalOrderId: 'FAL-1',
+      salesOrderId: 'so-1',
+      currency: 'PEN',
+      amountCents: 12_800,
+      commissionCents: 1_200,
+      chargedAt: NOW,
+      ...overrides,
+    });
+  const make = () => {
+    const receivables = new FakeReceivables();
+    return {
+      receivables,
+      open: new OpenMarketplaceReceivableHandler(receivables, ids, clock),
+      credit: new CreditMarketplaceReceivableHandler(receivables, ids),
+    };
+  };
+
+  it('abre la cuenta del marketplace; repetida o en carrera = duplicate', async () => {
+    const { receivables, open: handler } = make();
+    expect(value(await handler.execute(open()))).toBe('applied');
+    expect(receivables.byCharge.get('FAL-1')?.snapshot()).toMatchObject({
+      provider: 'fal',
+      salesOrderId: 'so-1',
+      estimatedFeeCents: 1_200,
+      status: 'open',
+    });
+    expect(value(await handler.execute(open()))).toBe('duplicate');
+    receivables.createRace = true;
+    expect(value(await handler.execute(open({ externalOrderId: 'FAL-2' })))).toBe('duplicate');
+  });
+
+  it('datos inválidos → 422', async () => {
+    const { open: handler } = make();
+    expect(errorCode(await handler.execute(open({ amountCents: 0 })))).toBe('receivables.invalid_charge');
+  });
+
+  it('al cancelar acredita el saldo una sola vez', async () => {
+    const { receivables, open: handler, credit } = make();
+    value(await handler.execute(open()));
+    const cancel = new CreditMarketplaceReceivableCommand('fal', 'FAL-1', NOW);
+    expect(value(await credit.execute(cancel))).toBe('applied');
+    expect(receivables.byCharge.get('FAL-1')?.snapshot()).toMatchObject({ status: 'cancelled' });
+    expect(value(await credit.execute(cancel))).toBe('duplicate');
+  });
+
+  it('sin saldo es duplicate; sin cuenta → 409; un conflicto al guardar se propaga', async () => {
+    const { receivables, open: handler, credit } = make();
+    expect(errorCode(await credit.execute(new CreditMarketplaceReceivableCommand('fal', 'X', NOW)))).toBe(
+      'receivables.charge_not_found',
+    );
+    value(await handler.execute(open()));
+    receivables.creditResult = err(DomainError.conflict('receivables.version_mismatch', 'Otro la cambió'));
+    expect(errorCode(await credit.execute(new CreditMarketplaceReceivableCommand('fal', 'FAL-1', NOW)))).toBe(
+      'receivables.version_mismatch',
+    );
+    receivables.creditResult = ok(false);
+    expect(value(await credit.execute(new CreditMarketplaceReceivableCommand('fal', 'FAL-1', NOW)))).toBe(
+      'duplicate',
+    );
+    receivables.creditResult = null;
+    const paidOff = receivables.byCharge.get('FAL-1')!;
+    const settled = PspReceivable.rehydrate({ ...paidOff.snapshot(), paidCents: 12_800 });
+    receivables.byCharge.set('FAL-1', settled);
+    expect(value(await credit.execute(new CreditMarketplaceReceivableCommand('fal', 'FAL-1', NOW)))).toBe(
+      'duplicate',
+    );
   });
 });

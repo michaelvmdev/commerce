@@ -66,6 +66,10 @@ import {
   PrismaReceivablesReadModel,
 } from './infrastructure/persistence/prisma-receivables-read';
 
+import {
+  CreditMarketplaceReceivableHandler,
+  OpenMarketplaceReceivableHandler,
+} from './application/marketplace-receivables';
 /**
  * Cobros de Culqi (doc 15 §6.1, §8.3 y §10): cuenta por cobrar a la pasarela por cada cargo
  * (`OrderPaid`), bajada por los reembolsos (`RefundCompleted`), liquidaciones cruzadas con ellas y
@@ -82,6 +86,8 @@ import {
   ],
   providers: [
     ReceivableEvents,
+    OpenMarketplaceReceivableHandler,
+    CreditMarketplaceReceivableHandler,
     RegisterCustomerReceiptHandler,
     ApplyCustomerReceiptHandler,
     RecordCollectionActionHandler,

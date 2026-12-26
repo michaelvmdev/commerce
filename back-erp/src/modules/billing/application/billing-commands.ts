@@ -79,6 +79,11 @@ export class BillingOrderEvents implements EcommerceEventHandler {
         DomainError.conflict('billing.order_not_found', 'El pedido de venta aún no existe', { orderId }),
       );
     }
+    return this.issueFor(order);
+  }
+
+  /** Boleta o factura de un pedido de venta cobrado (también los de marketplace). */
+  async issueFor(order: BillableOrder): Promise<Result<EcommerceEventOutcome, DomainError>> {
     if ((await this.invoices.findForSalesOrder(order.salesOrderId)) !== null) return ok('duplicate');
     const now = this.clock.now();
     const issueDate = limaDate(now);
@@ -114,10 +119,23 @@ export class BillingOrderEvents implements EcommerceEventHandler {
     reason: string,
   ): Promise<Result<EcommerceEventOutcome, DomainError>> {
     const order = await this.orders.forEcommerceOrder(orderId);
-    const original = order === null ? null : await this.invoices.findForSalesOrder(order.salesOrderId);
-    if (order === null || original === null) return ok('stale');
+    if (order === null) return ok('stale');
+    return this.annulFor(order, `WEB-${orderNumber}`, reason, `cancel:${orderId}`);
+  }
+
+  /**
+   * Anula el comprobante de un pedido de venta (también los de marketplace); `stale` si no tiene.
+   * `remainderReference` hace idempotente la nota por el saldo.
+   */
+  async annulFor(
+    order: BillableOrder,
+    orderLabel: string,
+    reason: string,
+    remainderReference: string,
+  ): Promise<Result<EcommerceEventOutcome, DomainError>> {
+    const original = await this.invoices.findForSalesOrder(order.salesOrderId);
+    if (original === null) return ok('stale');
     if ((await this.invoices.findAnnulmentOf(original.id)) !== null) return ok('duplicate');
-    const remainderReference = `cancel:${orderId}`;
     if ((await this.invoices.findByExternalReference(remainderReference)) !== null) return ok('duplicate');
     const now = this.clock.now();
     const prefix = creditNoteSeriesPrefix(original.snapshot().series);
@@ -127,7 +145,7 @@ export class BillingOrderEvents implements EcommerceEventHandler {
       if (remaining === 0) return ok('stale');
       return this.creditAmount(order, original, {
         amountCents: remaining,
-        reason: `Anulación del pedido WEB-${orderNumber}: ${reason}`.slice(0, 250),
+        reason: `Anulación del pedido ${orderLabel}: ${reason}`.slice(0, 250),
         externalReference: remainderReference,
         priorNotes,
       });

@@ -34,6 +34,11 @@ import {
 } from './infrastructure/persistence/prisma-billing';
 import { FakeElectronicInvoicing } from './infrastructure/pse/fake-electronic-invoicing';
 
+import {
+  AnnulSalesOrderInvoiceHandler,
+  IssueSalesOrderInvoiceHandler,
+} from './application/sales-order-invoices';
+
 /**
  * Facturación electrónica SUNAT (doc 10 §2, doc 15 §5): boleta o factura al pagarse un pedido del
  * e-commerce, nota de crédito al cancelarse, serie por canal con correlativo sin huecos y envío
@@ -47,6 +52,8 @@ import { FakeElectronicInvoicing } from './infrastructure/pse/fake-electronic-in
     InvoiceSubmitter,
     RetryInvoiceSubmissionHandler,
     IssueShipmentInvoiceHandler,
+    IssueSalesOrderInvoiceHandler,
+    AnnulSalesOrderInvoiceHandler,
     B2bShipmentBillingReactor,
     PendingShipmentInvoices,
     { provide: INVOICE_REPOSITORY, useClass: PrismaInvoiceRepository },

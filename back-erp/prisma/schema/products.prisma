@@ -143,6 +143,7 @@ model Variant {
   usedInKits           KitComponent[]          @relation("KitComponent")
   priceEntries         PriceListEntry[]
   priceHistory         PriceHistory[]
+  marketplaceListings  MarketplaceListing[]
   lots                 Lot[]
   serialNumbers        SerialNumber[]
   stockBalances        StockBalance[]
@@ -215,10 +216,11 @@ model PriceList {
   createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt        DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  entries   PriceListEntry[]
-  history   PriceHistory[]
-  customers Customer[]
-  quotes    Quote[]
+  entries             PriceListEntry[]
+  history             PriceHistory[]
+  customers           Customer[]
+  quotes              Quote[]
+  marketplaceAccounts MarketplaceAccount[]
 
   @@unique([isDefault], where: raw("is_default = true"), map: "price_lists_single_default_key")
   @@map("price_lists")

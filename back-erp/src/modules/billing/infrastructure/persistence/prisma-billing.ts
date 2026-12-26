@@ -544,32 +544,41 @@ export class SalesBillableOrders implements BillableOrders {
 
   async forEcommerceOrder(orderId: string): Promise<BillableOrder | null> {
     const order = await this.orders.findByExternal('ecommerce', orderId);
-    if (order === null) return null;
-    const s = order.snapshot();
-    // Un pedido de la tienda siempre trae su envío (aunque sea gratis).
-    const shipping = s.shipping ?? { methodName: 'Envío', priceCents: 0, discountCents: 0 };
-    return {
-      salesOrderId: s.id,
-      channel: 'ecommerce',
-      externalOrderId: s.externalReference,
-      currency: s.currency,
-      invoiceKind: s.invoiceKind,
-      customer: {
-        documentType: s.buyer.documentType,
-        documentNumber: s.buyer.documentNumber,
-        name: s.buyer.name,
-        address: s.buyer.fiscalAddress,
-        email: s.buyer.email,
-      },
-      shipping: {
-        methodName: shipping.methodName,
-        priceCents: shipping.priceCents,
-        discountCents: shipping.discountCents,
-      },
-      taxCents: s.totals.taxCents,
-      lines: s.lines.map(billableLine),
-    };
+    return order === null ? null : toBillable(order.snapshot());
   }
+
+  async forSalesOrder(salesOrderId: string): Promise<BillableOrder | null> {
+    const order = await this.orders.findById(salesOrderId);
+    // La venta directa se factura por despacho (`forShipment`).
+    if (order === null || order.snapshot().channel === 'b2b') return null;
+    return toBillable(order.snapshot());
+  }
+}
+
+function toBillable(s: SalesOrderProps): BillableOrder {
+  // Un pedido de la tienda siempre trae su envío (aunque sea gratis).
+  const shipping = s.shipping ?? { methodName: 'Envío', priceCents: 0, discountCents: 0 };
+  return {
+    salesOrderId: s.id,
+    channel: s.channel,
+    externalOrderId: s.externalReference,
+    currency: s.currency,
+    invoiceKind: s.invoiceKind,
+    customer: {
+      documentType: s.buyer.documentType,
+      documentNumber: s.buyer.documentNumber,
+      name: s.buyer.name,
+      address: s.buyer.fiscalAddress,
+      email: s.buyer.email,
+    },
+    shipping: {
+      methodName: shipping.methodName,
+      priceCents: shipping.priceCents,
+      discountCents: shipping.discountCents,
+    },
+    taxCents: s.totals.taxCents,
+    lines: s.lines.map(billableLine),
+  };
 }
 
 function billableLine(line: SalesOrderProps['lines'][number]): BillableOrderLine {

@@ -39,6 +39,7 @@ import {
   type CreatedStaffUser,
 } from '../src/modules/iam/application/user-administration';
 import { base32Decode, totpAt } from '../src/modules/iam/infrastructure/security/totp';
+import { FakeMarketplaceGateway } from '../src/modules/marketplaces/infrastructure/gateways/fake-marketplace-gateway';
 import { EMAIL_SENDER, type EmailMessage } from '../src/shared/application/email';
 import { PrismaService } from '../src/shared/infrastructure/prisma/prisma.service';
 import { startTestDatabase, type TestDatabase } from './support/database';
@@ -7350,6 +7351,322 @@ describe('ERP API (e2e con PostgreSQL real)', () => {
           dueDate: invoice!.issueDate.toISOString().slice(0, 10),
         }),
       ]);
+    });
+  });
+
+  describe('marketplaces (cuentas, oferta con colchón, pedidos MKT y liquidación, doc 18)', () => {
+    const prisma = () => app.get(PrismaService);
+    const admin = () => ({ Authorization: `Bearer ${adminToken}` });
+    const sales = () => ({ Authorization: `Bearer ${salesToken}` });
+    const cron = () =>
+      http().get('/api/v1/internal/marketplaces/sync').set('Authorization', `Bearer ${CRON_SECRET}`);
+    const fake = () => app.get(FakeMarketplaceGateway);
+    let accountId = '';
+    let listingId = '';
+    let variantId = '';
+    let firstOrderId = '';
+    const order = (overrides: Record<string, unknown> = {}) => ({
+      externalOrderId: 'FAL-1001',
+      placedAt: new Date().toISOString(),
+      buyer: {
+        documentType: 'dni',
+        documentNumber: '44556677',
+        name: 'Rosa Quispe',
+        email: 'rosa@example.com',
+      },
+      shipTo: {
+        recipientName: 'Rosa Quispe',
+        phone: '987111222',
+        ubigeoCode: '150122',
+        addressLine1: 'Calle Berlín 450',
+      },
+      shippingCents: 1_000,
+      commissionCents: 1_200,
+      lines: [{ externalSku: 'MKT-POLO-1', quantity: 2, unitPriceCents: 5_900, discountCents: 0 }],
+      ...overrides,
+    });
+
+    it('crea la cuenta y publica una variante con stock en un almacén que vende en línea', async () => {
+      const product = await http()
+        .post('/api/v1/products')
+        .set(admin())
+        .send({ name: 'Polo marketplace', kind: 'simple', variants: [{ sku: 'MKT-POLO-1' }] })
+        .expect(201);
+      variantId = product.body.variantIds[0];
+      await http()
+        .put(`/api/v1/variants/${variantId}/price`)
+        .set(admin())
+        .send({ priceCents: 5_900, reason: 'Precio de lanzamiento' })
+        .expect(200);
+      const warehouse = await http()
+        .post('/api/v1/inventory/warehouses')
+        .set(admin())
+        .send({
+          code: 'MKT01',
+          name: 'Almacén marketplaces',
+          kind: 'central',
+          sellsOnline: true,
+          onlineBufferUnits: 0,
+          priority: 1,
+          isActive: true,
+        })
+        .expect(201);
+      await http()
+        .post('/api/v1/inventory/documents')
+        .set(admin())
+        .send({
+          type: 'initial_balance',
+          warehouseId: warehouse.body.id,
+          reference: 'Apertura marketplaces',
+          lines: [{ variantId, quantity: 10, unitCostCents: 2_000 }],
+        })
+        .expect(201);
+
+      const body = {
+        code: 'fal',
+        name: 'Falabella',
+        provider: 'fake',
+        stockBufferUnits: 2,
+        settlementDays: 15,
+      };
+      const created = await http().post('/api/v1/marketplaces/accounts').set(sales()).send(body).expect(201);
+      accountId = created.body.id;
+      const taken = await http().post('/api/v1/marketplaces/accounts').set(sales()).send(body).expect(409);
+      expect(taken.body.code).toBe('marketplaces.account_code_taken');
+      const reserved = await http()
+        .post('/api/v1/marketplaces/accounts')
+        .set(sales())
+        .send({ ...body, code: 'WEB' })
+        .expect(422);
+      expect(reserved.body.code).toBe('marketplaces.invalid_account');
+
+      const listing = await http()
+        .post(`/api/v1/marketplaces/accounts/${accountId}/listings`)
+        .set(sales())
+        .send({ variantId })
+        .expect(201);
+      listingId = listing.body.id;
+      const again = await http()
+        .post(`/api/v1/marketplaces/accounts/${accountId}/listings`)
+        .set(sales())
+        .send({ variantId })
+        .expect(409);
+      expect(again.body.code).toBe('marketplaces.listing_exists');
+      const listings = await http()
+        .get(`/api/v1/marketplaces/accounts/${accountId}/listings?q=polo`)
+        .set(sales())
+        .expect(200);
+      expect(listings.body).toMatchObject({
+        total: 1,
+        items: [{ externalSku: 'MKT-POLO-1', sku: 'MKT-POLO-1', syncStatus: 'pending', status: 'active' }],
+      });
+    });
+
+    it('el Cron importa el pedido: MKT-, boleta B003, cuenta por cobrar al marketplace y oferta con colchón', async () => {
+      await http().get('/api/v1/internal/marketplaces/sync').expect(401);
+      fake().enqueueOrder('FAL', order());
+      const report = await cron().expect(200);
+      expect(report.body).toMatchObject({
+        accounts: 1,
+        withoutAdapter: 0,
+        orders: { fetched: 1, invalid: 0, imported: 1, failed: 0 },
+        offers: { pushed: 1, failed: 0 },
+        errors: 0,
+      });
+      // 10 en stock − 2 asignadas al pedido − 2 de colchón.
+      expect(fake().offerOf('FAL', 'MKT-POLO-1')).toMatchObject({
+        stock: 6,
+        priceCents: 5_900,
+        externalListingId: 'FAKE-MKT-POLO-1',
+      });
+
+      const list = await http().get('/api/v1/marketplaces/orders?q=FAL-1001').set(sales()).expect(200);
+      expect(list.body.items).toEqual([
+        expect.objectContaining({
+          externalOrderId: 'FAL-1001',
+          status: 'imported',
+          totalCents: 12_800,
+          buyerName: 'Rosa Quispe',
+          salesOrder: expect.objectContaining({ number: 'MKT-000001', status: 'in_fulfillment' }),
+        }),
+      ]);
+      firstOrderId = list.body.items[0].id;
+      const detail = await http().get(`/api/v1/marketplaces/orders/${firstOrderId}`).set(sales()).expect(200);
+      expect(detail.body.invoices).toEqual([expect.objectContaining({ docType: 'boleta' })]);
+      expect(detail.body.invoices[0].number).toMatch(/^B003-\d+$/);
+      expect(detail.body.receivable).toMatchObject({
+        totalCents: 12_800,
+        balanceCents: 12_800,
+        status: 'open',
+      });
+
+      const salesOrder = await prisma().salesOrder.findFirstOrThrow({
+        where: { number: 'MKT-000001' },
+        include: { lines: true },
+      });
+      expect(salesOrder).toMatchObject({
+        channel: 'marketplace',
+        externalReference: 'FAL:FAL-1001',
+        totalCents: 12_800n,
+      });
+      expect(salesOrder.lines[0]).toMatchObject({ quantity: expect.anything(), totalCents: 11_800n });
+      const receivable = await prisma().receivable.findFirstOrThrow({
+        where: { externalChargeId: 'FAL-1001' },
+      });
+      expect(receivable).toMatchObject({
+        debtorKind: 'marketplace',
+        pspProvider: 'fal',
+        estimatedFeeCents: 1_200n,
+      });
+      const listed = await http().get('/api/v1/receivables?q=FAL-1001').set(sales()).expect(200);
+      expect(listed.body.total).toBe(1);
+
+      const second = await cron().expect(200);
+      expect(second.body.orders).toMatchObject({ fetched: 0, imported: 0 });
+      expect(second.body.offers).toMatchObject({ pushed: 0, unchanged: 1 });
+    });
+
+    it('el despacho se informa al marketplace y un pedido despachado ya no se cancela', async () => {
+      const salesOrder = await prisma().salesOrder.findFirstOrThrow({ where: { number: 'MKT-000001' } });
+      await http()
+        .post(`/api/v1/sales/orders/${salesOrder.id}/shipments`)
+        .set(admin())
+        .send({ version: salesOrder.version, trackingNumber: 'GUIA-77' })
+        .expect(201);
+      const report = await cron().expect(200);
+      expect(report.body.shipments).toEqual({ reported: 1, failed: 0 });
+      expect(fake().shipmentsOf('FAL')).toEqual([
+        expect.objectContaining({ externalOrderId: 'FAL-1001', trackingNumber: 'GUIA-77' }),
+      ]);
+      expect((await cron().expect(200)).body.shipments).toEqual({ reported: 0, failed: 0 });
+
+      const refused = await http()
+        .post(`/api/v1/marketplaces/orders/${firstOrderId}/cancel`)
+        .set(sales())
+        .send({ reason: 'El cliente desistió' })
+        .expect(409);
+      expect(refused.body.code).toBe('sales.order_already_shipped');
+      const pending = await http()
+        .get(`/api/v1/marketplaces/orders/${firstOrderId}`)
+        .set(sales())
+        .expect(200);
+      expect(pending.body).toMatchObject({ status: 'imported', cancelReason: 'El cliente desistió' });
+    });
+
+    it('un pedido registrado a mano y cancelado antes de salir se anula con nota de crédito y crédito', async () => {
+      const registered = await http()
+        .post(`/api/v1/marketplaces/accounts/${accountId}/orders`)
+        .set(sales())
+        .send({ order: order({ externalOrderId: 'FAL-1002', shippingCents: 0, commissionCents: 600 }) })
+        .expect(201);
+      expect(registered.body.outcome).toBe('imported');
+      const duplicate = await http()
+        .post(`/api/v1/marketplaces/accounts/${accountId}/orders`)
+        .set(sales())
+        .send({ order: order({ externalOrderId: 'FAL-1002' }) })
+        .expect(409);
+      expect(duplicate.body.code).toBe('marketplaces.order_exists');
+      const invalid = await http()
+        .post(`/api/v1/marketplaces/accounts/${accountId}/orders`)
+        .set(sales())
+        .send({ order: { externalOrderId: 'X' } })
+        .expect(422);
+      expect(invalid.body.code).toBe('marketplaces.invalid_order');
+
+      const cancelled = await http()
+        .post(`/api/v1/marketplaces/orders/${registered.body.id}/cancel`)
+        .set(sales())
+        .send({ reason: 'Cancelado por el comprador' })
+        .expect(200);
+      expect(cancelled.body.outcome).toBe('cancelled');
+      const detail = await http()
+        .get(`/api/v1/marketplaces/orders/${registered.body.id}`)
+        .set(sales())
+        .expect(200);
+      expect(detail.body).toMatchObject({
+        status: 'cancelled',
+        source: 'manual',
+        salesOrder: { number: 'MKT-000002', status: 'cancelled' },
+        receivable: { totalCents: 11_800, balanceCents: 0, status: 'cancelled' },
+      });
+      expect(detail.body.invoices.map((i: { docType: string }) => i.docType).sort()).toEqual([
+        'boleta',
+        'nota_credito',
+      ]);
+      const note = detail.body.invoices.find((i: { docType: string }) => i.docType === 'nota_credito');
+      expect(note.number).toMatch(/^BC03-\d+$/);
+      const reservations = await prisma().stockReservation.findMany({
+        where: { externalOrderId: 'FAL:FAL-1002' },
+      });
+      expect(reservations.every((r) => r.status === 'released')).toBe(true);
+    });
+
+    it('un SKU sin publicación queda fallido con su motivo; pausar publica 0', async () => {
+      fake().enqueueOrder(
+        'FAL',
+        order({
+          externalOrderId: 'FAL-1003',
+          lines: [{ externalSku: 'NO-EXISTE', quantity: 1, unitPriceCents: 1_000, discountCents: 0 }],
+        }),
+      );
+      const listing = await prisma().marketplaceListing.findUniqueOrThrow({ where: { id: listingId } });
+      await http()
+        .put(`/api/v1/marketplaces/listings/${listingId}`)
+        .set(sales())
+        .send({ version: listing.version, status: 'paused', externalSku: 'MKT-POLO-1' })
+        .expect(200);
+      const report = await cron().expect(200);
+      expect(report.body.orders).toMatchObject({ fetched: 1, failed: 1 });
+      expect(fake().offerOf('FAL', 'MKT-POLO-1')?.stock).toBe(0);
+
+      const failed = await http().get('/api/v1/marketplaces/orders?status=failed').set(sales()).expect(200);
+      expect(failed.body.items).toEqual([
+        expect.objectContaining({ externalOrderId: 'FAL-1003', attempts: 1, salesOrder: null }),
+      ]);
+      expect(failed.body.items[0].lastError).toContain('marketplaces.listing_not_found');
+      const retried = await http()
+        .post(`/api/v1/marketplaces/orders/${failed.body.items[0].id}/retry`)
+        .set(sales())
+        .expect(422);
+      expect(retried.body.code).toBe('marketplaces.listing_not_found');
+
+      const accounts = await http().get('/api/v1/marketplaces/accounts').set(sales()).expect(200);
+      expect(accounts.body).toEqual([
+        expect.objectContaining({
+          code: 'FAL',
+          hasAdapter: true,
+          listings: { total: 1, failed: 0, paused: 1 },
+          orders: { failed: 1, toReport: 0 },
+        }),
+      ]);
+      await http().get(`/api/v1/marketplaces/accounts/${variantId}`).set(sales()).expect(404);
+      await http().get(`/api/v1/marketplaces/orders/${variantId}`).set(sales()).expect(404);
+      const failedListings = await http()
+        .get(`/api/v1/marketplaces/accounts/${accountId}/listings?syncStatus=failed`)
+        .set(sales())
+        .expect(200);
+      expect(failedListings.body.total).toBe(0);
+    });
+
+    it('la liquidación del marketplace paga su cuenta por cobrar', async () => {
+      const today = limaDate(new Date());
+      const settlement = {
+        provider: 'fal',
+        externalId: 'FAL-LQ-1',
+        settlementDate: today,
+        declaredNetCents: 12_800 - 1_017 - 183,
+        items: [
+          { kind: 'charge', chargeId: 'FAL-1001', amountCents: 12_800, feeCents: 1_017, feeTaxCents: 183 },
+        ],
+      };
+      const registered = await http()
+        .post('/api/v1/receivables/settlements')
+        .set(admin())
+        .send(settlement)
+        .expect(201);
+      expect(registered.body).toMatchObject({ status: 'matched', netCents: 11_600 });
+      const detail = await http().get(`/api/v1/marketplaces/orders/${firstOrderId}`).set(sales()).expect(200);
+      expect(detail.body.receivable).toMatchObject({ balanceCents: 0, status: 'paid' });
     });
   });
 

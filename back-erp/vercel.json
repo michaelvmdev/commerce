@@ -9,6 +9,7 @@
     { "path": "/api/v1/internal/accounting/generate", "schedule": "30 11 * * *" },
     { "path": "/api/v1/internal/staff-alerts/digest", "schedule": "0 12 * * *" },
     { "path": "/api/v1/internal/sales/quotes/expire", "schedule": "0 6 * * *" },
-    { "path": "/api/v1/internal/receivables/dunning", "schedule": "0 13 * * *" }
+    { "path": "/api/v1/internal/receivables/dunning", "schedule": "0 13 * * *" },
+    { "path": "/api/v1/internal/marketplaces/sync", "schedule": "*/5 * * * *" }
   ]
 }

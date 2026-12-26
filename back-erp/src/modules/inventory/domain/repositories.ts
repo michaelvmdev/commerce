@@ -3,6 +3,12 @@ import { type InventoryDocument, type StaffRef } from './inventory-document';
 import { type ReservationLine, type RequestedLine } from './reservations';
 import { type LocationKind, type NewWarehouse, type WarehouseSettings } from './warehouse';
 
+/**
+ * Canales con reservas: la tienda (reserva de red al pagar), la venta directa B2B y los marketplaces
+ * (solo asignación).
+ */
+export type ReservationChannel = 'ecommerce' | 'b2b' | 'marketplace';
+
 /** Evento de integración listo para `outbox_events` (ya validado contra su contrato). */
 export interface OutboxMessage {
   readonly eventId: string;
@@ -128,7 +134,7 @@ export interface ReservationStore {
    * `OrderCancelled` (o la anulación de un pedido B2B, `channel = 'b2b'`): libera lo que ocupa
    * stock (de red o asignado). false si no había nada.
    */
-  release(orderId: string, reason: string, now: Date, channel?: 'ecommerce' | 'b2b'): Promise<boolean>;
+  release(orderId: string, reason: string, now: Date, channel?: ReservationChannel): Promise<boolean>;
   /**
    * Asigna a un almacén las líneas de un pedido pagado (`planAllocation`): la reserva confirmada
    * deja la red y ocupa el stock del almacén; si venció o no existía, se toma directo del almacén.
@@ -140,7 +146,7 @@ export interface ReservationStore {
     destinationUbigeo: string | null;
     now: Date;
     /** `b2b`: venta directa, desde cualquier almacén activo (no solo los que venden online). */
-    channel?: 'ecommerce' | 'b2b';
+    channel?: ReservationChannel;
   }): Promise<AllocationOutcome>;
   /** Barrido de reservas `soft` vencidas (Vercel Cron). Devuelve cuántas venció. */
   expireDue(now: Date, limit: number): Promise<number>;

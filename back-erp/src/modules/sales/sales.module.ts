@@ -27,6 +27,10 @@ import {
 } from './application/b2b-ports';
 import { GetB2bCustomerHandler, GetQuoteHandler } from './application/b2b-queries';
 import { CustomerPrivacyEvents, SALES_PRIVACY } from './application/customer-privacy';
+import {
+  CancelMarketplaceSalesOrderHandler,
+  CreateMarketplaceSalesOrderHandler,
+} from './application/marketplace-orders';
 import { SALES_FULFILLMENT, SHIPMENT_TRACKING } from './application/ports';
 import { SALES_READ_MODEL } from './application/queries';
 import {
@@ -74,6 +78,8 @@ import { PrismaSalesPrivacy } from './infrastructure/persistence/prisma-sales-pr
   providers: [
     SalesOrderEvents,
     CustomerPrivacyEvents,
+    CreateMarketplaceSalesOrderHandler,
+    CancelMarketplaceSalesOrderHandler,
     AllocateSalesOrderHandler,
     DispatchSalesOrderHandler,
     MarkShipmentDeliveredHandler,

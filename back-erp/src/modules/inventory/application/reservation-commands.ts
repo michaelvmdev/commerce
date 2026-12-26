@@ -15,6 +15,7 @@ import {
   type AllocationLineInput,
   type AllocationOutcome,
   RESERVATION_STORE,
+  type ReservationChannel,
   type ReservationStore,
 } from '../domain/repositories';
 
@@ -88,17 +89,23 @@ export class AllocateOrderStockCommand {
     readonly lines: readonly AllocationLineInput[],
     /** Ubigeo de entrega: decide la cercanía (doc 13 §7.1). */
     readonly destinationUbigeo: string | null,
-    /** `b2b`: pedido de venta directa (`orderId` = id de la cotización), desde cualquier almacén activo. */
-    readonly channel: 'ecommerce' | 'b2b' = 'ecommerce',
+    /**
+     * `b2b`: pedido de venta directa (`orderId` = id de la cotización), desde cualquier almacén activo;
+     * `marketplace`: pedido de un marketplace (`<código>:<id>`), como la tienda.
+     */
+    readonly channel: ReservationChannel = 'ecommerce',
   ) {}
 }
 
-/** Libera las reservas de un pedido B2B anulado (las del e-commerce las libera `OrderCancelled`). */
+/**
+ * Libera las reservas de un pedido B2B o de marketplace anulado (las del e-commerce las libera
+ * `OrderCancelled`).
+ */
 export class ReleaseOrderStockCommand {
   constructor(
     readonly orderId: string,
     readonly reason: string,
-    readonly channel: 'ecommerce' | 'b2b',
+    readonly channel: ReservationChannel,
   ) {}
 }
 

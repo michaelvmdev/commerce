@@ -1,0 +1,100 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// marketplaces — cuentas de marketplace (Mercado Libre, Falabella, Ripley…),
+// publicaciones de stock y precio y pedidos importados al pedido de venta. Doc 18.
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Una cuenta de vendedor en un marketplace. Las credenciales van en variables de entorno.
+model MarketplaceAccount {
+  id               String    @id @default(uuid(7)) @db.Uuid
+  /// Código corto en mayúsculas e inmutable (`FAL`, `MLP`): referencia de pedidos y proveedor del cobro.
+  code             String    @unique @db.VarChar(6)
+  name             String    @db.VarChar(120)
+  /// fake | mercadolibre | falabella | ripley
+  provider         String    @db.VarChar(20)
+  isActive         Boolean   @default(true) @map("is_active")
+  /// Unidades por SKU que no se publican.
+  stockBufferUnits Int       @default(0) @map("stock_buffer_units")
+  /// Lista de precios propia (null: la `DEFAULT`).
+  priceListId      String?   @map("price_list_id") @db.Uuid
+  /// Días en que el marketplace debería liquidar un pedido entregado.
+  settlementDays   Int       @default(15) @map("settlement_days")
+  /// Hasta dónde se importaron pedidos (lo decide el adaptador).
+  orderCursor      String?   @map("order_cursor") @db.VarChar(200)
+  lastOrderSyncAt  DateTime? @map("last_order_sync_at") @db.Timestamptz(6)
+  lastOfferSyncAt  DateTime? @map("last_offer_sync_at") @db.Timestamptz(6)
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  version          Int       @default(0)
+
+  priceList PriceList?           @relation(fields: [priceListId], references: [id])
+  listings  MarketplaceListing[]
+  orders    MarketplaceOrder[]
+
+  @@map("marketplace_accounts")
+}
+
+/// Una variante publicada en una cuenta: lo último que se envió y el estado de la sincronización.
+model MarketplaceListing {
+  id                  String    @id @default(uuid(7)) @db.Uuid
+  accountId           String    @map("account_id") @db.Uuid
+  variantId           String    @map("variant_id") @db.Uuid
+  /// SKU con que el marketplace identifica la oferta (por defecto, el nuestro).
+  externalSku         String    @map("external_sku") @db.VarChar(80)
+  /// Id de la publicación en el marketplace (null hasta enlazarla).
+  externalListingId   String?   @map("external_listing_id") @db.VarChar(80)
+  /// active | paused
+  status              String    @default("active") @db.VarChar(10)
+  publishedStock      Int?      @map("published_stock")
+  publishedPriceCents BigInt?   @map("published_price_cents")
+  publishedAt         DateTime? @map("published_at") @db.Timestamptz(6)
+  /// pending | synced | failed
+  syncStatus          String    @default("pending") @map("sync_status") @db.VarChar(10)
+  syncAttempts        Int       @default(0) @map("sync_attempts")
+  nextSyncAt          DateTime  @default(now()) @map("next_sync_at") @db.Timestamptz(6)
+  lastError           String?   @map("last_error") @db.VarChar(300)
+  createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  version             Int       @default(0)
+
+  account MarketplaceAccount @relation(fields: [accountId], references: [id])
+  variant Variant            @relation(fields: [variantId], references: [id])
+
+  @@unique([accountId, variantId])
+  @@unique([accountId, externalSku])
+  @@index([syncStatus, nextSyncAt])
+  @@map("marketplace_listings")
+}
+
+/// Pedido tal como llegó del marketplace (o se registró a mano) y su paso al pedido de venta.
+model MarketplaceOrder {
+  id                 String    @id @default(uuid(7)) @db.Uuid
+  accountId          String    @map("account_id") @db.Uuid
+  externalOrderId    String    @map("external_order_id") @db.VarChar(80)
+  /// api | manual
+  source             String    @db.VarChar(10)
+  /// received | imported | failed | cancelled
+  status             String    @default("received") @db.VarChar(10)
+  /// Pedido normalizado (líneas, comprador, envío, comisión) para reintentar sin volver a pedirlo.
+  payload            Json
+  placedAt           DateTime  @map("placed_at") @db.Timestamptz(6)
+  totalCents         BigInt    @map("total_cents")
+  salesOrderId       String?   @unique @map("sales_order_id") @db.Uuid
+  attempts           Int       @default(0)
+  nextAttemptAt      DateTime  @default(now()) @map("next_attempt_at") @db.Timestamptz(6)
+  lastError          String?   @map("last_error") @db.VarChar(300)
+  cancelledAt        DateTime? @map("cancelled_at") @db.Timestamptz(6)
+  cancelReason       String?   @map("cancel_reason") @db.VarChar(250)
+  /// El despacho ya se informó al marketplace.
+  shipmentReportedAt DateTime? @map("shipment_reported_at") @db.Timestamptz(6)
+  createdByUserId    String?   @map("created_by_user_id") @db.Uuid
+  createdAt          DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  version            Int       @default(0)
+
+  account    MarketplaceAccount @relation(fields: [accountId], references: [id])
+  salesOrder SalesOrder?        @relation(fields: [salesOrderId], references: [id])
+
+  @@unique([accountId, externalOrderId])
+  @@index([status, nextAttemptAt])
+  @@map("marketplace_orders")
+}

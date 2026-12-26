@@ -17,7 +17,7 @@ import { DomainError, err, ok, type Result } from '@commerce/kernel';
  */
 export type SalesOrderStatus =
   'approved' | 'credit_hold' | 'in_fulfillment' | 'partially_shipped' | 'shipped' | 'cancelled' | 'rejected';
-export type SalesChannel = 'ecommerce' | 'b2b';
+export type SalesChannel = 'ecommerce' | 'b2b' | 'marketplace';
 export type TaxCategory = 'gravado' | 'exonerado' | 'inafecto';
 export type DocumentType = 'dni' | 'ce' | 'ruc' | 'passport';
 
@@ -213,6 +213,45 @@ export interface AcceptedQuoteInput {
   readonly now: Date;
 }
 
+/** Número del pedido de venta de un marketplace: `MKT-000001` (secuencia propia). */
+export const marketplaceOrderNumber = (sequence: number): string =>
+  `MKT-${String(sequence).padStart(6, '0')}`;
+
+/** Referencia externa del pedido de un marketplace: `<código de la cuenta>:<id del pedido>`. */
+export const marketplaceReference = (accountCode: string, externalOrderId: string): string =>
+  `${accountCode}:${externalOrderId}`;
+
+/**
+ * Pedido pagado en un marketplace, ya armado por `marketplaces` (doc 18 §5.2): líneas con su
+ * variante, precio y descuento del marketplace e IGV calculado con la tasa vigente.
+ */
+export interface MarketplaceOrderInput {
+  readonly number: string;
+  readonly accountCode: string;
+  readonly externalOrderId: string;
+  readonly currency: string;
+  readonly invoiceKind: 'boleta' | 'factura';
+  readonly buyer: Omit<BuyerData, 'ecommerceCustomerId'>;
+  readonly shipTo: ShipTo;
+  readonly shipping: ShippingChoice | null;
+  readonly payment: PaymentData;
+  readonly totals: SalesOrderTotals;
+  readonly placedAt: Date;
+  readonly approvedAt: Date;
+  readonly lines: readonly {
+    readonly externalLineId: string;
+    readonly variantId: string;
+    readonly sku: string;
+    readonly description: string;
+    readonly quantity: number;
+    readonly unitPriceCents: number;
+    readonly discountCents: number;
+    readonly totalCents: number;
+    readonly taxCategory: TaxCategory;
+    readonly taxCents: number;
+  }[];
+}
+
 export interface DispatchPlan {
   readonly warehouseId: string;
   readonly lines: readonly SalesOrderLineProps[];
@@ -366,6 +405,59 @@ export class SalesOrder {
       lines,
       version: 0,
     });
+  }
+
+  /** Pedido de venta de un marketplace: nace aprobado (el marketplace ya cobró). */
+  static fromMarketplace(input: {
+    id: string;
+    lineIds: readonly string[];
+    order: MarketplaceOrderInput;
+  }): Result<SalesOrder, DomainError> {
+    const { order } = input;
+    if (order.lines.length === 0) {
+      return err(DomainError.validation('sales.empty_order', 'El pedido no tiene líneas'));
+    }
+    const lines = order.lines.map((line, index): SalesOrderLineProps => {
+      const id = input.lineIds[index];
+      if (id === undefined) throw new Error('Faltan ids para las líneas del pedido de venta');
+      return {
+        ...line,
+        id,
+        lineNumber: index + 1,
+        quantityShipped: 0,
+        isGift: false,
+        referenceUnitPriceCents: null,
+        unitCostAtSaleCents: null,
+        warehouseId: null,
+      };
+    });
+    return ok(
+      new SalesOrder({
+        id: input.id,
+        number: order.number,
+        channel: 'marketplace',
+        externalReference: marketplaceReference(order.accountCode, order.externalOrderId),
+        status: 'approved',
+        currency: order.currency,
+        warehouseId: null,
+        invoiceKind: order.invoiceKind,
+        buyer: { ...order.buyer, ecommerceCustomerId: null },
+        shipTo: order.shipTo,
+        shipping: order.shipping,
+        payment: order.payment,
+        customerId: null,
+        paymentTermsDays: 0,
+        salesRepUserId: null,
+        approvalRequestId: null,
+        totals: order.totals,
+        placedAt: order.placedAt,
+        approvedAt: order.approvedAt,
+        cancelledAt: null,
+        cancelReason: null,
+        lines,
+        version: 0,
+      }),
+    );
   }
 
   get id(): string {

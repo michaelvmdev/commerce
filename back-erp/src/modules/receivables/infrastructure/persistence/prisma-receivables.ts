@@ -23,6 +23,7 @@ import {
 } from '../../domain/daily-closing';
 import {
   type CreditKind,
+  debtorKindOf,
   type PspProvider,
   PspReceivable,
   type ReceivableCredit,
@@ -130,7 +131,7 @@ export class PrismaPspReceivables implements PspReceivableRepository {
       await this.prisma.receivable.create({
         data: {
           id: s.id,
-          debtorKind: 'psp',
+          debtorKind: debtorKindOf(s.provider),
           pspProvider: s.provider,
           externalChargeId: s.chargeId,
           salesOrderId: s.salesOrderId,

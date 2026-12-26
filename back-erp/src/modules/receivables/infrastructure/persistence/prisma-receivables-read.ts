@@ -225,8 +225,9 @@ export class PrismaReceivablesReadModel implements ReceivablesReadModel {
 
   async listReceivables(filter: ReceivableFilter): Promise<Page<ReceivableRow>> {
     const q = filter.q?.trim() ?? '';
+    // Pasarelas y marketplaces (doc 18 §6): las del cliente B2B tienen su propia consulta.
     const where: Prisma.ReceivableWhereInput = {
-      debtorKind: 'psp',
+      debtorKind: { in: ['psp', 'marketplace'] },
       status: filter.status ?? undefined,
       balanceCents: filter.outstanding ? { not: 0 } : undefined,
       OR:
@@ -254,7 +255,7 @@ export class PrismaReceivablesReadModel implements ReceivablesReadModel {
   async receivable(id: string): Promise<ReceivableDetail | null> {
     if (!UUID.test(id)) return null;
     const row = await this.prisma.receivable.findFirst({
-      where: { id, debtorKind: 'psp' },
+      where: { id, debtorKind: { in: ['psp', 'marketplace'] } },
       include: {
         ...RECEIVABLE_ROW_INCLUDE,
         credits: { orderBy: [{ occurredAt: 'asc' }, { id: 'asc' }] },
