@@ -68,6 +68,14 @@ const STATEMENT = `
 
 const WAREHOUSE = `(SELECT id FROM warehouses WHERE code = 'ALM01')`;
 const GENERAL = `(SELECT l.id FROM locations l JOIN warehouses w ON w.id = l.warehouse_id WHERE w.code = 'ALM01' AND l.code = 'GENERAL')`;
+const POS = `
+  INSERT INTO pos_registers (id, code, name, warehouse_id)
+    VALUES ('00000000-0000-7000-8000-000000000a01', 'MIR01', 'Caja 1', ${WAREHOUSE});
+  INSERT INTO pos_sessions (id, number, register_id, cashier_user_id, cashier_name, previous_cash_cents, opening_float_cents, opened_at)
+    VALUES ('00000000-0000-7000-8000-000000000a02', 'TUR-000001', '00000000-0000-7000-8000-000000000a01', gen_random_uuid(), 'Ana', 0, 0, now());
+  INSERT INTO pos_cash_movements (id, session_id, kind, amount_cents, reason, created_by_user_id)
+    VALUES ('00000000-0000-7000-8000-000000000a03', '00000000-0000-7000-8000-000000000a02', 'pay_in', 1000, 'Sencillo', gen_random_uuid());`;
+
 const QUOTE = `
   INSERT INTO customers (id, kind, document_type, document_number, name)
     VALUES ('00000000-0000-7000-8000-000000000a01', 'b2b', 'ruc', '20100070970', 'Distribuidora Andina S.A.C.');
@@ -180,10 +188,10 @@ const cases: Case[] = [
     name: 'Semillas cargadas e idempotentes',
     expect: 'ok',
     run: async (db) => {
-      assertEqual((await one<{ n: number }>(db, 'SELECT count(*)::int AS n FROM roles')).n, 12, 'roles');
+      assertEqual((await one<{ n: number }>(db, 'SELECT count(*)::int AS n FROM roles')).n, 13, 'roles');
       assertEqual(
         (await one<{ n: number }>(db, 'SELECT count(*)::int AS n FROM permissions')).n,
-        59,
+        62,
         'permisos',
       );
       assertEqual(
@@ -193,7 +201,7 @@ const cases: Case[] = [
             "SELECT count(*)::int AS n FROM role_permissions rp JOIN roles r ON r.id = rp.role_id WHERE r.code = 'admin'",
           )
         ).n,
-        59,
+        62,
         'permisos del admin',
       );
       assertEqual(
@@ -1461,6 +1469,101 @@ const cases: Case[] = [
           OR NOT EXISTS (SELECT 1 FROM accounts WHERE code = '16823' AND is_postable)
           OR NOT EXISTS (SELECT 1 FROM posting_rule_lines WHERE determination_key = 'psp_receivable')
         THEN RAISE EXCEPTION 'Semilla de marketplaces incompleta'; END IF;
+      END $$;`);
+    },
+  },
+  {
+    name: 'pos: cambiar el código de una caja → rechazado',
+    expect: /El código de la caja no cambia/,
+    run: async (db) => {
+      await db.exec(POS);
+      await db.exec(
+        `UPDATE pos_registers SET code = 'MIR02' WHERE id = '00000000-0000-7000-8000-000000000a01';`,
+      );
+    },
+  },
+  {
+    name: 'pos: segundo turno abierto en la misma caja → rechazado',
+    expect: /pos_sessions_open_register_key/,
+    run: async (db) => {
+      await db.exec(POS);
+      await db.exec(`INSERT INTO pos_sessions (id, number, register_id, cashier_user_id, cashier_name, previous_cash_cents, opening_float_cents, opened_at)
+        VALUES (gen_random_uuid(), 'TUR-000002', '00000000-0000-7000-8000-000000000a01', gen_random_uuid(), 'Luis', 0, 0, now());`);
+    },
+  },
+  {
+    name: 'pos: turno cerrado sin arqueo completo → rechazado',
+    expect: /ck_pos_sessions/,
+    run: async (db) => {
+      await db.exec(POS);
+      await db.exec(
+        `UPDATE pos_sessions SET status = 'closed', closed_at = now() WHERE id = '00000000-0000-7000-8000-000000000a02';`,
+      );
+    },
+  },
+  {
+    name: 'pos: diferencia del arqueo que no es contado − esperado → rechazada',
+    expect: /ck_pos_sessions/,
+    run: async (db) => {
+      await db.exec(POS);
+      await db.exec(`UPDATE pos_sessions SET status = 'closed', closed_at = now(), closed_by_user_id = gen_random_uuid(),
+          closed_by_name = 'Ana', expected_cash_cents = 1000, counted_cash_cents = 900, difference_cents = 0, deposit_cents = 0
+        WHERE id = '00000000-0000-7000-8000-000000000a02';`);
+    },
+  },
+  {
+    name: 'pos: reabrir un turno cerrado → rechazado',
+    expect: /Un turno cerrado no cambia/,
+    run: async (db) => {
+      await db.exec(POS);
+      await db.exec(`UPDATE pos_sessions SET status = 'closed', closed_at = now(), closed_by_user_id = gen_random_uuid(),
+          closed_by_name = 'Ana', expected_cash_cents = 1000, counted_cash_cents = 900, difference_cents = -100, deposit_cents = 0
+        WHERE id = '00000000-0000-7000-8000-000000000a02';`);
+      await db.exec(
+        `UPDATE pos_sessions SET status = 'open' WHERE id = '00000000-0000-7000-8000-000000000a02';`,
+      );
+    },
+  },
+  {
+    name: 'pos: movimiento de efectivo en un turno cerrado → rechazado',
+    expect: /El turno de caja no está abierto/,
+    run: async (db) => {
+      await db.exec(POS);
+      await db.exec(`UPDATE pos_sessions SET status = 'closed', closed_at = now(), closed_by_user_id = gen_random_uuid(),
+          closed_by_name = 'Ana', expected_cash_cents = 1000, counted_cash_cents = 1000, difference_cents = 0, deposit_cents = 0
+        WHERE id = '00000000-0000-7000-8000-000000000a02';`);
+      await db.exec(`INSERT INTO pos_cash_movements (id, session_id, kind, amount_cents, reason, created_by_user_id)
+        VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000a02', 'pay_out', 100, 'Retiro', gen_random_uuid());`);
+    },
+  },
+  {
+    name: 'pos: borrar un movimiento de efectivo → rechazado',
+    expect: /Este registro de caja no se modifica ni se borra/,
+    run: async (db) => {
+      await db.exec(POS);
+      await db.exec(`DELETE FROM pos_cash_movements WHERE id = '00000000-0000-7000-8000-000000000a03';`);
+    },
+  },
+  {
+    name: 'sales: pedido de caja con número o plazo inválidos → rechazado',
+    expect: /ck_sales_orders_pos/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO sales_orders (id, number, channel, external_reference, status, invoice_kind)
+        VALUES (gen_random_uuid(), 'WEB-9', 'pos', 'WEB-9', 'shipped', 'boleta');`);
+    },
+  },
+  {
+    name: 'semilla: rol cajero, series, políticas y regla contable del turno → ok',
+    expect: 'ok',
+    run: async (db) => {
+      await db.exec(`DO $$ BEGIN
+        IF NOT EXISTS (SELECT 1 FROM roles WHERE code = 'cashier')
+          OR (SELECT count(*) FROM invoice_series WHERE channel = 'pos') <> 4
+          OR (SELECT count(*) FROM business_policies WHERE key LIKE 'pos_%') <> 2
+          OR NOT EXISTS (SELECT 1 FROM accounts WHERE code = '16824' AND is_bridge)
+          OR (SELECT count(*) FROM posting_rule_lines l JOIN posting_rules r ON r.id = l.rule_id
+               WHERE r.event_type = 'pos_session.closed') <> 13
+        THEN RAISE EXCEPTION 'Semilla del POS incompleta'; END IF;
       END $$;`);
     },
   },

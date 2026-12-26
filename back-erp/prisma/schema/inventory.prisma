@@ -50,6 +50,7 @@ model Warehouse {
   salesOrders     SalesOrder[]
   shipments       Shipment[]
   returnReceipts  ReturnReceipt[]
+  posRegisters    PosRegister[]
 
   @@map("warehouses")
 }
@@ -289,6 +290,8 @@ model InventoryDocument {
   warehouse Warehouse?              @relation(fields: [warehouseId], references: [id])
   lines     InventoryDocumentLine[]
   movements StockMovement[]
+  posSale   PosSale?                @relation("PosSaleDocument")
+  posReturn PosReturn?              @relation("PosReturnDocument")
 
   @@index([type, occurredAt])
   @@index([sourceType, sourceId])

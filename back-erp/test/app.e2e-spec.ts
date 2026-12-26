@@ -7670,6 +7670,757 @@ describe('ERP API (e2e con PostgreSQL real)', () => {
     });
   });
 
+  describe('punto de venta (cajas, turnos con arqueo ciego, ventas POS, anulación y devolución, doc 19)', () => {
+    const prisma = () => app.get(PrismaService);
+    const admin = () => ({ Authorization: `Bearer ${adminToken}` });
+    let cashierToken = '';
+    let otherCashierToken = '';
+    const cashier = () => ({ Authorization: `Bearer ${cashierToken}` });
+    let registerId = '';
+    let sessionId = '';
+    let variantId = '';
+    let warehouseId = '';
+    let firstSaleId = '';
+    const saleId = (n: number) => `0193a1b2-c3d4-7e5f-8a6b-${String(n).padStart(12, '0')}`;
+    const cashPayment = (amountCents: number, tenderedCents?: number) => ({
+      medium: 'cash',
+      amountCents,
+      ...(tenderedCents === undefined ? {} : { tenderedCents }),
+    });
+    const newCashier = async (email: string, password: string) => {
+      const created = await http()
+        .post('/api/v1/users')
+        .set(admin())
+        .send({ email, fullName: `Cajero ${email}`, roles: ['cashier'] })
+        .expect(201);
+      const login = await http()
+        .post('/api/v1/auth/login')
+        .send({ email, password: created.body.temporaryPassword })
+        .expect(200);
+      return (
+        await http()
+          .post('/api/v1/auth/password')
+          .set({ Authorization: `Bearer ${login.body.accessToken}` })
+          .send({ currentPassword: created.body.temporaryPassword, newPassword: password })
+          .expect(200)
+      ).body.accessToken as string;
+    };
+    const stockOf = async () =>
+      Number(
+        (
+          await prisma().warehouseStock.findUniqueOrThrow({
+            where: { variantId_warehouseId: { variantId, warehouseId } },
+          })
+        ).onHand,
+      );
+
+    it('crea la caja de la tienda y el cajero abre su turno', async () => {
+      cashierToken = await newCashier('caja1@empresa.pe', 'la caja cuadra al centimo');
+      otherCashierToken = await newCashier('caja2@empresa.pe', 'el vuelto se da completo');
+      const product = await http()
+        .post('/api/v1/products')
+        .set(admin())
+        .send({
+          name: 'Gorra tienda',
+          kind: 'simple',
+          variants: [{ sku: 'POS-GORRA-1', barcode: '7750000000014' }],
+        })
+        .expect(201);
+      variantId = product.body.variantIds[0];
+      await http()
+        .put(`/api/v1/variants/${variantId}/price`)
+        .set(admin())
+        .send({ priceCents: 5_900, reason: 'Precio de tienda' })
+        .expect(200);
+      const warehouse = await http()
+        .post('/api/v1/inventory/warehouses')
+        .set(admin())
+        .send({
+          code: 'TPOS1',
+          name: 'Tienda Miraflores',
+          kind: 'store',
+          sellsOnline: false,
+          onlineBufferUnits: 0,
+          priority: 1,
+          isActive: true,
+        })
+        .expect(201);
+      warehouseId = warehouse.body.id;
+      await http()
+        .post('/api/v1/inventory/documents')
+        .set(admin())
+        .send({
+          type: 'initial_balance',
+          warehouseId,
+          reference: 'Apertura tienda',
+          lines: [{ variantId, quantity: 10, unitCostCents: 2_000 }],
+        })
+        .expect(201);
+
+      const body = { code: 'mir01', name: 'Caja 1 Miraflores', warehouseId };
+      await http().post('/api/v1/pos/registers').set(cashier()).send(body).expect(403);
+      const created = await http().post('/api/v1/pos/registers').set(admin()).send(body).expect(201);
+      registerId = created.body.id;
+      const taken = await http().post('/api/v1/pos/registers').set(admin()).send(body).expect(409);
+      expect(taken.body.code).toBe('pos.register_code_taken');
+
+      const opened = await http()
+        .post(`/api/v1/pos/registers/${registerId}/sessions`)
+        .set(cashier())
+        .send({ openingFloatCents: 0 })
+        .expect(201);
+      sessionId = opened.body.id;
+      expect(opened.body).toMatchObject({
+        number: expect.stringMatching(/^TUR-\d{6}$/),
+        previousCashCents: 0,
+      });
+      const twice = await http()
+        .post(`/api/v1/pos/registers/${registerId}/sessions`)
+        .set({ Authorization: `Bearer ${otherCashierToken}` })
+        .send({})
+        .expect(409);
+      expect(twice.body.code).toBe('pos.session_already_open');
+
+      const catalog = await http()
+        .get(`/api/v1/pos/registers/${registerId}/catalog?q=7750000000014`)
+        .set(cashier())
+        .expect(200);
+      expect(catalog.body).toEqual([
+        expect.objectContaining({ sku: 'POS-GORRA-1', unitPriceCents: 5_900, availableUnits: 10 }),
+      ]);
+      const registers = await http().get('/api/v1/pos/registers').set(cashier()).expect(200);
+      expect(registers.body).toEqual([
+        expect.objectContaining({ code: 'MIR01', openSession: expect.objectContaining({ id: sessionId }) }),
+      ]);
+    });
+
+    it('vende con efectivo y tarjeta: pedido POS-, salida del almacén, boleta B004 y cuenta por cobrar a Niubiz', async () => {
+      const sale = {
+        saleId: saleId(1),
+        invoiceKind: 'boleta',
+        lines: [{ variantId, quantity: 2, discountPercent: '10' }],
+        payments: [
+          cashPayment(5_620, 6_000),
+          {
+            medium: 'card',
+            provider: 'niubiz',
+            amountCents: 5_000,
+            operationNumber: 'NB-1001',
+            cardLast4: '4242',
+          },
+        ],
+      };
+      const sold = await http()
+        .post(`/api/v1/pos/sessions/${sessionId}/sales`)
+        .set(cashier())
+        .send(sale)
+        .expect(201);
+      expect(sold.body).toMatchObject({
+        number: expect.stringMatching(/^POS-\d{6}$/),
+        status: 'completed',
+        totalCents: 10_620,
+        changeCents: 380,
+      });
+      firstSaleId = sold.body.id;
+      const repeated = await http()
+        .post(`/api/v1/pos/sessions/${sessionId}/sales`)
+        .set(cashier())
+        .send(sale)
+        .expect(201);
+      expect(repeated.body).toMatchObject({ id: firstSaleId, number: sold.body.number });
+      expect(await stockOf()).toBe(8);
+
+      const order = await prisma().salesOrder.findFirstOrThrow({
+        where: { number: sold.body.number },
+        include: { lines: true },
+      });
+      expect(order).toMatchObject({
+        channel: 'pos',
+        status: 'shipped',
+        customerId: null,
+        externalReference: sold.body.number,
+        totalCents: 10_620n,
+        taxCents: 1_620n,
+      });
+      expect(Number(order.lines[0]!.quantityShipped)).toBe(2);
+      const detail = await http().get(`/api/v1/pos/sales/${firstSaleId}`).set(cashier()).expect(200);
+      expect(detail.body).toMatchObject({
+        customer: { documentNumber: '00000000', name: 'CLIENTES VARIOS' },
+        invoices: [
+          expect.objectContaining({ docType: 'boleta', number: expect.stringMatching(/^B004-\d+$/) }),
+        ],
+        payments: [
+          expect.objectContaining({ medium: 'cash', tenderedCents: 6_000 }),
+          expect.objectContaining({ medium: 'card', provider: 'niubiz', cardLast4: '4242' }),
+        ],
+      });
+      const receivable = await prisma().receivable.findFirstOrThrow({
+        where: { externalChargeId: 'NB-1001' },
+      });
+      expect(receivable).toMatchObject({ debtorKind: 'psp', pspProvider: 'niubiz', totalCents: 5_000n });
+      const list = await http().get(`/api/v1/pos/sales?q=NB-1001`).set(cashier()).expect(200);
+      expect(list.body.total).toBe(1);
+    });
+
+    it('rechaza descuentos sobre la política, factura sin RUC, operaciones repetidas y falta de stock', async () => {
+      const send = (body: Record<string, unknown>, expected: number) =>
+        http()
+          .post(`/api/v1/pos/sessions/${sessionId}/sales`)
+          .set(cashier())
+          .send({
+            invoiceKind: 'boleta',
+            lines: [{ variantId, quantity: 1 }],
+            payments: [cashPayment(5_900)],
+            ...body,
+          })
+          .expect(expected);
+      expect(
+        (await send({ saleId: saleId(90), lines: [{ variantId, quantity: 1, discountPercent: '15' }] }, 422))
+          .body.code,
+      ).toBe('pos.discount_exceeds_policy');
+      expect((await send({ saleId: saleId(91), invoiceKind: 'factura' }, 422)).body.code).toBe(
+        'pos.buyer_required',
+      );
+      expect(
+        (
+          await send(
+            {
+              saleId: saleId(92),
+              payments: [
+                { medium: 'card', provider: 'niubiz', amountCents: 5_900, operationNumber: 'NB-1001' },
+              ],
+            },
+            409,
+          )
+        ).body.code,
+      ).toBe('pos.operation_number_taken');
+      expect(
+        (
+          await send(
+            {
+              saleId: saleId(93),
+              buyer: { documentType: 'dni', documentNumber: '44556677', name: 'Rosa Quispe' },
+              lines: [{ variantId, quantity: 20 }],
+              payments: [cashPayment(118_000)],
+            },
+            422,
+          )
+        ).body.code,
+      ).toBe('inventory.insufficient_stock');
+      expect((await send({ saleId: saleId(94), payments: [cashPayment(5_000)] }, 422)).body.code).toBe(
+        'pos.payments_mismatch',
+      );
+      await http()
+        .post(`/api/v1/pos/sessions/${sessionId}/sales`)
+        .set({ Authorization: `Bearer ${otherCashierToken}` })
+        .send({
+          saleId: saleId(95),
+          invoiceKind: 'boleta',
+          lines: [{ variantId, quantity: 1 }],
+          payments: [cashPayment(5_900)],
+        })
+        .expect(422);
+      expect(await stockOf()).toBe(8);
+    });
+
+    it('anula una venta en su turno y devuelve parte de otra con nota de crédito 07', async () => {
+      const second = await http()
+        .post(`/api/v1/pos/sessions/${sessionId}/sales`)
+        .set(cashier())
+        .send({
+          saleId: saleId(2),
+          invoiceKind: 'boleta',
+          buyer: { documentType: 'dni', documentNumber: '44556677', name: 'Rosa Quispe' },
+          lines: [{ variantId, quantity: 1 }],
+          payments: [{ medium: 'wallet', provider: 'yape', amountCents: 5_900, operationNumber: 'YP-555' }],
+        })
+        .expect(201);
+      expect(await stockOf()).toBe(7);
+      const voided = await http()
+        .post(`/api/v1/pos/sales/${second.body.id}/returns`)
+        .set(cashier())
+        .send({ kind: 'void', sessionId, reason: 'Cobro duplicado' })
+        .expect(201);
+      expect(voided.body).toMatchObject({
+        status: 'completed',
+        amountCents: 5_900,
+        number: expect.stringMatching(/^DPOS-/),
+      });
+      expect(await stockOf()).toBe(8);
+      const again = await http()
+        .post(`/api/v1/pos/sales/${second.body.id}/returns`)
+        .set(cashier())
+        .send({ kind: 'void', sessionId, reason: 'Otra vez' })
+        .expect(422);
+      expect(again.body.code).toBe('pos.sale_has_returns');
+      const yape = await prisma().receivable.findFirstOrThrow({ where: { externalChargeId: 'YP-555' } });
+      expect(yape).toMatchObject({ pspProvider: 'yape', creditedCents: 5_900n });
+      const voidedSale = await http().get(`/api/v1/pos/sales/${second.body.id}`).set(cashier()).expect(200);
+      expect(voidedSale.body.invoices.map((i: { docType: string }) => i.docType).sort()).toEqual([
+        'boleta',
+        'nota_credito',
+      ]);
+
+      const line = (await http().get(`/api/v1/pos/sales/${firstSaleId}`).set(cashier()).expect(200)).body
+        .lines[0];
+      const tooMany = await http()
+        .post(`/api/v1/pos/sales/${firstSaleId}/returns`)
+        .set(cashier())
+        .send({
+          kind: 'return',
+          sessionId,
+          reason: 'Talla',
+          lines: [{ salesOrderLineId: line.salesOrderLineId, quantity: 3 }],
+        })
+        .expect(422);
+      expect(tooMany.body.code).toBe('pos.quantity_exceeds_sold');
+      const returned = await http()
+        .post(`/api/v1/pos/sales/${firstSaleId}/returns`)
+        .set(cashier())
+        .send({
+          kind: 'return',
+          sessionId,
+          reason: 'Costura abierta',
+          lines: [{ salesOrderLineId: line.salesOrderLineId, quantity: 1, toStatus: 'damaged' }],
+          refunds: [{ medium: 'cash', amountCents: 5_310 }],
+        })
+        .expect(201);
+      expect(returned.body).toMatchObject({ status: 'completed', amountCents: 5_310 });
+      const note = await prisma().invoice.findFirstOrThrow({
+        where: { externalReference: `pos-return:${returned.body.id}` },
+      });
+      expect(note).toMatchObject({ docType: 'nota_credito', totalCents: 5_310n });
+      expect(note.series).toBe('BC04');
+      const balance = await prisma().warehouseStock.findUniqueOrThrow({
+        where: { variantId_warehouseId: { variantId, warehouseId } },
+      });
+      expect([Number(balance.onHand), Number(balance.blocked)]).toEqual([9, 1]);
+      const returns = await http()
+        .get(`/api/v1/pos/returns?saleId=${firstSaleId}`)
+        .set(cashier())
+        .expect(200);
+      expect(returns.body.items).toEqual([
+        expect.objectContaining({
+          kind: 'return',
+          lines: [expect.objectContaining({ toStatus: 'damaged' })],
+        }),
+      ]);
+    });
+
+    it('cierra con arqueo ciego, deja el efectivo en la caja y contabiliza el turno', async () => {
+      const movement = await http()
+        .post(`/api/v1/pos/sessions/${sessionId}/movements`)
+        .set(cashier())
+        .send({ kind: 'pay_out', amountCents: 50_000, reason: 'Retiro grande' })
+        .expect(422);
+      expect(movement.body.code).toBe('pos.insufficient_cash');
+      await http()
+        .post(`/api/v1/pos/sessions/${sessionId}/movements`)
+        .set(cashier())
+        .send({ kind: 'pay_in', amountCents: 1_000, reason: 'Sencillo del banco' })
+        .expect(201);
+      const open = await http().get(`/api/v1/pos/sessions/${sessionId}`).set(cashier()).expect(200);
+      expect(open.body).toMatchObject({ closing: null, sales: { count: 2 }, returns: { count: 2 } });
+
+      // Esperado: 5 620 en efectivo − 5 310 devueltos + 1 000 de ingreso = 1 310.
+      const short = await http()
+        .post(`/api/v1/pos/sessions/${sessionId}/close`)
+        .set(cashier())
+        .send({ version: open.body.version, countedCashCents: 1_300 })
+        .expect(422);
+      expect(short.body.code).toBe('pos.closing_notes_required');
+      await http()
+        .post(`/api/v1/pos/sessions/${sessionId}/close`)
+        .set({ Authorization: `Bearer ${otherCashierToken}` })
+        .send({ version: open.body.version, countedCashCents: 1_310 })
+        .expect(422);
+      await http()
+        .post(`/api/v1/pos/sessions/${sessionId}/close`)
+        .set(cashier())
+        .send({
+          version: open.body.version,
+          countedCashCents: 1_300,
+          depositCents: 1_000,
+          notes: 'Faltan 10 céntimos de vuelto',
+        })
+        .expect(200);
+      const closed = await http().get(`/api/v1/pos/sessions/${sessionId}`).set(cashier()).expect(200);
+      expect(closed.body.closing).toMatchObject({
+        expectedCashCents: 1_310,
+        countedCashCents: 1_300,
+        differenceCents: -10,
+        depositCents: 1_000,
+      });
+      const register = await http().get(`/api/v1/pos/registers/${registerId}`).set(cashier()).expect(200);
+      expect(register.body).toMatchObject({ cashOnHandCents: 300, openSession: null });
+      const afterClose = await http()
+        .post(`/api/v1/pos/sessions/${sessionId}/sales`)
+        .set(cashier())
+        .send({
+          saleId: saleId(3),
+          invoiceKind: 'boleta',
+          lines: [{ variantId, quantity: 1 }],
+          payments: [cashPayment(5_900)],
+        })
+        .expect(409);
+      expect(afterClose.body.code).toBe('pos.session_closed');
+
+      await http().post('/api/v1/accounting/generation').set(admin()).expect(200);
+      const entry = await prisma().journalEntry.findFirstOrThrow({
+        where: { sourceType: 'pos_session', sourceId: sessionId },
+        include: { lines: true },
+      });
+      const sum = (side: 'debitCents' | 'creditCents') =>
+        entry.lines.reduce((acc, l) => acc + Number(l[side]), 0);
+      expect(sum('debitCents')).toBe(sum('creditCents'));
+      const byAccount = (code: string) =>
+        entry.lines
+          .filter((l) => l.accountCode === code)
+          .reduce((acc, l) => acc + Number(l.debitCents) - Number(l.creditCents), 0);
+      // 16824: ventas (10 620 + 5 900) − devoluciones (5 900 + 5 310) = 5 310 al haber.
+      expect(byAccount('16824')).toBe(-5_310);
+      // 16825: Niubiz 5 000 (Yape se anuló).
+      expect(byAccount('16825')).toBe(5_000);
+      expect(byAccount('6599')).toBe(10);
+      expect(byAccount('1031')).toBe(0);
+
+      await http().get('/api/v1/internal/pos/retry').expect(401);
+      const retry = await http()
+        .get('/api/v1/internal/pos/retry')
+        .set('Authorization', `Bearer ${CRON_SECRET}`)
+        .expect(200);
+      expect(retry.body).toEqual({
+        sales: { completed: 0, pending: 0 },
+        returns: { completed: 0, pending: 0 },
+      });
+    });
+
+    it('segundo turno: lista propia, factura con RUC, devolución de una venta de otro turno y consultas', async () => {
+      const list = await prisma().priceList.create({
+        data: { code: 'TIENDA', name: 'Precios de tienda', pricesIncludeTax: true },
+      });
+      await prisma().priceListEntry.create({
+        data: {
+          priceListId: list.id,
+          variantId,
+          minQuantity: 1,
+          priceCents: 5_000n,
+          minimumPriceCents: 4_000n,
+        },
+      });
+      const register = await http().get(`/api/v1/pos/registers/${registerId}`).set(cashier()).expect(200);
+      const settings = { name: 'Caja 1 Miraflores', warehouseId, priceListId: list.id };
+      const stale = await http()
+        .put(`/api/v1/pos/registers/${registerId}`)
+        .set(admin())
+        .send({ ...settings, version: register.body.version + 5 })
+        .expect(409);
+      expect(stale.body.code).toBe('pos.version_mismatch');
+      await http()
+        .put(`/api/v1/pos/registers/${registerId}`)
+        .set(admin())
+        .send({ ...settings, version: register.body.version })
+        .expect(200);
+
+      const opened = await http()
+        .post(`/api/v1/pos/registers/${registerId}/sessions`)
+        .set(cashier())
+        .send({ openingFloatCents: 300 })
+        .expect(201);
+      expect(opened.body).toMatchObject({ previousCashCents: 300 });
+      const byName = await http()
+        .get(`/api/v1/pos/registers/${registerId}/catalog?q=gorra&limit=5`)
+        .set(cashier())
+        .expect(200);
+      expect(byName.body).toEqual([expect.objectContaining({ sku: 'POS-GORRA-1', unitPriceCents: 5_000 })]);
+
+      const invoiced = await http()
+        .post(`/api/v1/pos/sessions/${opened.body.id}/sales`)
+        .set(cashier())
+        .send({
+          saleId: saleId(4),
+          invoiceKind: 'factura',
+          buyer: {
+            documentType: 'ruc',
+            documentNumber: '20100070970',
+            name: 'Comercial Andina S.A.C.',
+            fiscalAddress: 'Av. Arequipa 1200, Lima',
+            email: 'compras@andina.pe',
+          },
+          lines: [{ variantId, quantity: 1 }],
+          payments: [
+            {
+              medium: 'card',
+              provider: 'izipay',
+              amountCents: 5_000,
+              operationNumber: 'IZ-1',
+              cardBrand: 'MC',
+            },
+          ],
+        })
+        .expect(201);
+      expect(invoiced.body).toMatchObject({ status: 'completed', totalCents: 5_000 });
+      const detail = await http().get(`/api/v1/pos/sales/${invoiced.body.id}`).set(cashier()).expect(200);
+      expect(detail.body.invoices).toEqual([
+        expect.objectContaining({ docType: 'factura', number: expect.stringMatching(/^F004-\d+$/) }),
+      ]);
+
+      // La venta del turno anterior se devuelve en este (misma caja), no se anula.
+      const voidLater = await http()
+        .post(`/api/v1/pos/sales/${firstSaleId}/returns`)
+        .set(cashier())
+        .send({ kind: 'void', sessionId: opened.body.id, reason: 'Ya no' })
+        .expect(422);
+      expect(voidLater.body.code).toBe('pos.void_other_session');
+      const first = (await http().get(`/api/v1/pos/sales/${firstSaleId}`).set(cashier()).expect(200)).body;
+      const line = first.lines[0];
+      const card = first.payments.find((p: { medium: string }) => p.medium === 'card');
+      const foreign = await http()
+        .post(`/api/v1/pos/sales/${firstSaleId}/returns`)
+        .set(cashier())
+        .send({
+          kind: 'return',
+          sessionId: opened.body.id,
+          reason: 'No le quedó',
+          lines: [{ salesOrderLineId: line.salesOrderLineId, quantity: 1 }],
+          refunds: [{ medium: 'card', paymentId: detail.body.payments[0].id, amountCents: 5_310 }],
+        })
+        .expect(422);
+      expect(foreign.body.code).toBe('pos.invalid_refund');
+      const returned = await http()
+        .post(`/api/v1/pos/sales/${firstSaleId}/returns`)
+        .set(cashier())
+        .send({
+          kind: 'return',
+          sessionId: opened.body.id,
+          reason: 'No le quedó',
+          lines: [{ salesOrderLineId: line.salesOrderLineId, quantity: 1 }],
+          refunds: [{ medium: 'card', paymentId: card.id, amountCents: 5_310 }],
+        })
+        .expect(422);
+      expect(returned.body.code).toBe('pos.refund_exceeds_payment');
+      const shortOfCash = await http()
+        .post(`/api/v1/pos/sales/${firstSaleId}/returns`)
+        .set(cashier())
+        .send({
+          kind: 'return',
+          sessionId: opened.body.id,
+          reason: 'No le quedó',
+          lines: [{ salesOrderLineId: line.salesOrderLineId, quantity: 1 }],
+          refunds: [{ medium: 'cash', amountCents: 5_310 }],
+        })
+        .expect(422);
+      expect(shortOfCash.body.code).toBe('pos.insufficient_cash');
+      await http()
+        .post(`/api/v1/pos/sessions/${opened.body.id}/movements`)
+        .set(cashier())
+        .send({ kind: 'pay_in', amountCents: 1_000, reason: 'Sencillo del banco' })
+        .expect(201);
+      const done = await http()
+        .post(`/api/v1/pos/sales/${firstSaleId}/returns`)
+        .set(cashier())
+        .send({
+          kind: 'return',
+          sessionId: opened.body.id,
+          reason: 'No le quedó',
+          lines: [{ salesOrderLineId: line.salesOrderLineId, quantity: 1 }],
+          refunds: [
+            { medium: 'card', paymentId: card.id, amountCents: 5_000 },
+            { medium: 'cash', amountCents: 310 },
+          ],
+        })
+        .expect(201);
+      expect(done.body).toMatchObject({ status: 'completed', amountCents: 5_310 });
+      const niubiz = await prisma().receivable.findFirstOrThrow({ where: { externalChargeId: 'NB-1001' } });
+      expect(niubiz.creditedCents).toBe(5_000n);
+
+      // Reintentos de lo ya completado, consultas y 404.
+      expect(
+        (await http().post(`/api/v1/pos/sales/${firstSaleId}/retry`).set(cashier()).expect(200)).body,
+      ).toEqual({
+        id: firstSaleId,
+        status: 'completed',
+        pendingReason: null,
+      });
+      expect(
+        (await http().post(`/api/v1/pos/returns/${done.body.id}/retry`).set(cashier()).expect(200)).body
+          .status,
+      ).toBe('completed');
+      const one = await http().get(`/api/v1/pos/returns/${done.body.id}`).set(cashier()).expect(200);
+      expect(one.body).toMatchObject({ kind: 'return', amountCents: 5_310 });
+      const sessions = await http()
+        .get(`/api/v1/pos/sessions?registerId=${registerId}&status=closed`)
+        .set(cashier())
+        .expect(200);
+      expect(sessions.body.items.map((s: { id: string }) => s.id)).toEqual([sessionId]);
+      const completed = await http()
+        .get(`/api/v1/pos/sales?sessionId=${opened.body.id}&status=completed&q=Andina`)
+        .set(cashier())
+        .expect(200);
+      expect(completed.body.total).toBe(1);
+      const returns = await http()
+        .get(`/api/v1/pos/returns?sessionId=${opened.body.id}&status=completed`)
+        .set(cashier())
+        .expect(200);
+      expect(returns.body.total).toBe(1);
+      const missing = '0193a1b2-c3d4-7e5f-8a6b-ffffffffffff';
+      await http().get(`/api/v1/pos/registers/${missing}`).set(cashier()).expect(404);
+      await http().get(`/api/v1/pos/sessions/${missing}`).set(cashier()).expect(404);
+      await http().get(`/api/v1/pos/sales/${missing}`).set(cashier()).expect(404);
+      await http().get(`/api/v1/pos/returns/${missing}`).set(cashier()).expect(404);
+      expect(
+        (await http().post(`/api/v1/pos/sales/${missing}/retry`).set(cashier()).expect(404)).body.code,
+      ).toBe('pos.sale_not_found');
+
+      // Esperado: 300 que quedaron + 1 000 de ingreso − 310 devueltos = 990; lo cierra un supervisor.
+      const z = await http().get(`/api/v1/pos/sessions/${opened.body.id}`).set(cashier()).expect(200);
+      await http()
+        .post(`/api/v1/pos/sessions/${opened.body.id}/close`)
+        .set(admin())
+        .send({ version: z.body.version, countedCashCents: 990 })
+        .expect(200);
+      const after = await http().get(`/api/v1/pos/registers/${registerId}`).set(cashier()).expect(200);
+      expect(after.body).toMatchObject({ cashOnHandCents: 990, openSession: null });
+    });
+
+    it('referencias que no existen, productos sin precio y listados sin filtros', async () => {
+      const missing = '0193a1b2-c3d4-7e5f-8a6b-eeeeeeeeeeee';
+      const expectCode = async (req: request.Test, status: number, code: string) =>
+        expect((await req.expect(status)).body.code).toBe(code);
+      await expectCode(
+        http()
+          .post('/api/v1/pos/registers')
+          .set(admin())
+          .send({ code: 'MIR02', name: 'Caja 2', warehouseId: missing }),
+        422,
+        'pos.warehouse_not_found',
+      );
+      await expectCode(
+        http()
+          .post('/api/v1/pos/registers')
+          .set(admin())
+          .send({ code: 'MIR02', name: 'Caja 2', warehouseId, priceListId: missing }),
+        422,
+        'pos.price_list_not_found',
+      );
+      await expectCode(
+        http()
+          .put(`/api/v1/pos/registers/${missing}`)
+          .set(admin())
+          .send({ version: 0, name: 'X caja', warehouseId }),
+        404,
+        'pos.register_not_found',
+      );
+      await expectCode(
+        http().post(`/api/v1/pos/registers/${missing}/sessions`).set(cashier()).send({}),
+        404,
+        'pos.register_not_found',
+      );
+      await http().get(`/api/v1/pos/registers/${missing}/catalog?q=x`).set(cashier()).expect(404);
+      await expectCode(
+        http()
+          .post(`/api/v1/pos/sessions/${missing}/movements`)
+          .set(cashier())
+          .send({ kind: 'pay_in', amountCents: 100, reason: 'Sencillo' }),
+        404,
+        'pos.session_not_found',
+      );
+      await expectCode(
+        http()
+          .post(`/api/v1/pos/sessions/${missing}/close`)
+          .set(cashier())
+          .send({ version: 0, countedCashCents: 0 }),
+        404,
+        'pos.session_not_found',
+      );
+      await expectCode(
+        http()
+          .post(`/api/v1/pos/sessions/${missing}/sales`)
+          .set(cashier())
+          .send({
+            saleId: saleId(5),
+            invoiceKind: 'boleta',
+            lines: [{ variantId, quantity: 1 }],
+            payments: [cashPayment(5_000)],
+          }),
+        404,
+        'pos.session_not_found',
+      );
+      await expectCode(
+        http()
+          .post(`/api/v1/pos/sales/${missing}/returns`)
+          .set(cashier())
+          .send({ kind: 'void', sessionId, reason: 'No existe' }),
+        404,
+        'pos.sale_not_found',
+      );
+      await expectCode(
+        http().post(`/api/v1/pos/returns/${missing}/retry`).set(cashier()),
+        404,
+        'pos.return_not_found',
+      );
+
+      // Un producto sin precio aparece en el catálogo sin precio y no se vende.
+      const product = await http()
+        .post('/api/v1/products')
+        .set(admin())
+        .send({ name: 'Llavero tienda', kind: 'simple', variants: [{ sku: 'POS-LLAVERO-1' }] })
+        .expect(201);
+      const noPrice = product.body.variantIds[0] as string;
+      await http()
+        .post('/api/v1/inventory/documents')
+        .set(admin())
+        .send({
+          type: 'initial_balance',
+          warehouseId,
+          reference: 'Apertura llaveros',
+          lines: [{ variantId: noPrice, quantity: 3, unitCostCents: 500 }],
+        })
+        .expect(201);
+      const catalog = await http()
+        .get(`/api/v1/pos/registers/${registerId}/catalog?q=POS-LLAVERO-1`)
+        .set(cashier())
+        .expect(200);
+      expect(catalog.body).toEqual([expect.objectContaining({ sku: 'POS-LLAVERO-1', unitPriceCents: null })]);
+      const none = await http()
+        .get(`/api/v1/pos/registers/${registerId}/catalog?q=zzz-nada`)
+        .set(cashier())
+        .expect(200);
+      expect(none.body).toEqual([]);
+      const opened = await http()
+        .post(`/api/v1/pos/registers/${registerId}/sessions`)
+        .set(cashier())
+        .send({})
+        .expect(201);
+      await expectCode(
+        http()
+          .post(`/api/v1/pos/sessions/${opened.body.id}/sales`)
+          .set(cashier())
+          .send({
+            saleId: saleId(6),
+            invoiceKind: 'boleta',
+            lines: [{ variantId: noPrice, quantity: 1 }],
+            payments: [cashPayment(500)],
+          }),
+        422,
+        'pos.variant_without_price',
+      );
+
+      const sessions = await http().get('/api/v1/pos/sessions').set(cashier()).expect(200);
+      expect(sessions.body.total).toBe(3);
+      const sales = await http().get('/api/v1/pos/sales').set(cashier()).expect(200);
+      expect(sales.body.total).toBe(3);
+      const returns = await http().get('/api/v1/pos/returns').set(cashier()).expect(200);
+      expect(returns.body.total).toBe(3);
+      const z = await http().get(`/api/v1/pos/sessions/${opened.body.id}`).set(cashier()).expect(200);
+      await http()
+        .post(`/api/v1/pos/sessions/${opened.body.id}/close`)
+        .set(cashier())
+        .send({ version: z.body.version, countedCashCents: 990, depositCents: 990 })
+        .expect(200);
+    });
+  });
+
   describe('límite por IP', () => {
     it('bloquea el login del personal tras 10 intentos desde la misma IP (la que informa el BFF)', async () => {
       const tryLogin = (ip: string, secret = BFF_PROXY_SECRET) =>

@@ -135,6 +135,15 @@ describe('nueva versión de un parámetro', () => {
       'settings.invalid_value',
     );
     expect(code({ kind: 'business_policy', key: 'pending_payment_expiry_minutes', value: 45 })).toBeNull();
+    // Caja de la tienda física.
+    const pos = (key: string, value: unknown) => code({ kind: 'business_policy', key, value });
+    expect(pos('pos_max_discount_percent', 12.5)).toBeNull();
+    expect(pos('pos_max_discount_percent', 0)).toBeNull();
+    expect(pos('pos_max_discount_percent', 10.555)).toBe('settings.invalid_value');
+    expect(pos('pos_max_discount_percent', 101)).toBe('settings.invalid_value');
+    expect(pos('pos_max_discount_percent', '10')).toBe('settings.invalid_value');
+    expect(pos('pos_cash_difference_tolerance_cents', 500)).toBeNull();
+    expect(pos('pos_cash_difference_tolerance_cents', -1)).toBe('settings.invalid_value');
   });
 
   it('arma la foto de las claves pedidas: vigentes y futuras, en orden', () => {

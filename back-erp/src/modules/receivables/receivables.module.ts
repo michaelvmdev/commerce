@@ -68,6 +68,7 @@ import {
 
 import {
   CreditMarketplaceReceivableHandler,
+  CreditPspChargeHandler,
   OpenMarketplaceReceivableHandler,
 } from './application/marketplace-receivables';
 /**
@@ -88,6 +89,7 @@ import {
     ReceivableEvents,
     OpenMarketplaceReceivableHandler,
     CreditMarketplaceReceivableHandler,
+    CreditPspChargeHandler,
     RegisterCustomerReceiptHandler,
     ApplyCustomerReceiptHandler,
     RecordCollectionActionHandler,

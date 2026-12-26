@@ -93,6 +93,8 @@ export class PrismaPostingSources implements PostingSources {
         return this.settlements(cursor, limit);
       case 'bank_statement_line':
         return this.bankLines(cursor, limit);
+      case 'pos_session':
+        return this.posSessions(cursor, limit);
     }
   }
 
@@ -663,6 +665,93 @@ export class PrismaPostingSources implements PostingSources {
           original: null,
         }) satisfies PostingFacts,
     );
+  }
+
+  // ─── Tienda física: turnos de caja cerrados (doc 19 §5) ───
+
+  private async posSessions(cursor: SourceCursor | null, limit: number): Promise<PostingFacts[]> {
+    const rows = await this.prisma.$queryRaw<
+      {
+        id: string;
+        d: Date;
+        number: string;
+        register: string;
+        warehouse: string;
+        cashier: string;
+        sales: bigint | null;
+        returns: bigint | null;
+        cash_in: bigint | null;
+        cash_out: bigint | null;
+        pay_in: bigint | null;
+        pay_out: bigint | null;
+        deposit: bigint;
+        difference: bigint;
+      }[]
+    >(
+      page(
+        Prisma.sql`
+          SELECT s.id, (s.closed_at AT TIME ZONE 'America/Lima')::date AS d, s.number, r.code AS register,
+                 w.code AS warehouse, s.cashier_name AS cashier,
+                 (SELECT sum(total_cents) FROM pos_sales WHERE session_id = s.id) AS sales,
+                 (SELECT sum(amount_cents) FROM pos_returns WHERE session_id = s.id) AS returns,
+                 (SELECT sum(p.amount_cents) FROM pos_payments p JOIN pos_sales v ON v.id = p.sale_id
+                   WHERE v.session_id = s.id AND p.medium = 'cash') AS cash_in,
+                 (SELECT sum(f.amount_cents) FROM pos_refunds f JOIN pos_returns t ON t.id = f.return_id
+                   WHERE t.session_id = s.id AND f.medium = 'cash') AS cash_out,
+                 (SELECT sum(amount_cents) FROM pos_cash_movements WHERE session_id = s.id AND kind = 'pay_in') AS pay_in,
+                 (SELECT sum(amount_cents) FROM pos_cash_movements WHERE session_id = s.id AND kind = 'pay_out') AS pay_out,
+                 s.deposit_cents AS deposit, s.difference_cents AS difference
+            FROM pos_sessions s
+            JOIN pos_registers r ON r.id = s.register_id
+            JOIN warehouses w ON w.id = r.warehouse_id
+           WHERE s.status = 'closed'`,
+        'pos_session',
+        cursor,
+        limit,
+      ),
+    );
+    if (rows.length === 0) return [];
+    // Por adquirente: lo cobrado con tarjeta o billetera menos lo devuelto por ese medio.
+    const providers = await this.prisma.$queryRaw<{ session_id: string; provider: string; amount: bigint }[]>`
+      SELECT q.session_id, q.provider, sum(q.amount)::bigint AS amount FROM (
+        SELECT v.session_id, p.provider, p.amount_cents AS amount
+          FROM pos_payments p JOIN pos_sales v ON v.id = p.sale_id
+         WHERE p.provider IS NOT NULL AND v.session_id = ANY(${rows.map((r) => r.id)}::uuid[])
+        UNION ALL
+        SELECT t.session_id, p.provider, -f.amount_cents
+          FROM pos_refunds f JOIN pos_returns t ON t.id = f.return_id JOIN pos_payments p ON p.id = f.payment_id
+         WHERE t.session_id = ANY(${rows.map((r) => r.id)}::uuid[])) q
+       GROUP BY q.session_id, q.provider
+      HAVING sum(q.amount) <> 0
+       ORDER BY q.session_id, q.provider`;
+    return rows.map((row) => {
+      const difference = num(row.difference);
+      return {
+        eventType: 'pos_session.closed',
+        sourceType: 'pos_session',
+        sourceId: row.id,
+        date: isoDate(row.d),
+        description: `${row.number} caja ${row.register} (${row.cashier})`,
+        dimensions: { register: row.register, warehouse: row.warehouse },
+        amounts: {
+          cashCents: num(row.cash_in) - num(row.cash_out),
+          salesCents: num(row.sales) - num(row.returns),
+          depositCents: num(row.deposit),
+          payInCents: num(row.pay_in),
+          payOutCents: num(row.pay_out),
+          overageCents: Math.max(difference, 0),
+          shortageCents: Math.max(-difference, 0),
+        },
+        items: providers
+          .filter((p) => p.session_id === row.id)
+          .map((p) => ({ dimensions: { provider: p.provider }, amounts: { amountCents: num(p.amount) } })),
+        accounts: {},
+        party: null,
+        document: null,
+        costCenterId: null,
+        original: null,
+      } satisfies PostingFacts;
+    });
   }
 
   // ─── Extornos: el documento dejó de corresponder ───

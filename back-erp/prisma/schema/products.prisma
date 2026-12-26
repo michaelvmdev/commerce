@@ -221,6 +221,7 @@ model PriceList {
   customers           Customer[]
   quotes              Quote[]
   marketplaceAccounts MarketplaceAccount[]
+  posRegisters        PosRegister[]
 
   @@unique([isDefault], where: raw("is_default = true"), map: "price_lists_single_default_key")
   @@map("price_lists")

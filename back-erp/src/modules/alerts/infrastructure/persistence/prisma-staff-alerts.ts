@@ -133,6 +133,13 @@ const HITS: Record<ErpAlertCode, (ctx: AlertContext) => Prisma.Sql | null> = {
                i.reference || ' · ' || i.message AS label,
                i.first_seen_at AS at
           FROM posting_issues i`,
+  // Comprobante o cuenta por cobrar que no salió tras la venta o la devolución (pasados 15 min).
+  'pos.pending_steps': () => Prisma.sql`
+        SELECT x.id::text AS id, x.number || ' · ' || coalesce(x.last_error, 'pendiente') AS label, x.created_at AS at
+          FROM (SELECT id, number, last_error, created_at, status FROM pos_sales
+                UNION ALL
+                SELECT id, number, last_error, created_at, status FROM pos_returns) x
+         WHERE x.status = 'pending' AND x.created_at < now() - interval '15 minutes'`,
   'receivables.settlement_exceptions': () => Prisma.sql`
         SELECT s.id::text AS id,
                s.provider || ' ' || s.external_id || ' · ' || to_char(s.settlement_date, 'DD/MM/YYYY') AS label,

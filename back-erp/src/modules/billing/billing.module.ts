@@ -36,6 +36,7 @@ import { FakeElectronicInvoicing } from './infrastructure/pse/fake-electronic-in
 
 import {
   AnnulSalesOrderInvoiceHandler,
+  CreditSalesOrderLinesHandler,
   IssueSalesOrderInvoiceHandler,
 } from './application/sales-order-invoices';
 
@@ -54,6 +55,7 @@ import {
     IssueShipmentInvoiceHandler,
     IssueSalesOrderInvoiceHandler,
     AnnulSalesOrderInvoiceHandler,
+    CreditSalesOrderLinesHandler,
     B2bShipmentBillingReactor,
     PendingShipmentInvoices,
     { provide: INVOICE_REPOSITORY, useClass: PrismaInvoiceRepository },

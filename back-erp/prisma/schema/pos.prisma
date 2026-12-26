@@ -1,0 +1,206 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// pos — punto de venta de la tienda física: cajas, turnos con arqueo, ventas
+// presenciales con sus pagos, y anulaciones y devoluciones. Doc 19.
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Una caja de una tienda (almacén). Guarda el efectivo que quedó al cerrar el último turno.
+model PosRegister {
+  id              String   @id @default(uuid(7)) @db.Uuid
+  /// Código en mayúsculas e inmutable (`MIR01`).
+  code            String   @unique @db.VarChar(10)
+  name            String   @db.VarChar(120)
+  warehouseId     String   @map("warehouse_id") @db.Uuid
+  /// Lista de precios propia (null: la `DEFAULT`).
+  priceListId     String?  @map("price_list_id") @db.Uuid
+  isActive        Boolean  @default(true) @map("is_active")
+  /// Efectivo que quedó en el cajón al cerrar el último turno.
+  cashOnHandCents BigInt   @default(0) @map("cash_on_hand_cents")
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  version         Int      @default(0)
+
+  warehouse Warehouse    @relation(fields: [warehouseId], references: [id])
+  priceList PriceList?   @relation(fields: [priceListId], references: [id])
+  sessions  PosSession[]
+
+  @@map("pos_registers")
+}
+
+/// Turno de un cajero en una caja: fondo inicial, ventas, movimientos y arqueo ciego al cerrar.
+model PosSession {
+  id                String    @id @default(uuid(7)) @db.Uuid
+  /// `TUR-000001`
+  number            String    @unique @db.VarChar(20)
+  registerId        String    @map("register_id") @db.Uuid
+  cashierUserId     String    @map("cashier_user_id") @db.Uuid
+  cashierName       String    @map("cashier_name") @db.VarChar(200)
+  /// open | closed
+  status            String    @default("open") @db.VarChar(10)
+  /// Efectivo que había en la caja al abrir (lo que quedó del turno anterior).
+  previousCashCents BigInt    @map("previous_cash_cents")
+  /// Fondo inicial contado por el cajero.
+  openingFloatCents BigInt    @map("opening_float_cents")
+  openedAt          DateTime  @map("opened_at") @db.Timestamptz(6)
+  closedAt          DateTime? @map("closed_at") @db.Timestamptz(6)
+  closedByUserId    String?   @map("closed_by_user_id") @db.Uuid
+  closedByName      String?   @map("closed_by_name") @db.VarChar(200)
+  /// Arqueo: lo que debería haber, lo contado, la diferencia y lo que se lleva a depositar.
+  expectedCashCents BigInt?   @map("expected_cash_cents")
+  countedCashCents  BigInt?   @map("counted_cash_cents")
+  differenceCents   BigInt?   @map("difference_cents")
+  depositCents      BigInt?   @map("deposit_cents")
+  closingNotes      String?   @map("closing_notes") @db.VarChar(500)
+  version           Int       @default(0)
+
+  register  PosRegister       @relation(fields: [registerId], references: [id])
+  movements PosCashMovement[]
+  sales     PosSale[]
+  returns   PosReturn[]
+
+  @@unique([registerId], where: raw("status = 'open'"), map: "pos_sessions_open_register_key")
+  @@unique([cashierUserId], where: raw("status = 'open'"), map: "pos_sessions_open_cashier_key")
+  @@index([registerId, openedAt])
+  @@index([status, openedAt])
+  @@map("pos_sessions")
+}
+
+/// Entrada o salida de efectivo de la caja que no es una venta. Inmutable.
+model PosCashMovement {
+  id              String   @id @default(uuid(7)) @db.Uuid
+  sessionId       String   @map("session_id") @db.Uuid
+  /// pay_in | pay_out
+  kind            String   @db.VarChar(10)
+  amountCents     BigInt   @map("amount_cents")
+  reason          String   @db.VarChar(200)
+  createdByUserId String   @map("created_by_user_id") @db.Uuid
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  session PosSession @relation(fields: [sessionId], references: [id])
+
+  @@index([sessionId])
+  @@map("pos_cash_movements")
+}
+
+/// Venta presencial (el id lo genera la caja: repetirla devuelve la misma) y sus pasos pendientes.
+model PosSale {
+  id                  String    @id @db.Uuid
+  /// El del pedido de venta (`POS-000001`).
+  number              String    @unique @db.VarChar(20)
+  sessionId           String    @map("session_id") @db.Uuid
+  salesOrderId        String    @unique @map("sales_order_id") @db.Uuid
+  inventoryDocumentId String    @unique @map("inventory_document_id") @db.Uuid
+  /// pending (falta el comprobante o una cuenta por cobrar) | completed
+  status              String    @default("pending") @db.VarChar(10)
+  totalCents          BigInt    @map("total_cents")
+  changeCents         BigInt    @default(0) @map("change_cents")
+  attempts            Int       @default(0)
+  nextAttemptAt       DateTime  @default(now()) @map("next_attempt_at") @db.Timestamptz(6)
+  lastError           String?   @map("last_error") @db.VarChar(300)
+  createdByUserId     String    @map("created_by_user_id") @db.Uuid
+  createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  completedAt         DateTime? @map("completed_at") @db.Timestamptz(6)
+
+  session           PosSession        @relation(fields: [sessionId], references: [id])
+  salesOrder        SalesOrder        @relation(fields: [salesOrderId], references: [id])
+  inventoryDocument InventoryDocument @relation("PosSaleDocument", fields: [inventoryDocumentId], references: [id])
+  payments          PosPayment[]
+  returns           PosReturn[]
+
+  @@index([sessionId])
+  @@index([status, nextAttemptAt])
+  @@map("pos_sales")
+}
+
+/// Un pago de la venta: efectivo (con lo recibido), tarjeta o billetera (con su número de operación).
+model PosPayment {
+  id              String  @id @default(uuid(7)) @db.Uuid
+  saleId          String  @map("sale_id") @db.Uuid
+  lineNumber      Int     @map("line_number")
+  /// cash | card | wallet
+  medium          String  @db.VarChar(10)
+  /// niubiz | izipay | yape | plin (null en efectivo)
+  provider        String? @db.VarChar(20)
+  amountCents     BigInt  @map("amount_cents")
+  /// Efectivo recibido (el vuelto es la diferencia).
+  tenderedCents   BigInt? @map("tendered_cents")
+  operationNumber String? @map("operation_number") @db.VarChar(40)
+  cardBrand       String? @map("card_brand") @db.VarChar(20)
+  cardLast4       String? @map("card_last4") @db.Char(4)
+
+  sale    PosSale     @relation(fields: [saleId], references: [id])
+  refunds PosRefund[]
+
+  @@unique([saleId, lineNumber])
+  @@unique([provider, operationNumber], where: raw("provider IS NOT NULL"), map: "pos_payments_provider_operation_key")
+  @@map("pos_payments")
+}
+
+/// Anulación (toda la venta en su turno) o devolución parcial, con el reingreso al stock.
+model PosReturn {
+  id                  String    @id @default(uuid(7)) @db.Uuid
+  /// `DPOS-000001`
+  number              String    @unique @db.VarChar(20)
+  saleId              String    @map("sale_id") @db.Uuid
+  /// Turno en el que se devolvió el dinero.
+  sessionId           String    @map("session_id") @db.Uuid
+  /// void | return
+  kind                String    @db.VarChar(10)
+  reason              String    @db.VarChar(250)
+  amountCents         BigInt    @map("amount_cents")
+  inventoryDocumentId String    @unique @map("inventory_document_id") @db.Uuid
+  /// pending (falta la nota de crédito o el abono al adquirente) | completed
+  status              String    @default("pending") @db.VarChar(10)
+  attempts            Int       @default(0)
+  nextAttemptAt       DateTime  @default(now()) @map("next_attempt_at") @db.Timestamptz(6)
+  lastError           String?   @map("last_error") @db.VarChar(300)
+  createdByUserId     String    @map("created_by_user_id") @db.Uuid
+  createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  completedAt         DateTime? @map("completed_at") @db.Timestamptz(6)
+
+  sale              PosSale           @relation(fields: [saleId], references: [id])
+  session           PosSession        @relation(fields: [sessionId], references: [id])
+  inventoryDocument InventoryDocument @relation("PosReturnDocument", fields: [inventoryDocumentId], references: [id])
+  lines             PosReturnLine[]
+  refunds           PosRefund[]
+
+  @@unique([saleId], where: raw("kind = 'void'"), map: "pos_returns_void_key")
+  @@index([saleId])
+  @@index([sessionId])
+  @@index([status, nextAttemptAt])
+  @@map("pos_returns")
+}
+
+model PosReturnLine {
+  id               String @id @default(uuid(7)) @db.Uuid
+  returnId         String @map("return_id") @db.Uuid
+  salesOrderLineId String @map("sales_order_line_id") @db.Uuid
+  quantity         Int
+  amountCents      BigInt @map("amount_cents")
+  taxCents         BigInt @map("tax_cents")
+  /// available | damaged
+  toStatus         String @map("to_status") @db.VarChar(10)
+
+  posReturn      PosReturn      @relation(fields: [returnId], references: [id])
+  salesOrderLine SalesOrderLine @relation(fields: [salesOrderLineId], references: [id])
+
+  @@unique([returnId, salesOrderLineId])
+  @@map("pos_return_lines")
+}
+
+/// Cómo se devolvió el dinero: efectivo de la caja o el mismo pago con tarjeta o billetera.
+model PosRefund {
+  id          String  @id @default(uuid(7)) @db.Uuid
+  returnId    String  @map("return_id") @db.Uuid
+  lineNumber  Int     @map("line_number")
+  /// cash | card | wallet
+  medium      String  @db.VarChar(10)
+  /// Pago de la venta que se revierte (tarjeta o billetera).
+  paymentId   String? @map("payment_id") @db.Uuid
+  amountCents BigInt  @map("amount_cents")
+
+  posReturn PosReturn   @relation(fields: [returnId], references: [id])
+  payment   PosPayment? @relation(fields: [paymentId], references: [id])
+
+  @@unique([returnId, lineNumber])
+  @@map("pos_refunds")
+}

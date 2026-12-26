@@ -71,6 +71,21 @@ export const POSTING_EVENTS = {
     itemDimensions: ['matchType'],
     itemAmounts: ['amountCents'],
   },
+  'pos_session.closed': {
+    description: 'Turno de caja cerrado: efectivo, cobros con tarjeta o billetera, depósito y diferencia',
+    dimensions: ['register', 'warehouse'],
+    amounts: [
+      'cashCents',
+      'salesCents',
+      'depositCents',
+      'payInCents',
+      'payOutCents',
+      'overageCents',
+      'shortageCents',
+    ],
+    itemDimensions: ['provider'],
+    itemAmounts: ['amountCents'],
+  },
 } as const satisfies Record<
   string,
   {

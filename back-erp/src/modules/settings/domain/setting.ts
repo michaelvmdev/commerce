@@ -88,6 +88,21 @@ const KNOWN_KEYS: Record<string, { kind: SettingKind; valid: (s: Setting) => boo
     valid: (s) => isInteger(s.jsonValue, 5, 1440),
     hint: 'un número entero de minutos entre 5 y 1 440',
   },
+  // Caja de la tienda física (doc 19).
+  pos_max_discount_percent: {
+    kind: 'business_policy',
+    valid: (s) =>
+      typeof s.jsonValue === 'number' &&
+      s.jsonValue >= 0 &&
+      s.jsonValue <= 100 &&
+      Math.abs(s.jsonValue * 100 - Math.round(s.jsonValue * 100)) < 1e-9,
+    hint: 'un porcentaje entre 0 y 100 con hasta 2 decimales',
+  },
+  pos_cash_difference_tolerance_cents: {
+    kind: 'business_policy',
+    valid: (s) => isInteger(s.jsonValue, 0, 100_000),
+    hint: 'un número entero de céntimos entre 0 y 100 000',
+  },
 };
 
 /**

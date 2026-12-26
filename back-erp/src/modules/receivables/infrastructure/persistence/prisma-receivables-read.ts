@@ -87,6 +87,8 @@ export class PrismaClosingFacts implements ClosingFactsSource {
         JOIN receivables r ON r.id = c.receivable_id
         LEFT JOIN sales_orders so ON so.id = r.sales_order_id
         WHERE c.kind = 'refund' AND c.occurred_at >= ${start} AND c.occurred_at < ${end}
+          -- Las devoluciones en caja llevan su nota por la devolución (doc 19 §4), no por el reembolso.
+          AND (so.channel IS NULL OR so.channel <> 'pos')
         ORDER BY c.occurred_at, c.id`,
       this.prisma.$queryRaw<
         { charge_id: string; order_number: string | null; balance_cents: bigint; charged_at: Date }[]

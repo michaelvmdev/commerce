@@ -5,7 +5,17 @@ export const MARKETPLACE_PROVIDERS = ['fake', 'mercadolibre', 'falabella', 'ripl
 export type MarketplaceProvider = (typeof MARKETPLACE_PROVIDERS)[number];
 
 /** Códigos que ya usan otras referencias o proveedores de cobro. */
-export const RESERVED_ACCOUNT_CODES = ['WEB', 'VD', 'MKT', 'CULQI'] as const;
+export const RESERVED_ACCOUNT_CODES = [
+  'WEB',
+  'VD',
+  'MKT',
+  'POS',
+  'CULQI',
+  'NIUBIZ',
+  'IZIPAY',
+  'YAPE',
+  'PLIN',
+] as const;
 
 export const ACCOUNT_LIMITS = { maxBuffer: 1_000_000, maxSettlementDays: 120 } as const;
 

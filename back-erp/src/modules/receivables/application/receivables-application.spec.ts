@@ -41,6 +41,8 @@ import {
 import {
   CreditMarketplaceReceivableCommand,
   CreditMarketplaceReceivableHandler,
+  CreditPspChargeCommand,
+  CreditPspChargeHandler,
   OpenMarketplaceReceivableCommand,
   OpenMarketplaceReceivableHandler,
 } from './marketplace-receivables';
@@ -627,5 +629,59 @@ describe('Cuenta por cobrar al marketplace', () => {
     expect(value(await credit.execute(new CreditMarketplaceReceivableCommand('fal', 'FAL-1', NOW)))).toBe(
       'duplicate',
     );
+  });
+});
+
+describe('Devolución en caja a la cuenta del adquirente', () => {
+  const refund = (overrides: Partial<CreditPspChargeCommand['input']> = {}) =>
+    new CreditPspChargeCommand({
+      provider: 'niubiz',
+      chargeId: 'NB-1',
+      externalId: 'DPOS-000001:1',
+      returnExternalId: null,
+      amountCents: 2_000,
+      occurredAt: NOW,
+      ...overrides,
+    });
+  const make = async () => {
+    const receivables = new FakeReceivables();
+    const open = new OpenMarketplaceReceivableHandler(receivables, ids, clock);
+    value(
+      await open.execute(
+        new OpenMarketplaceReceivableCommand({
+          provider: 'niubiz',
+          externalOrderId: 'NB-1',
+          salesOrderId: 'so-1',
+          currency: 'PEN',
+          amountCents: 5_000,
+          commissionCents: null,
+          chargedAt: NOW,
+        }),
+      ),
+    );
+    return { receivables, credit: new CreditPspChargeHandler(receivables, ids) };
+  };
+
+  it('acredita lo devuelto una vez por id externo', async () => {
+    const { receivables, credit } = await make();
+    expect(value(await credit.execute(refund()))).toBe('applied');
+    expect(receivables.byCharge.get('NB-1')?.snapshot()).toMatchObject({ creditedCents: 2_000 });
+    expect(value(await credit.execute(refund()))).toBe('duplicate');
+  });
+
+  it('sin cuenta → 409; más de lo cobrado → 422; el resultado al guardar se propaga', async () => {
+    const { receivables, credit } = await make();
+    expect(errorCode(await credit.execute(refund({ chargeId: 'NB-9' })))).toBe(
+      'receivables.charge_not_found',
+    );
+    expect(errorCode(await credit.execute(refund({ externalId: 'x:1', amountCents: 9_000 })))).toBe(
+      'receivables.credit_exceeds_charge',
+    );
+    receivables.creditResult = err(DomainError.conflict('receivables.version_mismatch', 'Otro la cambió'));
+    expect(errorCode(await credit.execute(refund({ externalId: 'x:2' })))).toBe(
+      'receivables.version_mismatch',
+    );
+    receivables.creditResult = ok(false);
+    expect(value(await credit.execute(refund({ externalId: 'x:3' })))).toBe('duplicate');
   });
 });

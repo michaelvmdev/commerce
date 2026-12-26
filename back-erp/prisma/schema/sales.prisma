@@ -245,6 +245,7 @@ model SalesOrder {
   returnReceipts   ReturnReceipt[]
   receivables      Receivable[]
   marketplaceOrder MarketplaceOrder?
+  posSale          PosSale?
 
   @@unique([channel, externalReference])
   @@index([status, placedAt])
@@ -279,12 +280,13 @@ model SalesOrderLine {
   /// Detalle de ajustes por promoción (trazabilidad).
   adjustments             Json?
 
-  salesOrder    SalesOrder          @relation(fields: [salesOrderId], references: [id], onDelete: Cascade)
-  variant       Variant             @relation(fields: [variantId], references: [id])
-  reservations  StockReservation[]
-  shipmentItems ShipmentItem[]
-  returnItems   ReturnReceiptItem[]
-  invoiceLines  InvoiceLine[]
+  salesOrder     SalesOrder          @relation(fields: [salesOrderId], references: [id], onDelete: Cascade)
+  variant        Variant             @relation(fields: [variantId], references: [id])
+  reservations   StockReservation[]
+  shipmentItems  ShipmentItem[]
+  returnItems    ReturnReceiptItem[]
+  invoiceLines   InvoiceLine[]
+  posReturnLines PosReturnLine[]
 
   @@unique([salesOrderId, lineNumber])
   @@map("sales_order_lines")

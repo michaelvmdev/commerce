@@ -41,6 +41,14 @@ import {
   type TaxRates,
 } from './ports';
 
+/** Línea acreditada en una nota parcial: lo devuelto con su monto e IGV. */
+export interface CreditedLine {
+  readonly salesOrderLineId: string;
+  readonly quantity: number;
+  readonly totalCents: number;
+  readonly taxCents: number;
+}
+
 // ─── Eventos del e-commerce ─────────────────────────────────────────────────
 
 /**
@@ -254,7 +262,7 @@ export class BillingOrderEvents implements EcommerceEventHandler {
         }),
       );
     }
-    const items: { salesOrderLineId: string; quantity: number; totalCents: number; taxCents: number }[] = [];
+    const items: CreditedLine[] = [];
     for (const item of refund.items) {
       const line = order.lines.find((candidate) => candidate.externalLineId === item.orderLineId);
       if (line === undefined) {
@@ -271,6 +279,51 @@ export class BillingOrderEvents implements EcommerceEventHandler {
         taxCents: item.taxCents,
       });
     }
+    return this.creditLines(order, original, {
+      reason: `Devolución de productos del pedido WEB-${refund.orderNumber}`,
+      externalReference: refund.refundId,
+      items,
+      shipping: refund.shipping !== null && refund.shipping.totalCents > 0 ? refund.shipping : null,
+    });
+  }
+
+  /**
+   * Nota de crédito parcial (motivo 07) por líneas devueltas de un pedido de venta de otro canal
+   * (devolución en caja, doc 19 §4). Idempotente por la referencia externa; `stale` si el
+   * comprobante ya se anuló.
+   */
+  async creditLinesFor(
+    order: BillableOrder,
+    input: {
+      readonly reason: string;
+      readonly externalReference: string;
+      readonly items: readonly CreditedLine[];
+    },
+  ): Promise<Result<EcommerceEventOutcome, DomainError>> {
+    if ((await this.invoices.findByExternalReference(input.externalReference)) !== null)
+      return ok('duplicate');
+    const original = await this.invoices.findForSalesOrder(order.salesOrderId);
+    if (original === null) {
+      return err(
+        DomainError.conflict('billing.invoice_not_found', 'El pedido aún no tiene comprobante', {
+          salesOrderId: order.salesOrderId,
+        }),
+      );
+    }
+    if ((await this.invoices.findAnnulmentOf(original.id)) !== null) return ok('stale');
+    return this.creditLines(order, original, { ...input, shipping: null });
+  }
+
+  private async creditLines(
+    order: BillableOrder,
+    original: Invoice,
+    input: {
+      readonly reason: string;
+      readonly externalReference: string;
+      readonly items: readonly CreditedLine[];
+      readonly shipping: { readonly totalCents: number; readonly taxCents: number } | null;
+    },
+  ): Promise<Result<EcommerceEventOutcome, DomainError>> {
     const now = this.clock.now();
     const issueDate = limaDate(now);
     const rate = await this.rates.igvRateBasisPoints(issueDate);
@@ -289,10 +342,10 @@ export class BillingOrderEvents implements EcommerceEventHandler {
         original.partialCreditNote({
           id: this.ids.next(),
           numbering,
-          reason: `Devolución de productos del pedido WEB-${refund.orderNumber}`,
-          externalReference: refund.refundId,
-          items,
-          shipping: refund.shipping !== null && refund.shipping.totalCents > 0 ? refund.shipping : null,
+          reason: input.reason,
+          externalReference: input.externalReference,
+          items: input.items,
+          shipping: input.shipping,
           igvRateBasisPoints: rate,
           issueDate,
           now,

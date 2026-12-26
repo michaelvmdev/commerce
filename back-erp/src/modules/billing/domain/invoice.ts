@@ -14,7 +14,7 @@ export type BillingDocType = 'factura' | 'boleta' | 'nota_credito' | 'nota_debit
 export type InvoiceStatus = 'queued' | 'sent' | 'accepted' | 'observed' | 'rejected' | 'voided';
 export type TaxCategory = 'gravado' | 'exonerado' | 'inafecto';
 export type CustomerDocumentType = 'dni' | 'ce' | 'ruc' | 'passport';
-export type BillingChannel = 'ecommerce' | 'b2b' | 'marketplace';
+export type BillingChannel = 'ecommerce' | 'b2b' | 'marketplace' | 'pos';
 export type PaymentForm = 'contado' | 'credito';
 
 /** Catálogo 01 de SUNAT (tipo de documento). */

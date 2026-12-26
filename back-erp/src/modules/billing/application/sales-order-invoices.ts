@@ -3,7 +3,7 @@ import { CommandHandler, type ICommandHandler } from '@nestjs/cqrs';
 import { DomainError, err, type Result } from '@commerce/kernel';
 
 import { type EcommerceEventOutcome } from '../../../shared/application/ecommerce-events';
-import { BillingOrderEvents } from './billing-commands';
+import { BillingOrderEvents, type CreditedLine } from './billing-commands';
 import { BILLABLE_ORDERS, type BillableOrders } from './ports';
 
 const orderNotFound = (salesOrderId: string) =>
@@ -65,5 +65,40 @@ export class AnnulSalesOrderInvoiceHandler implements ICommandHandler<
     const order = await this.orders.forSalesOrder(command.salesOrderId);
     if (order === null) return orderNotFound(command.salesOrderId);
     return this.billing.annulFor(order, command.orderLabel, command.reason, `cancel:${order.salesOrderId}`);
+  }
+}
+
+/**
+ * Nota de crédito parcial (motivo 07) por las líneas devueltas de un pedido de venta cobrado fuera
+ * de la tienda (devolución en caja, doc 19 §4). Idempotente por `externalReference`; `stale` si
+ * el comprobante ya se anuló.
+ */
+export class CreditSalesOrderLinesCommand {
+  constructor(
+    readonly salesOrderId: string,
+    readonly externalReference: string,
+    readonly reason: string,
+    readonly items: readonly CreditedLine[],
+  ) {}
+}
+
+@CommandHandler(CreditSalesOrderLinesCommand)
+export class CreditSalesOrderLinesHandler implements ICommandHandler<
+  CreditSalesOrderLinesCommand,
+  Result<EcommerceEventOutcome, DomainError>
+> {
+  constructor(
+    @Inject(BILLABLE_ORDERS) private readonly orders: BillableOrders,
+    private readonly billing: BillingOrderEvents,
+  ) {}
+
+  async execute(command: CreditSalesOrderLinesCommand): Promise<Result<EcommerceEventOutcome, DomainError>> {
+    const order = await this.orders.forSalesOrder(command.salesOrderId);
+    if (order === null) return orderNotFound(command.salesOrderId);
+    return this.billing.creditLinesFor(order, {
+      reason: command.reason,
+      externalReference: command.externalReference,
+      items: command.items,
+    });
   }
 }

@@ -15,6 +15,7 @@ import { RetentionModule } from './modules/retention/retention.module';
 import { ComplaintsModule } from './modules/complaints/complaints.module';
 import { ReceivablesModule } from './modules/receivables/receivables.module';
 import { MarketplacesModule } from './modules/marketplaces/marketplaces.module';
+import { PosModule } from './modules/pos/pos.module';
 import { ReturnsModule } from './modules/returns/returns.module';
 import { SettingsModule } from './modules/settings/settings.module';
 import { IntegrationModule } from './modules/integration/integration.module';
@@ -49,6 +50,7 @@ import { SharedModule } from './shared/shared.module';
     AccountingModule,
     ReceivablesModule,
     MarketplacesModule,
+    PosModule,
     ComplaintsModule,
     AlertsModule,
     IntegrationModule,

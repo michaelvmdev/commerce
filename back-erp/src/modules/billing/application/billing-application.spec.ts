@@ -46,6 +46,8 @@ import {
 import {
   AnnulSalesOrderInvoiceCommand,
   AnnulSalesOrderInvoiceHandler,
+  CreditSalesOrderLinesCommand,
+  CreditSalesOrderLinesHandler,
   IssueSalesOrderInvoiceCommand,
   IssueSalesOrderInvoiceHandler,
 } from './sales-order-invoices';
@@ -909,5 +911,47 @@ describe('Comprobante de un pedido de venta (marketplace)', () => {
     ]) {
       expect(result).toMatchObject({ ok: false, error: { code: 'billing.order_not_found' } });
     }
+  });
+});
+
+describe('Nota de crédito por líneas de un pedido de venta (caja)', () => {
+  const lines = [{ salesOrderLineId: 'sol-1', quantity: 1, totalCents: 1_245, taxCents: 190 }];
+  const make = () => {
+    const ctx = setup();
+    return {
+      ...ctx,
+      issue: new IssueSalesOrderInvoiceHandler(ctx.orders, ctx.events),
+      annul: new AnnulSalesOrderInvoiceHandler(ctx.orders, ctx.events),
+      credit: new CreditSalesOrderLinesHandler(ctx.orders, ctx.events),
+    };
+  };
+  const command = (reference = 'pos-return:r-1') =>
+    new CreditSalesOrderLinesCommand('so-1', reference, 'Talla equivocada', lines);
+
+  it('emite la nota 07 por las líneas una sola vez por referencia', async () => {
+    const { issue, credit, orders, invoices } = make();
+    expect(unwrap(await issue.execute(new IssueSalesOrderInvoiceCommand(orders.order!.salesOrderId)))).toBe(
+      'applied',
+    );
+    expect(unwrap(await credit.execute(command()))).toBe('applied');
+    expect(invoices.requests.at(-1)).toMatchObject({ docType: 'nota_credito' });
+    expect(unwrap(await credit.execute(command()))).toBe('duplicate');
+  });
+
+  it('sin comprobante → 409; anulado → stale; sin pedido facturable → 404', async () => {
+    const { issue, annul, credit, orders } = make();
+    expect(await credit.execute(command())).toMatchObject({
+      ok: false,
+      error: { code: 'billing.invoice_not_found' },
+    });
+    const salesOrderId = orders.order!.salesOrderId;
+    unwrap(await issue.execute(new IssueSalesOrderInvoiceCommand(salesOrderId)));
+    unwrap(await annul.execute(new AnnulSalesOrderInvoiceCommand(salesOrderId, 'POS-1', 'Anulada')));
+    expect(unwrap(await credit.execute(command('pos-return:r-2')))).toBe('stale');
+    orders.order = null;
+    expect(await credit.execute(command('pos-return:r-3'))).toMatchObject({
+      ok: false,
+      error: { code: 'billing.order_not_found' },
+    });
   });
 });

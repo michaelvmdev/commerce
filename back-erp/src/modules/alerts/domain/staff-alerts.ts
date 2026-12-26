@@ -187,6 +187,14 @@ export const ERP_ALERT_RULES = [
     many: 'documentos que no se pudieron contabilizar',
   },
   {
+    code: 'pos.pending_steps',
+    severity: 'warning',
+    permission: 'erp:pos.manage',
+    scope: 'shared',
+    one: 'venta o devolución de caja con pasos pendientes',
+    many: 'ventas o devoluciones de caja con pasos pendientes',
+  },
+  {
     code: 'integration.outbox_parked',
     severity: 'critical',
     permission: 'erp:settings.manage',

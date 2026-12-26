@@ -1,7 +1,10 @@
 import { DomainError, err, ok, type Result } from '@commerce/kernel';
 
-/** Pasarelas de pago que liquidan cargos (hoy solo Culqi). */
-export const PAYMENT_GATEWAYS = ['culqi'] as const;
+/**
+ * Pasarelas y adquirentes que liquidan cobros: Culqi (la tienda) y los de la tienda física (doc 19:
+ * tarjeta en el terminal de Niubiz o Izipay, Yape y Plin).
+ */
+export const PAYMENT_GATEWAYS = ['culqi', 'niubiz', 'izipay', 'yape', 'plin'] as const;
 
 /**
  * Quién liquida el cobro: una pasarela (`culqi`) o un marketplace (el código de su cuenta en

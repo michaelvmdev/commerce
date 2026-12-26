@@ -68,6 +68,7 @@ export const SOURCE_KINDS = [
   'detraction',
   'psp_settlement',
   'bank_statement_line',
+  'pos_session',
 ] as const;
 export type SourceKind = (typeof SOURCE_KINDS)[number];
 

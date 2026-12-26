@@ -569,7 +569,8 @@ function toBillable(s: SalesOrderProps): BillableOrder {
       documentNumber: s.buyer.documentNumber,
       name: s.buyer.name,
       address: s.buyer.fiscalAddress,
-      email: s.buyer.email,
+      // En caja el correo es opcional.
+      email: s.buyer.email === '' ? null : s.buyer.email,
     },
     shipping: {
       methodName: shipping.methodName,
