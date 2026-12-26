@@ -76,6 +76,16 @@ const POS = `
   INSERT INTO pos_cash_movements (id, session_id, kind, amount_cents, reason, created_by_user_id)
     VALUES ('00000000-0000-7000-8000-000000000a03', '00000000-0000-7000-8000-000000000a02', 'pay_in', 1000, 'Sencillo', gen_random_uuid());`;
 
+const IMPORT = `
+  INSERT INTO suppliers (id, document_type, document_number, legal_name, kind, country)
+    VALUES ('00000000-0000-7000-8000-000000000b00', 'foreign_tax_id', '91440300MA5', 'Shenzhen Toys', 'non_domiciled', 'CN');
+  INSERT INTO import_files (id, number, supplier_id, warehouse_id, transport_mode, created_by_user_id)
+    VALUES ('00000000-0000-7000-8000-000000000b01', 'IMP-000001', '00000000-0000-7000-8000-000000000b00', ${WAREHOUSE}, 'sea', gen_random_uuid());
+  INSERT INTO customs_declarations (id, import_file_id, number, declared_on, exchange_rate, fob_usd_cents, ad_valorem_cents, igv_cents, total_cents, created_by_user_id)
+    VALUES ('00000000-0000-7000-8000-000000000b02', '00000000-0000-7000-8000-000000000b01', '118-2026-10-000001', '2026-12-20', 3.75, 10000, 2500, 7500, 10000, gen_random_uuid());
+  INSERT INTO import_costs (id, import_file_id, concept, description, customs_declaration_id, currency, amount_cents, amount_pen_cents, basis, created_by_user_id)
+    VALUES ('00000000-0000-7000-8000-000000000b03', '00000000-0000-7000-8000-000000000b01', 'customs_duties', 'Derechos de la DAM', '00000000-0000-7000-8000-000000000b02', 'PEN', 2500, 2500, 'value', gen_random_uuid());`;
+
 const QUOTE = `
   INSERT INTO customers (id, kind, document_type, document_number, name)
     VALUES ('00000000-0000-7000-8000-000000000a01', 'b2b', 'ruc', '20100070970', 'Distribuidora Andina S.A.C.');
@@ -191,7 +201,7 @@ const cases: Case[] = [
       assertEqual((await one<{ n: number }>(db, 'SELECT count(*)::int AS n FROM roles')).n, 13, 'roles');
       assertEqual(
         (await one<{ n: number }>(db, 'SELECT count(*)::int AS n FROM permissions')).n,
-        62,
+        65,
         'permisos',
       );
       assertEqual(
@@ -201,7 +211,7 @@ const cases: Case[] = [
             "SELECT count(*)::int AS n FROM role_permissions rp JOIN roles r ON r.id = rp.role_id WHERE r.code = 'admin'",
           )
         ).n,
-        62,
+        65,
         'permisos del admin',
       );
       assertEqual(
@@ -1564,6 +1574,142 @@ const cases: Case[] = [
           OR (SELECT count(*) FROM posting_rule_lines l JOIN posting_rules r ON r.id = l.rule_id
                WHERE r.event_type = 'pos_session.closed') <> 13
         THEN RAISE EXCEPTION 'Semilla del POS incompleta'; END IF;
+      END $$;`);
+    },
+  },
+  {
+    name: 'customs: expediente con número o transporte inválidos → rechazado',
+    expect: /ck_import_files_(number|transport)/,
+    run: async (db) => {
+      await db.exec(IMPORT);
+      await db.exec(`INSERT INTO import_files (id, number, supplier_id, warehouse_id, transport_mode, created_by_user_id)
+        VALUES (gen_random_uuid(), 'IMP-1', '00000000-0000-7000-8000-000000000b00', ${WAREHOUSE}, 'rail', gen_random_uuid());`);
+    },
+  },
+  {
+    name: 'customs: expediente anulado sin motivo → rechazado',
+    expect: /ck_import_files_cancelled/,
+    run: async (db) => {
+      await db.exec(IMPORT);
+      await db.exec(
+        `UPDATE import_files SET status = 'cancelled', cancelled_at = now() WHERE id = '00000000-0000-7000-8000-000000000b01';`,
+      );
+    },
+  },
+  {
+    name: 'customs: DAM cuyo total no es la suma de sus tributos → rechazada',
+    expect: /ck_customs_declarations_amounts/,
+    run: async (db) => {
+      await db.exec(IMPORT);
+      await db.exec(`INSERT INTO customs_declarations (id, import_file_id, number, declared_on, exchange_rate, fob_usd_cents, igv_cents, total_cents, created_by_user_id)
+        VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000b01', '118-2026-10-000002', '2026-12-20', 3.75, 100, 100, 99, gen_random_uuid());`);
+    },
+  },
+  {
+    name: 'customs: DAM pagada sin número de operación → rechazada',
+    expect: /ck_customs_declarations_paid/,
+    run: async (db) => {
+      await db.exec(IMPORT + STATEMENT);
+      await db.exec(`UPDATE customs_declarations SET status = 'paid', paid_on = '2026-12-21',
+          company_bank_account_id = '00000000-0000-7000-8000-000000000801', paid_by_user_id = gen_random_uuid()
+        WHERE id = '00000000-0000-7000-8000-000000000b02';`);
+    },
+  },
+  {
+    name: 'customs: cambiar o borrar una DAM pagada → rechazado',
+    expect: /Una DAM pagada no (cambia|se borra)/,
+    run: async (db) => {
+      await db.exec(IMPORT + STATEMENT);
+      await db.exec(`UPDATE customs_declarations SET status = 'paid', paid_on = '2026-12-21', operation_number = 'OP1',
+          company_bank_account_id = '00000000-0000-7000-8000-000000000801', paid_by_user_id = gen_random_uuid()
+        WHERE id = '00000000-0000-7000-8000-000000000b02';`);
+      await db.exec(`DELETE FROM import_costs WHERE id = '00000000-0000-7000-8000-000000000b03';
+        DELETE FROM customs_declarations WHERE id = '00000000-0000-7000-8000-000000000b02';`);
+    },
+  },
+  {
+    name: 'customs: editar los tributos de una DAM registrada → rechazado',
+    expect: /Los datos de la DAM no cambian/,
+    run: async (db) => {
+      await db.exec(IMPORT);
+      await db.exec(`UPDATE customs_declarations SET igv_cents = 7400, total_cents = 9900
+        WHERE id = '00000000-0000-7000-8000-000000000b02';`);
+    },
+  },
+  {
+    name: 'customs: gasto con factura y DAM a la vez, o dos gastos de la misma DAM → rechazado',
+    expect: /ck_import_costs_source|import_costs_declaration_key/,
+    run: async (db) => {
+      await db.exec(IMPORT);
+      await db.exec(`INSERT INTO import_costs (id, import_file_id, concept, description, customs_declaration_id, currency, amount_cents, amount_pen_cents, basis, created_by_user_id)
+        VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000b01', 'customs_duties', 'Otra vez', '00000000-0000-7000-8000-000000000b02', 'PEN', 1, 1, 'value', gen_random_uuid());`);
+    },
+  },
+  {
+    name: 'customs: gasto en dólares sin tipo de cambio → rechazado',
+    expect: /ck_import_costs_amount/,
+    run: async (db) => {
+      await db.exec(IMPORT);
+      await db.exec(`
+        INSERT INTO supplier_invoices (id, supplier_id, doc_type, sunat_doc_code, series, number, issue_date, currency, total_cents, non_taxable_cents, igv_cents, match_status)
+          VALUES ('00000000-0000-7000-8000-000000000b04', '00000000-0000-7000-8000-000000000b00', 'non_domiciled', '91', 'EXT', 'FRT-1', '2026-12-10', 'USD', 2000, 2000, 0, 'not_required');
+        INSERT INTO import_costs (id, import_file_id, concept, description, supplier_invoice_id, currency, amount_cents, amount_pen_cents, basis, created_by_user_id)
+          VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000b01', 'freight', 'Flete', '00000000-0000-7000-8000-000000000b04', 'USD', 2000, 7500, 'value', gen_random_uuid());`);
+    },
+  },
+  {
+    name: 'payables: factura del exterior con IGV o serie distinta de EXT → rechazada',
+    expect: /ck_supplier_invoices_document/,
+    run: async (db) => {
+      await db.exec(IMPORT);
+      await db.exec(`INSERT INTO supplier_invoices (id, supplier_id, doc_type, sunat_doc_code, series, number, issue_date, currency, total_cents, taxable_base_cents, igv_cents, match_status)
+        VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000b00', 'non_domiciled', '91', 'EXT', 'INV-1', '2026-12-10', 'USD', 1180, 1000, 180, 'not_required');`);
+    },
+  },
+  {
+    name: 'customs: liquidación cuyo total no es inventario + costo de ventas → rechazada',
+    expect: /ck_import_liquidations_amounts/,
+    run: async (db) => {
+      await db.exec(IMPORT);
+      await db.exec(`INSERT INTO inventory_documents (id, number, type, status)
+          VALUES ('00000000-0000-7000-8000-000000000b05', 'INV-990001', 'cost_revaluation', 'pending_approval');
+        INSERT INTO import_liquidations (id, number, import_file_id, sequence, inventory_document_id, total_cents, inventory_cents, cost_of_sales_cents, created_by_user_id)
+          VALUES (gen_random_uuid(), 'LIQ-000001', '00000000-0000-7000-8000-000000000b01', 1, '00000000-0000-7000-8000-000000000b05', 2500, 2000, 400, gen_random_uuid());`);
+    },
+  },
+  {
+    name: 'customs: gasto liquidado que se quita → rechazado',
+    expect: /Un gasto liquidado no se borra/,
+    run: async (db) => {
+      await db.exec(IMPORT);
+      await db.exec(`INSERT INTO inventory_documents (id, number, type, status)
+          VALUES ('00000000-0000-7000-8000-000000000b05', 'INV-990001', 'cost_revaluation', 'pending_approval');
+        INSERT INTO import_liquidations (id, number, import_file_id, sequence, inventory_document_id, total_cents, inventory_cents, cost_of_sales_cents, created_by_user_id)
+          VALUES ('00000000-0000-7000-8000-000000000b06', 'LIQ-000001', '00000000-0000-7000-8000-000000000b01', 1, '00000000-0000-7000-8000-000000000b05', 2500, 2000, 500, gen_random_uuid());
+        UPDATE import_costs SET liquidation_id = '00000000-0000-7000-8000-000000000b06' WHERE id = '00000000-0000-7000-8000-000000000b03';
+        DELETE FROM import_costs WHERE id = '00000000-0000-7000-8000-000000000b03';`);
+    },
+  },
+  {
+    name: 'treasury: DAM conciliada con un abono → rechazada',
+    expect: /ck_bank_reconciliations_sign/,
+    run: async (db) => {
+      await db.exec(STATEMENT);
+      await db.exec(`INSERT INTO bank_reconciliations (id, statement_line_id, match_type, matched_entity_id, amount_cents, reconciled_by_user_id)
+        VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000812', 'customs_declaration', gen_random_uuid(), 50000, gen_random_uuid());`);
+    },
+  },
+  {
+    name: 'semilla: permisos, cuentas, categorías y reglas de importaciones → ok',
+    expect: 'ok',
+    run: async (db) => {
+      await db.exec(`DO $$ BEGIN
+        IF (SELECT count(*) FROM permissions WHERE code LIKE 'erp:customs.%') <> 3
+          OR (SELECT count(*) FROM expense_categories WHERE code LIKE 'import_%') <> 4
+          OR NOT EXISTS (SELECT 1 FROM accounts WHERE code = '40113' AND is_postable)
+          OR NOT EXISTS (SELECT 1 FROM posting_rules WHERE event_type = 'customs_declaration.paid')
+          OR NOT EXISTS (SELECT 1 FROM posting_rules WHERE code = 'inventory-cost-revaluation')
+        THEN RAISE EXCEPTION 'Semilla de importaciones incompleta'; END IF;
       END $$;`);
     },
   },

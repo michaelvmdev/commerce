@@ -140,6 +140,17 @@ const HITS: Record<ErpAlertCode, (ctx: AlertContext) => Prisma.Sql | null> = {
                 UNION ALL
                 SELECT id, number, last_error, created_at, status FROM pos_returns) x
          WHERE x.status = 'pending' AND x.created_at < now() - interval '15 minutes'`,
+  // Todo recibido (OC recibidas o cerradas) y gastos sin liquidar: el costo del stock está incompleto.
+  'customs.pending_liquidation': () => Prisma.sql`
+        SELECT f.id::text AS id, f.number || ' · ' || s.legal_name AS label, min(c.created_at) AS at
+          FROM import_files f
+          JOIN suppliers s ON s.id = f.supplier_id
+          JOIN import_costs c ON c.import_file_id = f.id AND c.liquidation_id IS NULL
+         WHERE f.status <> 'cancelled'
+           AND NOT EXISTS (SELECT 1 FROM import_file_orders fo
+                             JOIN purchase_orders po ON po.id = fo.purchase_order_id
+                            WHERE fo.import_file_id = f.id AND po.status NOT IN ('received', 'closed_short'))
+         GROUP BY f.id, f.number, s.legal_name`,
   'receivables.settlement_exceptions': () => Prisma.sql`
         SELECT s.id::text AS id,
                s.provider || ' ' || s.external_id || ' · ' || to_char(s.settlement_date, 'DD/MM/YYYY') AS label,

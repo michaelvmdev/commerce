@@ -102,7 +102,28 @@ export interface OrderHeaderInput {
   readonly expectedAt: string | null;
   readonly deliveryAddress: string | null;
   readonly notes: string | null;
+  /** Incoterms 2020 de la compra al exterior (`FOB`, `CIF`…); qué gastos ya trae el precio. */
+  readonly incoterm?: Incoterm | null;
 }
+
+/** Incoterms 2020 (doc 20 §2). */
+export const INCOTERMS = [
+  'EXW',
+  'FCA',
+  'FAS',
+  'FOB',
+  'CFR',
+  'CIF',
+  'CPT',
+  'CIP',
+  'DAP',
+  'DPU',
+  'DDP',
+] as const;
+export type Incoterm = (typeof INCOTERMS)[number];
+
+export const isIncoterm = (value: string): value is Incoterm =>
+  (INCOTERMS as readonly string[]).includes(value);
 
 export interface PurchaseOrderProps extends OrderHeaderInput {
   readonly id: string;
@@ -181,6 +202,10 @@ function price(
   const notes = optionalText(header.notes, ORDER_LIMITS.notes);
   if (deliveryAddress === false || notes === false) {
     return invalid('purchasing.invalid_text', 'Algún dato supera el largo permitido');
+  }
+  const incoterm = header.incoterm ?? null;
+  if (incoterm !== null && !isIncoterm(incoterm)) {
+    return invalid('purchasing.invalid_incoterm', `El incoterm debe ser uno de ${INCOTERMS.join(', ')}`);
   }
   const lines: PurchaseOrderLine[] = [];
   const variants = new Set<string>();
@@ -266,6 +291,7 @@ function price(
       exchangeRate,
       deliveryAddress,
       notes,
+      incoterm,
     },
     lines,
     subtotalCents,

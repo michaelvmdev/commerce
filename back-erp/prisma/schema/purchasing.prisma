@@ -75,6 +75,9 @@ model Supplier {
   withholdings   Withholding[]
   payments       SupplierPayment[]
 
+  importFiles         ImportFile[]
+  customsDeclarations CustomsDeclaration[] @relation("CustomsAgent")
+
   @@unique([documentType, documentNumber])
   @@map("suppliers")
 }
@@ -216,6 +219,8 @@ model PurchaseOrder {
   serviceAcceptances ServiceAcceptance[]
   supplierInvoices   SupplierInvoice[]
   advances           SupplierAdvance[]
+
+  importFileOrder ImportFileOrder?
 
   @@index([supplierId, status])
   @@index([status, expectedAt])

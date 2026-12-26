@@ -52,6 +52,8 @@ model Warehouse {
   returnReceipts  ReturnReceipt[]
   posRegisters    PosRegister[]
 
+  importFiles ImportFile[]
+
   @@map("warehouses")
 }
 
@@ -293,6 +295,8 @@ model InventoryDocument {
   posSale   PosSale?                @relation("PosSaleDocument")
   posReturn PosReturn?              @relation("PosReturnDocument")
 
+  importLiquidation ImportLiquidation?
+
   @@index([type, occurredAt])
   @@index([sourceType, sourceId])
   @@map("inventory_documents")
@@ -311,6 +315,8 @@ model InventoryDocumentLine {
   direction      MovementDirection?
   quantity       Decimal            @db.Decimal(18, 4)
   unitCost       Decimal?           @map("unit_cost") @db.Decimal(20, 6)
+  /// Revaloración de costo: valor que se agrega (céntimos, sin IGV) a las unidades de `quantity`.
+  valueCents     BigInt?            @map("value_cents")
   notes          String?
 
   document     InventoryDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)

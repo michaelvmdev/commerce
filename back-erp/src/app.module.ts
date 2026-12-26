@@ -16,6 +16,7 @@ import { ComplaintsModule } from './modules/complaints/complaints.module';
 import { ReceivablesModule } from './modules/receivables/receivables.module';
 import { MarketplacesModule } from './modules/marketplaces/marketplaces.module';
 import { PosModule } from './modules/pos/pos.module';
+import { CustomsModule } from './modules/customs/customs.module';
 import { ReturnsModule } from './modules/returns/returns.module';
 import { SettingsModule } from './modules/settings/settings.module';
 import { IntegrationModule } from './modules/integration/integration.module';
@@ -51,6 +52,7 @@ import { SharedModule } from './shared/shared.module';
     ReceivablesModule,
     MarketplacesModule,
     PosModule,
+    CustomsModule,
     ComplaintsModule,
     AlertsModule,
     IntegrationModule,

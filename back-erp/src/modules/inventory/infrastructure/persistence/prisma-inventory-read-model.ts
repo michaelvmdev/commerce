@@ -332,6 +332,7 @@ export class PrismaInventoryReadModel implements InventoryReadModel {
         fromStatus: line.fromStatus,
         toStatus: line.toStatus,
         unitCostCents: solesToCents(line.unitCost),
+        valueCents: line.valueCents === null ? null : Number(line.valueCents),
       })),
       movements: row.movements.map(toMovement),
     };

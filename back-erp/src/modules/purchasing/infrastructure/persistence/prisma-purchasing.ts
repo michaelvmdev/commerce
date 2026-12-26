@@ -29,7 +29,12 @@ import {
   type WarehouseRef,
 } from '../../application/ports';
 import { type GoodsReceiptProps, type ReceiptInput, receiveGoods } from '../../domain/goods-receipt';
-import { PurchaseOrder, type PurchaseOrderStatus, type TaxCategory } from '../../domain/purchase-order';
+import {
+  isIncoterm,
+  PurchaseOrder,
+  type PurchaseOrderStatus,
+  type TaxCategory,
+} from '../../domain/purchase-order';
 import {
   type BankAccountKind,
   type PartyDocumentType,
@@ -271,6 +276,7 @@ function orderFrom(row: OrderRecord): PurchaseOrder {
     expectedAt: isoDate(row.expectedAt),
     deliveryAddress: row.deliveryAddress,
     notes: row.notes,
+    incoterm: row.incoterm !== null && isIncoterm(row.incoterm) ? row.incoterm : null,
     status: row.status as PurchaseOrderStatus,
     revision: row.revision,
     lines: row.lines.map((line) => ({
@@ -316,6 +322,7 @@ function orderColumns(order: PurchaseOrder) {
     expectedAt: dateOf(s.expectedAt),
     deliveryAddress: s.deliveryAddress,
     notes: s.notes,
+    incoterm: s.incoterm ?? null,
     subtotalCents: BigInt(s.subtotalCents),
     taxCents: BigInt(s.taxCents),
     totalCents: BigInt(s.totalCents),
@@ -807,6 +814,7 @@ export class PrismaPurchasingQueries implements PurchasingQueries {
       expectedAt: isoDate(row.expectedAt),
       deliveryAddress: row.deliveryAddress,
       notes: row.notes,
+      incoterm: row.incoterm,
       subtotalCents: Number(row.subtotalCents),
       taxCents: Number(row.taxCents),
       totalCents: Number(row.totalCents),

@@ -396,6 +396,22 @@ describe('orden de compra', () => {
     expect(order().totalPenCents).toBe(137_971);
   });
 
+  it('guarda el incoterm de una compra al exterior y rechaza uno desconocido', () => {
+    expect(order().snapshot().incoterm).toBeNull();
+    expect(order({ incoterm: 'FOB' }).snapshot().incoterm).toBe('FOB');
+    const bad = PurchaseOrder.create({
+      id: 'po',
+      number: 'OC-1',
+      header: { ...header, incoterm: 'XYZ' as never },
+      lines,
+      lineIds: ['a', 'b'],
+      igvRateBasisPoints: 1800,
+      createdByUserId: STAFF.userId,
+      now: NOW,
+    });
+    expect(!bad.ok && bad.error.code).toBe('purchasing.invalid_incoterm');
+  });
+
   it('en dólares exige el tipo de cambio y aprueba por el total en soles', () => {
     const missing = PurchaseOrder.create({
       id: 'po',

@@ -28,6 +28,8 @@ import {
   ListSupplierInvoicesQuery,
   PayablesAgingHandler,
   PayablesApprovalReactor,
+  RegisterForeignSupplierInvoiceCommand,
+  RegisterForeignSupplierInvoiceHandler,
   RegisterSupplierInvoiceCommand,
   RegisterSupplierInvoiceHandler,
   RequestSupplierInvoiceApprovalCommand,
@@ -126,7 +128,11 @@ const orderLine = (overrides: Partial<OrderLineForMatch> = {}): OrderLineForMatc
 
 class FakeDirectory implements PayablesDirectory {
   company: string | null = OUR_RUC;
-  suppliers: SupplierRef[] = [{ id: 'sup-1', legalName: 'Textiles Lima S.A.C.', status: 'active' }];
+  suppliers: SupplierRef[] = [
+    { id: 'sup-1', legalName: 'Textiles Lima S.A.C.', status: 'active', country: 'PE' },
+    { id: 'sup-ext', legalName: 'Shenzhen Toys Co. Ltd.', status: 'active', country: 'CN' },
+  ];
+  categories = new Map([['import_freight', 'cat-freight']]);
   order: OrderForMatch | null = {
     id: 'po-1',
     number: 'OC-000001',
@@ -164,6 +170,10 @@ class FakeDirectory implements PayablesDirectory {
   }
   async exchangeRate() {
     return this.rate;
+  }
+  async expenseCategoryByCode(code: string) {
+    const id = this.categories.get(code);
+    return id === undefined ? null : { id };
   }
 }
 
@@ -369,7 +379,7 @@ describe('RegisterSupplierInvoiceHandler', () => {
     ],
     [
       'de un proveedor inactivo',
-      (c) => (c.directory.suppliers = [{ id: 'sup-1', legalName: 'X', status: 'inactive' }]),
+      (c) => (c.directory.suppliers = [{ id: 'sup-1', legalName: 'X', status: 'inactive', country: 'PE' }]),
       {},
       'po-1',
       'payables.supplier_not_active',
@@ -476,6 +486,80 @@ describe('RegisterSupplierInvoiceHandler', () => {
       error: { code: 'payables.version_mismatch' },
     });
     expect(racing.bus.commands[1]).toBeInstanceOf(CancelApprovalCommand);
+  });
+});
+
+describe('RegisterForeignSupplierInvoiceHandler', () => {
+  const foreign = (
+    overrides: Partial<ConstructorParameters<typeof RegisterForeignSupplierInvoiceCommand>[1]> = {},
+  ) => ({
+    number: 'inv-2026/042',
+    issueDate: '2026-12-10',
+    dueDate: '2027-01-09',
+    currency: 'USD',
+    lines: [{ description: 'Ocean freight Shanghai-Callao', quantity: '1', unitValue: '800' }],
+    ...overrides,
+  });
+  const handler = (ctx: ReturnType<typeof setup>) =>
+    new RegisterForeignSupplierInvoiceHandler(
+      ctx.invoices,
+      ctx.directory,
+      new UploadFile(ctx.fileDeps),
+      ctx.bus.bus,
+      ctx.clock,
+      ctx.ids,
+    );
+
+  it('registra la factura del exterior como gasto con su categoría, sin IGV ni XML', async () => {
+    const ctx = setup();
+    const result = await handler(ctx).execute(
+      new RegisterForeignSupplierInvoiceCommand(
+        'sup-ext',
+        foreign(),
+        null,
+        [],
+        'import_freight',
+        null,
+        staff,
+      ),
+    );
+    expect(result.ok && result.value).toMatchObject({
+      number: 'EXT-INV-2026/042',
+      matchStatus: 'not_required',
+      approval: 'pending',
+    });
+    if (!result.ok) return;
+    const row = ctx.invoices.rows.get(result.value.id);
+    expect(row).toMatchObject({
+      sunatDocCode: '91',
+      expenseCategoryId: 'cat-freight',
+      currency: 'USD',
+      igvCents: 0,
+      totalCents: 80_000,
+      isNegotiable: false,
+      conformityDeadline: null,
+    });
+    expect(ctx.invoices.files.get(result.value.id)).toBeNull();
+    expect(ctx.fileDeps.repository.rows.size).toBe(0);
+  });
+
+  it('solo para proveedores del exterior activos, con categoría y datos válidos', async () => {
+    const ctx = setup();
+    const run = (supplierId: string, invoice = foreign(), category: string | null = null) =>
+      handler(ctx).execute(
+        new RegisterForeignSupplierInvoiceCommand(supplierId, invoice, null, [], category, null, staff),
+      );
+    const code = (result: Result<unknown, DomainError>) => (result.ok ? 'ok' : result.error.code);
+    expect(code(await run('nadie'))).toBe('payables.supplier_not_found');
+    expect(code(await run('sup-1'))).toBe('payables.supplier_not_foreign');
+    expect(code(await run('sup-ext', foreign(), 'otra'))).toBe('payables.expense_category_not_found');
+    expect(code(await run('sup-ext', foreign({ issueDate: '2027-02-01' })))).toBe(
+      'payables.invalid_foreign_invoice',
+    );
+    ctx.directory.suppliers[1] = { ...ctx.directory.suppliers[1]!, status: 'inactive' };
+    expect(code(await run('sup-ext'))).toBe('payables.supplier_not_active');
+    ctx.directory.company = null;
+    expect(code(await run('sup-ext'))).toBe('payables.company_missing');
   });
 });
 

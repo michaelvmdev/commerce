@@ -167,6 +167,8 @@ model Variant {
   returnReceiptItems   ReturnReceiptItem[]
   invoiceLines         InvoiceLine[]
 
+  importLiquidationLines ImportLiquidationLine[]
+
   @@index([productId])
   @@index([barcode])
   @@map("variants")

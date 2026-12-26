@@ -78,6 +78,30 @@ export function planPosting(
     let totalCostCents: number;
     let unitCostCents: number;
 
+    if (line.valueCents !== null) {
+      // Revaloración de costo (solo valor): sube el valor de las unidades de la importación que
+      // siguen en stock en la empresa; lo que ya se vendió va al costo de ventas (lo hace el asiento).
+      const units = Math.min(before.quantity, line.quantity);
+      totalCostCents = Math.round((line.valueCents * units) / line.quantity);
+      unitCostCents = units === 0 ? 0 : totalCostCents / units;
+      after = { quantity: before.quantity, valueCents: before.valueCents + totalCostCents };
+      valuations.set(line.variantId, after);
+      movements.push({
+        lineId: line.id,
+        variantId: line.variantId,
+        locationId: line.locationId,
+        direction: 'none',
+        quantity: 0,
+        fromStatus: null,
+        toStatus: null,
+        unitCostCents,
+        totalCostCents,
+        balanceQuantityAfter: after.quantity,
+        averageCostAfterCents: averageUnitCostCents(after) ?? 0,
+        sunatOperationType: null,
+      });
+      continue;
+    }
     if (line.direction === 'in') {
       const average = averageUnitCostCents(before);
       const cost = line.unitCostCents ?? (average === null ? null : average);

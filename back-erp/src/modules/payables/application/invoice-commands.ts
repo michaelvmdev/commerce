@@ -31,7 +31,8 @@ import {
   lastDayOfMonth,
   SupplierInvoice,
 } from '../domain/supplier-invoice';
-import { readUblInvoice } from '../domain/ubl-invoice';
+import { buildForeignInvoice, type ForeignInvoiceInput } from '../domain/foreign-invoice';
+import { readUblInvoice, type UblInvoice } from '../domain/ubl-invoice';
 import { decodeXml } from '../domain/xml';
 import {
   type AgingBucket,
@@ -51,6 +52,7 @@ import {
   type PayablesQueries,
   SUPPLIER_INVOICE_REPOSITORY,
   type SupplierInvoiceRepository,
+  type SupplierRef,
 } from './ports';
 
 export interface InvoiceRef {
@@ -78,6 +80,14 @@ const refOf = (invoice: SupplierInvoice): InvoiceRef => {
     version: props.version,
   };
 };
+
+const companyMissing = () =>
+  err(
+    DomainError.conflict(
+      'payables.company_missing',
+      'Faltan los datos de la empresa (RUC) en la configuración',
+    ),
+  );
 
 const invoiceNotFound = () =>
   err(DomainError.notFound('payables.invoice_not_found', 'La factura de proveedor no existe'));
@@ -111,6 +121,7 @@ export class RegisterSupplierInvoiceCommand {
     readonly lineMapping: readonly LineMappingInput[],
     readonly notes: string | null,
     readonly staff: AuthenticatedStaff,
+    readonly expenseCategoryCode: string | null = null,
   ) {}
 }
 
@@ -200,18 +211,192 @@ function orderSnapshot(invoice: SupplierInvoice, order: OrderForMatch | null): O
     }));
 }
 
+interface RegistrationDeps {
+  readonly invoices: SupplierInvoiceRepository;
+  readonly directory: PayablesDirectory;
+  readonly upload: UploadFile;
+  readonly commandBus: CommandBus;
+  readonly clock: Clock;
+  readonly ids: IdGenerator;
+}
+
+interface RegistrationOptions {
+  readonly purchaseOrderId: string | null;
+  readonly lineMapping: readonly LineMappingInput[];
+  readonly notes: string | null;
+  readonly expenseCategoryCode: string | null;
+  readonly staff: AuthenticatedStaff;
+  /** El XML (tipo 01); el comprobante del exterior no tiene archivo. */
+  readonly file: UploadedXml | null;
+}
+
+const duplicateInvoice = (number: string) =>
+  err(DomainError.conflict('payables.invoice_exists', `La factura ${number} ya está registrada`));
+
+function supplierNotActive(supplier: SupplierRef): Result<void, DomainError> {
+  if (supplier.status === 'prospect' || supplier.status === 'inactive') {
+    return err(
+      DomainError.businessRule('payables.supplier_not_active', 'El proveedor no está activo', {
+        status: supplier.status,
+      }),
+    );
+  }
+  return ok(undefined);
+}
+
+async function loadOrder(
+  directory: PayablesDirectory,
+  options: RegistrationOptions,
+  supplierId: string,
+): Promise<Result<OrderForMatch | null, DomainError>> {
+  if (options.purchaseOrderId === null) {
+    return options.lineMapping.length === 0
+      ? ok(null)
+      : err(DomainError.validation('payables.order_required', 'Indica la orden de compra de las líneas'));
+  }
+  const order = await directory.orderForMatch(options.purchaseOrderId);
+  if (order === null || order.supplierId !== supplierId) {
+    return err(
+      DomainError.businessRule('payables.order_mismatch', 'La orden de compra no es de este proveedor'),
+    );
+  }
+  if (!INVOICEABLE_ORDER.has(order.status)) {
+    return err(
+      DomainError.businessRule('payables.order_not_invoiceable', `La orden está en estado ${order.status}`, {
+        status: order.status,
+      }),
+    );
+  }
+  return ok(order);
+}
+
+/**
+ * Lo común a la factura leída del XML y al comprobante del exterior: duplicado, OC y match de 3
+ * vías, detracción, cuenta por pagar con cuotas, archivo, guardado y aprobación.
+ */
+async function registerInvoice(
+  deps: RegistrationDeps,
+  invoiceData: UblInvoice,
+  supplier: SupplierRef,
+  options: RegistrationOptions,
+): Promise<Result<InvoiceRef, DomainError>> {
+  if (await deps.invoices.exists(supplier.id, invoiceData.docCode, invoiceData.series, invoiceData.number)) {
+    return duplicateInvoice(`${invoiceData.series}-${invoiceData.number}`);
+  }
+  let expenseCategoryId: string | null = null;
+  if (options.expenseCategoryCode !== null) {
+    const category = await deps.directory.expenseCategoryByCode(options.expenseCategoryCode);
+    if (category === null) {
+      return err(
+        DomainError.validation('payables.expense_category_not_found', 'La categoría de gasto no existe', {
+          code: options.expenseCategoryCode,
+        }),
+      );
+    }
+    expenseCategoryId = category.id;
+  }
+
+  const order = await loadOrder(deps.directory, options, supplier.id);
+  if (!order.ok) return order;
+  const matches =
+    order.value === null
+      ? null
+      : matchInvoice({
+          lines: invoiceData.lines,
+          orderLines: order.value.lines,
+          sameCurrency: order.value.currency === invoiceData.currency,
+          explicit: new Map(options.lineMapping.map((m) => [m.lineNumber, m.purchaseOrderLineId])),
+          tolerance: await deps.directory.matchTolerance(invoiceData.issueDate),
+        });
+
+  const now = deps.clock.now();
+  const today = limaDate(now);
+  const detractionRule =
+    invoiceData.detraction === null
+      ? null
+      : await deps.directory.detractionRule(invoiceData.detraction.code, invoiceData.issueDate);
+  const detractionDueDate =
+    detractionRule === null
+      ? null
+      : await deps.directory.addBusinessDays(
+          lastDayOfMonth(today),
+          await deps.directory.detractionDepositBusinessDays(today),
+        );
+  const registered = SupplierInvoice.register({
+    ubl: invoiceData,
+    supplierId: supplier.id,
+    purchaseOrderId: order.value?.id ?? null,
+    matches,
+    exchangeRate:
+      invoiceData.currency === 'USD' ? await deps.directory.exchangeRate(invoiceData.issueDate) : null,
+    detractionRule,
+    detractionDueDate,
+    conformityDeadline:
+      invoiceData.docCode === '01' && invoiceData.paymentForm === 'credito'
+        ? await deps.directory.addBusinessDays(today, DISCONFORMITY_BUSINESS_DAYS)
+        : null,
+    notes: options.notes,
+    expenseCategoryId,
+    createdBy: options.staff.userId,
+    now,
+    newId: () => deps.ids.next(),
+  });
+  if (!registered.ok) return registered;
+  const invoice = registered.value;
+
+  let fileId: string | null = null;
+  if (options.file !== null) {
+    const retentionUntil = new Date(now);
+    retentionUntil.setUTCFullYear(retentionUntil.getUTCFullYear() + FISCAL_FILE_RETENTION_YEARS);
+    const stored = await deps.upload.execute({
+      originalName: options.file.originalName,
+      contentType: 'application/xml',
+      content: options.file.content,
+      classification: 'fiscal',
+      owner: { type: 'supplier_invoice', id: invoice.id },
+      uploadedBy: { type: 'user', id: options.staff.userId },
+      retentionUntil,
+    });
+    if (!stored.ok) return stored;
+    fileId = stored.value.id;
+  }
+
+  const outcome = await deps.invoices.create(invoice, fileId, orderSnapshot(invoice, order.value));
+  if (outcome !== 'created') {
+    // El XML queda sin factura: es fiscal y no se borra antes de su plazo (carrera poco probable).
+    if (outcome === 'duplicate') return duplicateInvoice(invoice.number);
+    return err(
+      DomainError.conflict(
+        'payables.order_changed',
+        'Otra factura de la misma OC se registró a la vez; reintenta',
+      ),
+    );
+  }
+  if (!invoice.needsApproval) return ok(refOf(invoice));
+  return requestInvoiceApproval(
+    { commandBus: deps.commandBus, invoices: deps.invoices },
+    invoice,
+    invoice.version,
+    {
+      supplierName: supplier.legalName,
+      orderNumber: order.value?.number ?? null,
+      staff: options.staff,
+    },
+  );
+}
+
 @CommandHandler(RegisterSupplierInvoiceCommand)
 export class RegisterSupplierInvoiceHandler implements ICommandHandler<
   RegisterSupplierInvoiceCommand,
   Result<InvoiceRef, DomainError>
 > {
   constructor(
-    @Inject(SUPPLIER_INVOICE_REPOSITORY) private readonly invoices: SupplierInvoiceRepository,
-    @Inject(PAYABLES_DIRECTORY) private readonly directory: PayablesDirectory,
-    private readonly upload: UploadFile,
-    private readonly commandBus: CommandBus,
-    @Inject(CLOCK) private readonly clock: Clock,
-    @Inject(ID_GENERATOR) private readonly ids: IdGenerator,
+    @Inject(SUPPLIER_INVOICE_REPOSITORY) readonly invoices: SupplierInvoiceRepository,
+    @Inject(PAYABLES_DIRECTORY) readonly directory: PayablesDirectory,
+    readonly upload: UploadFile,
+    readonly commandBus: CommandBus,
+    @Inject(CLOCK) readonly clock: Clock,
+    @Inject(ID_GENERATOR) readonly ids: IdGenerator,
   ) {}
 
   async execute(command: RegisterSupplierInvoiceCommand): Promise<Result<InvoiceRef, DomainError>> {
@@ -222,14 +407,7 @@ export class RegisterSupplierInvoiceHandler implements ICommandHandler<
     const invoiceData = ubl.value;
 
     const companyRuc = await this.directory.companyRuc();
-    if (companyRuc === null) {
-      return err(
-        DomainError.conflict(
-          'payables.company_missing',
-          'Faltan los datos de la empresa (RUC) en la configuración',
-        ),
-      );
-    }
+    if (companyRuc === null) return companyMissing();
     if (invoiceData.customerDocumentType !== '6' || invoiceData.customerDocumentNumber !== companyRuc) {
       return err(
         DomainError.businessRule('payables.not_addressed_to_us', 'La factura no está emitida a nuestro RUC', {
@@ -250,130 +428,76 @@ export class RegisterSupplierInvoiceHandler implements ICommandHandler<
         ),
       );
     }
-    if (supplier.status === 'prospect' || supplier.status === 'inactive') {
-      return err(
-        DomainError.businessRule('payables.supplier_not_active', 'El proveedor no está activo', {
-          status: supplier.status,
-        }),
-      );
-    }
-    if (
-      await this.invoices.exists(supplier.id, invoiceData.docCode, invoiceData.series, invoiceData.number)
-    ) {
-      return this.duplicate(`${invoiceData.series}-${invoiceData.number}`);
-    }
-
-    const order = await this.loadOrder(command, supplier.id);
-    if (!order.ok) return order;
-    const matches =
-      order.value === null
-        ? null
-        : matchInvoice({
-            lines: invoiceData.lines,
-            orderLines: order.value.lines,
-            sameCurrency: order.value.currency === invoiceData.currency,
-            explicit: new Map(command.lineMapping.map((m) => [m.lineNumber, m.purchaseOrderLineId])),
-            tolerance: await this.directory.matchTolerance(invoiceData.issueDate),
-          });
-
-    const now = this.clock.now();
-    const today = limaDate(now);
-    const detractionRule =
-      invoiceData.detraction === null
-        ? null
-        : await this.directory.detractionRule(invoiceData.detraction.code, invoiceData.issueDate);
-    const detractionDueDate =
-      detractionRule === null
-        ? null
-        : await this.directory.addBusinessDays(
-            lastDayOfMonth(today),
-            await this.directory.detractionDepositBusinessDays(today),
-          );
-    const registered = SupplierInvoice.register({
-      ubl: invoiceData,
-      supplierId: supplier.id,
-      purchaseOrderId: order.value?.id ?? null,
-      matches,
-      exchangeRate:
-        invoiceData.currency === 'USD' ? await this.directory.exchangeRate(invoiceData.issueDate) : null,
-      detractionRule,
-      detractionDueDate,
-      conformityDeadline:
-        invoiceData.paymentForm === 'credito'
-          ? await this.directory.addBusinessDays(today, DISCONFORMITY_BUSINESS_DAYS)
-          : null,
+    const active = supplierNotActive(supplier);
+    if (!active.ok) return active;
+    return registerInvoice(this, invoiceData, supplier, {
+      purchaseOrderId: command.purchaseOrderId,
+      lineMapping: command.lineMapping,
       notes: command.notes,
-      createdBy: command.staff.userId,
-      now,
-      newId: () => this.ids.next(),
+      expenseCategoryCode: command.expenseCategoryCode,
+      staff: command.staff,
+      file: command.file,
     });
-    if (!registered.ok) return registered;
-    const invoice = registered.value;
-
-    const retentionUntil = new Date(now);
-    retentionUntil.setUTCFullYear(retentionUntil.getUTCFullYear() + FISCAL_FILE_RETENTION_YEARS);
-    const stored = await this.upload.execute({
-      originalName: command.file.originalName,
-      contentType: 'application/xml',
-      content: command.file.content,
-      classification: 'fiscal',
-      owner: { type: 'supplier_invoice', id: invoice.id },
-      uploadedBy: { type: 'user', id: command.staff.userId },
-      retentionUntil,
-    });
-    if (!stored.ok) return stored;
-
-    const outcome = await this.invoices.create(invoice, stored.value.id, orderSnapshot(invoice, order.value));
-    if (outcome !== 'created') {
-      // El XML queda sin factura: es fiscal y no se borra antes de su plazo (carrera poco probable).
-      if (outcome === 'duplicate') return this.duplicate(invoice.number);
-      return err(
-        DomainError.conflict(
-          'payables.order_changed',
-          'Otra factura de la misma OC se registró a la vez; reintenta',
-        ),
-      );
-    }
-    if (!invoice.needsApproval) return ok(refOf(invoice));
-    return requestInvoiceApproval(
-      { commandBus: this.commandBus, invoices: this.invoices },
-      invoice,
-      invoice.version,
-      { supplierName: supplier.legalName, orderNumber: order.value?.number ?? null, staff: command.staff },
-    );
   }
+}
 
-  private duplicate(number: string) {
-    return err(DomainError.conflict('payables.invoice_exists', `La factura ${number} ya está registrada`));
-  }
+/**
+ * Comprobante de un proveedor del exterior (tipo 91, doc 20 §3), registrado a mano: sin XML ni
+ * IGV, con OC (match de 3 vías) o como gasto aprobado, y su cuenta por pagar.
+ */
+export class RegisterForeignSupplierInvoiceCommand {
+  constructor(
+    readonly supplierId: string,
+    readonly invoice: ForeignInvoiceInput,
+    readonly purchaseOrderId: string | null,
+    readonly lineMapping: readonly LineMappingInput[],
+    readonly expenseCategoryCode: string | null,
+    readonly notes: string | null,
+    readonly staff: AuthenticatedStaff,
+  ) {}
+}
 
-  private async loadOrder(
-    command: RegisterSupplierInvoiceCommand,
-    supplierId: string,
-  ): Promise<Result<OrderForMatch | null, DomainError>> {
-    if (command.purchaseOrderId === null) {
-      return command.lineMapping.length === 0
-        ? ok(null)
-        : err(DomainError.validation('payables.order_required', 'Indica la orden de compra de las líneas'));
+@CommandHandler(RegisterForeignSupplierInvoiceCommand)
+export class RegisterForeignSupplierInvoiceHandler implements ICommandHandler<
+  RegisterForeignSupplierInvoiceCommand,
+  Result<InvoiceRef, DomainError>
+> {
+  constructor(
+    @Inject(SUPPLIER_INVOICE_REPOSITORY) readonly invoices: SupplierInvoiceRepository,
+    @Inject(PAYABLES_DIRECTORY) readonly directory: PayablesDirectory,
+    readonly upload: UploadFile,
+    readonly commandBus: CommandBus,
+    @Inject(CLOCK) readonly clock: Clock,
+    @Inject(ID_GENERATOR) readonly ids: IdGenerator,
+  ) {}
+
+  async execute(command: RegisterForeignSupplierInvoiceCommand): Promise<Result<InvoiceRef, DomainError>> {
+    const companyRuc = await this.directory.companyRuc();
+    if (companyRuc === null) return companyMissing();
+    const supplier = await this.directory.supplierById(command.supplierId);
+    if (supplier === null) {
+      return err(DomainError.notFound('payables.supplier_not_found', 'El proveedor no existe'));
     }
-    const order = await this.directory.orderForMatch(command.purchaseOrderId);
-    if (order === null || order.supplierId !== supplierId) {
-      return err(
-        DomainError.businessRule('payables.order_mismatch', 'La orden de compra no es de este proveedor'),
-      );
-    }
-    if (!INVOICEABLE_ORDER.has(order.status)) {
+    if (supplier.country === 'PE') {
       return err(
         DomainError.businessRule(
-          'payables.order_not_invoiceable',
-          `La orden está en estado ${order.status}`,
-          {
-            status: order.status,
-          },
+          'payables.supplier_not_foreign',
+          'El proveedor es domiciliado: registra su factura desde el XML',
         ),
       );
     }
-    return ok(order);
+    const active = supplierNotActive(supplier);
+    if (!active.ok) return active;
+    const invoiceData = buildForeignInvoice(command.invoice, limaDate(this.clock.now()), companyRuc);
+    if (!invoiceData.ok) return invoiceData;
+    return registerInvoice(this, invoiceData.value, supplier, {
+      purchaseOrderId: command.purchaseOrderId,
+      lineMapping: command.lineMapping,
+      notes: command.notes,
+      expenseCategoryCode: command.expenseCategoryCode,
+      staff: command.staff,
+      file: null,
+    });
   }
 }
 

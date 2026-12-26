@@ -9,6 +9,7 @@ import {
   type OrderLineForMatch,
   toleranceFrom,
 } from './matching';
+import { buildForeignInvoice, FOREIGN_SERIES } from './foreign-invoice';
 import { lastDayOfMonth, type RegisterInput, SupplierInvoice } from './supplier-invoice';
 import { readUblInvoice, type UblInvoice } from './ubl-invoice';
 import { child, childrenNamed, decodeXml, parseXml, textAt } from './xml';
@@ -911,5 +912,66 @@ describe('decodeXml', () => {
       ok: false,
       error: { code: 'payables.invalid_xml' },
     });
+  });
+});
+
+describe('factura del exterior', () => {
+  const today = '2026-12-26' as Parameters<typeof buildForeignInvoice>[1];
+  const input = {
+    number: ' inv-42 ',
+    issueDate: '2026-12-10',
+    dueDate: null as string | null,
+    currency: 'USD',
+    lines: [
+      { description: 'Juguete A', quantity: '3', unitValue: '1.333333' },
+      { description: 'Juguete B', quantity: '0.5', unitValue: '10' },
+    ],
+  };
+  const code = (result: { ok: boolean; error?: { code: string } }) => (result.ok ? 'ok' : result.error!.code);
+
+  it('arma un comprobante 91 sin IGV, al contado o al crédito con una cuota', () => {
+    const cash = buildForeignInvoice(input, today, OUR_RUC);
+    expect(cash.ok && cash.value).toMatchObject({
+      docCode: '91',
+      series: FOREIGN_SERIES,
+      number: 'INV-42',
+      igvCents: 0,
+      unaffectedCents: 400 + 500,
+      payableCents: 900,
+      paymentForm: 'contado',
+      netPendingCents: null,
+      installments: [],
+      customerDocumentNumber: OUR_RUC,
+    });
+    expect(
+      cash.ok && cash.value.lines.map((line) => [line.lineExtensionCents, line.affectationCode]),
+    ).toEqual([
+      [400, '40'],
+      [500, '40'],
+    ]);
+    const credit = buildForeignInvoice({ ...input, dueDate: '2027-01-09' }, today, OUR_RUC);
+    expect(credit.ok && credit.value).toMatchObject({
+      paymentForm: 'credito',
+      netPendingCents: 900,
+      installments: [{ number: 1, amountCents: 900, dueDate: '2027-01-09' }],
+    });
+  });
+
+  it('valida número, fechas, moneda y líneas', () => {
+    const line = input.lines[0]!;
+    for (const bad of [
+      { ...input, number: '¿?' },
+      { ...input, issueDate: '2026-12-27' },
+      { ...input, issueDate: '2026-02-30' },
+      { ...input, dueDate: '2026-12-01' },
+      { ...input, currency: 'EUR' },
+      { ...input, lines: [] },
+      { ...input, lines: [{ ...line, description: ' ' }] },
+      { ...input, lines: [{ ...line, quantity: '0' }] },
+      { ...input, lines: [{ ...line, unitValue: '1.1234567' }] },
+      { ...input, lines: [{ ...line, quantity: '0.0001', unitValue: '0.000001' }] },
+    ]) {
+      expect(code(buildForeignInvoice(bad, today, OUR_RUC))).toBe('payables.invalid_foreign_invoice');
+    }
   });
 });

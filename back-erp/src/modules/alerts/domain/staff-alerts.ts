@@ -195,6 +195,14 @@ export const ERP_ALERT_RULES = [
     many: 'ventas o devoluciones de caja con pasos pendientes',
   },
   {
+    code: 'customs.pending_liquidation',
+    severity: 'warning',
+    permission: 'erp:customs.manage',
+    scope: 'shared',
+    one: 'expediente de importación recibido con gastos sin liquidar',
+    many: 'expedientes de importación recibidos con gastos sin liquidar',
+  },
+  {
     code: 'integration.outbox_parked',
     severity: 'critical',
     permission: 'erp:settings.manage',

@@ -192,6 +192,8 @@ export interface DocumentDetail extends DocumentSummary {
     readonly fromStatus: StockStatus | null;
     readonly toStatus: StockStatus | null;
     readonly unitCostCents: number | null;
+    /** Revaloración de costo: valor agregado a las unidades de la línea. */
+    readonly valueCents: number | null;
   }[];
   readonly movements: MovementRow[];
 }

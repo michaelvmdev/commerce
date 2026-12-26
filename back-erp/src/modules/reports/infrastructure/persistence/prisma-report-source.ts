@@ -299,7 +299,7 @@ export class PrismaReportSource implements ReportSource {
     };
   }
 
-  async purchaseTax(period: string): Promise<TaxBucket[]> {
+  async purchaseTax(period: string): Promise<{ buckets: TaxBucket[]; perceptionsCents: number }> {
     const rows = await this.prisma.$queryRaw<TaxRecord[]>`
       SELECT si.currency AS key, COUNT(*)::int AS documents,
              SUM(s.sign * ROUND(si.taxable_base_cents * s.rate))::bigint AS taxable_cents,
@@ -314,7 +314,21 @@ export class PrismaReportSource implements ReportSource {
        WHERE si.tax_period = ${period} AND si.status NOT IN ('draft', 'cancelled')
        GROUP BY si.currency
        ORDER BY si.currency`;
-    return rows.map(taxBucket);
+    // DAM pagadas en el mes: base = CIF en soles + ad valorem + ISC; IGV + IPM son crédito fiscal.
+    const [dam] = await this.prisma.$queryRaw<(TaxRecord & { perception_cents: bigint })[]>`
+      SELECT 'DAM' AS key, COUNT(*)::int AS documents,
+             COALESCE(SUM(ROUND((d.fob_usd_cents + d.freight_usd_cents + d.insurance_usd_cents) * d.exchange_rate)
+                          + d.ad_valorem_cents + d.isc_cents), 0)::bigint AS taxable_cents,
+             COALESCE(SUM(d.igv_cents + d.ipm_cents), 0)::bigint AS igv_cents,
+             COALESCE(SUM(d.fees_cents + d.other_cents), 0)::bigint AS other_cents,
+             COALESCE(SUM(d.total_cents - d.perception_cents), 0)::bigint AS total_cents,
+             0 AS pending,
+             COALESCE(SUM(d.perception_cents), 0)::bigint AS perception_cents
+        FROM customs_declarations d
+       WHERE d.status = 'paid' AND to_char(d.paid_on, 'YYYY-MM') = ${period}`;
+    const buckets = rows.map(taxBucket);
+    if (dam !== undefined && dam.documents > 0) buckets.push(taxBucket(dam));
+    return { buckets, perceptionsCents: Number(dam?.perception_cents ?? 0n) };
   }
 
   async losses(year: number): Promise<LossAggregate[]> {

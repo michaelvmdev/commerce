@@ -125,6 +125,8 @@ model SupplierInvoice {
   supplierReturns  SupplierReturn[]
   fixedAssets      FixedAsset[]
 
+  importCosts ImportCost[]
+
   @@unique([supplierId, sunatDocCode, series, number])
   @@index([status, matchStatus])
   @@index([taxPeriod])

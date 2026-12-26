@@ -207,6 +207,21 @@ const detraction = (overrides: Partial<ReconcilableEntity> = {}): ReconcilableEn
   ...overrides,
 });
 
+const declaration = (overrides: Partial<ReconcilableEntity> = {}): ReconcilableEntity => ({
+  type: 'customs_declaration',
+  id: 'dam-1',
+  label: 'DAM 118-2026-10-012345',
+  status: 'paid',
+  accountId: 'acc-1',
+  currency: 'PEN',
+  amountCents: 30_000,
+  feeCents: 0,
+  date: '2026-12-04',
+  keys: ['OP99887766', '118-2026-10-012345'],
+  reconciled: false,
+  ...overrides,
+});
+
 const mapOf = (...entities: ReconcilableEntity[]) =>
   new Map(entities.map((entity) => [entityKey(entity.type, entity.id), entity]));
 
@@ -328,6 +343,20 @@ describe('reglas de los documentos', () => {
     expect(fitsAccount(payment({ accountId: 'acc-2' }), line())).toBe(false);
     expect(fitsAccount(settlement(), line({ accountId: 'acc-2' }))).toBe(true);
     expect(fitsAccount(settlement({ currency: 'USD' }), line())).toBe(false);
+  });
+
+  it('la DAM pagada sale de su cuenta, como cargo, y se cruza sola por su número de operación', () => {
+    expect(isReady(declaration())).toBe(true);
+    expect(isReady(declaration({ status: 'registered' }))).toBe(false);
+    expect(fitsAccount(declaration(), line())).toBe(true);
+    expect(fitsAccount(declaration({ accountId: 'acc-2' }), line())).toBe(false);
+    const debit = line({ id: 'l-dam', amountCents: -30_000, description: 'PAGO SUNAT OP99887766' });
+    expect(autoMatch([debit], [declaration()])).toEqual([
+      expect.objectContaining({
+        lineId: 'l-dam',
+        matches: [expect.objectContaining({ type: 'customs_declaration', entityId: 'dam-1' })],
+      }),
+    ]);
   });
 
   it('busca las claves de 4 caracteres o más sin mirar símbolos', () => {

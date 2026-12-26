@@ -1,0 +1,174 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// customs — importaciones: expediente con sus órdenes de compra, DAM con sus tributos y
+// su pago, gastos de la importación y liquidación que revaloriza el inventario. Doc 20.
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Expediente de importación: las OC de un proveedor del exterior hacia un almacén.
+model ImportFile {
+  id                String    @id @default(uuid(7)) @db.Uuid
+  /// `IMP-000001`
+  number            String    @unique @db.VarChar(20)
+  supplierId        String    @map("supplier_id") @db.Uuid
+  warehouseId       String    @map("warehouse_id") @db.Uuid
+  /// Incoterms 2020 (`FOB`, `CIF`…).
+  incoterm          String?   @db.VarChar(3)
+  /// sea | air | land | courier
+  transportMode     String    @map("transport_mode") @db.VarChar(10)
+  /// BL, AWB o guía del courier.
+  transportDocument String?   @map("transport_document") @db.VarChar(40)
+  originCountry     String?   @map("origin_country") @db.Char(2)
+  expectedArrival   DateTime? @map("expected_arrival") @db.Date
+  /// open | liquidated | cancelled
+  status            String    @default("open") @db.VarChar(12)
+  notes             String?   @db.VarChar(500)
+  cancelledAt       DateTime? @map("cancelled_at") @db.Timestamptz(6)
+  cancelReason      String?   @map("cancel_reason") @db.VarChar(500)
+  createdByUserId   String    @map("created_by_user_id") @db.Uuid
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  version           Int       @default(0)
+
+  supplier     Supplier             @relation(fields: [supplierId], references: [id])
+  warehouse    Warehouse            @relation(fields: [warehouseId], references: [id])
+  orders       ImportFileOrder[]
+  declarations CustomsDeclaration[]
+  costs        ImportCost[]
+  liquidations ImportLiquidation[]
+
+  @@index([status, createdAt])
+  @@index([supplierId])
+  @@map("import_files")
+}
+
+/// Orden de compra del expediente (una OC está en un solo expediente).
+model ImportFileOrder {
+  importFileId    String @map("import_file_id") @db.Uuid
+  purchaseOrderId String @unique @map("purchase_order_id") @db.Uuid
+
+  importFile    ImportFile    @relation(fields: [importFileId], references: [id])
+  purchaseOrder PurchaseOrder @relation(fields: [purchaseOrderId], references: [id])
+
+  @@id([importFileId, purchaseOrderId])
+  @@map("import_file_orders")
+}
+
+/// DAM: tributos de la importación en soles y su pago en el banco.
+model CustomsDeclaration {
+  id                     String    @id @default(uuid(7)) @db.Uuid
+  importFileId           String    @map("import_file_id") @db.Uuid
+  /// `118-2026-10-012345` (aduana, año, régimen y correlativo).
+  number                 String    @unique @db.VarChar(20)
+  declaredOn             DateTime  @map("declared_on") @db.Date
+  customsAgentSupplierId String?   @map("customs_agent_supplier_id") @db.Uuid
+  exchangeRate           Decimal   @map("exchange_rate") @db.Decimal(12, 6)
+  /// Valores en dólares (céntimos), informativos: CIF = FOB + flete + seguro.
+  fobUsdCents            BigInt    @map("fob_usd_cents")
+  freightUsdCents        BigInt    @default(0) @map("freight_usd_cents")
+  insuranceUsdCents      BigInt    @default(0) @map("insurance_usd_cents")
+  /// Tributos liquidados por la aduana, en soles (céntimos).
+  adValoremCents         BigInt    @default(0) @map("ad_valorem_cents")
+  iscCents               BigInt    @default(0) @map("isc_cents")
+  igvCents               BigInt    @default(0) @map("igv_cents")
+  ipmCents               BigInt    @default(0) @map("ipm_cents")
+  perceptionCents        BigInt    @default(0) @map("perception_cents")
+  feesCents              BigInt    @default(0) @map("fees_cents")
+  otherCents             BigInt    @default(0) @map("other_cents")
+  totalCents             BigInt    @map("total_cents")
+  /// registered | paid
+  status                 String    @default("registered") @db.VarChar(12)
+  paidOn                 DateTime? @map("paid_on") @db.Date
+  companyBankAccountId   String?   @map("company_bank_account_id") @db.Uuid
+  operationNumber        String?   @map("operation_number") @db.VarChar(40)
+  paidByUserId           String?   @map("paid_by_user_id") @db.Uuid
+  createdByUserId        String    @map("created_by_user_id") @db.Uuid
+  createdAt              DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  version                Int       @default(0)
+
+  importFile         ImportFile          @relation(fields: [importFileId], references: [id])
+  customsAgent       Supplier?           @relation("CustomsAgent", fields: [customsAgentSupplierId], references: [id])
+  companyBankAccount CompanyBankAccount? @relation(fields: [companyBankAccountId], references: [id])
+  costs              ImportCost[]
+
+  @@index([importFileId])
+  @@index([status, paidOn])
+  @@map("customs_declarations")
+}
+
+/// Gasto de la importación que se reparte en el costo de los productos.
+model ImportCost {
+  id                   String   @id @default(uuid(7)) @db.Uuid
+  importFileId         String   @map("import_file_id") @db.Uuid
+  /// freight | insurance | customs_duties | customs_agent | storage | local_transport | other
+  concept              String   @db.VarChar(20)
+  description          String   @db.VarChar(200)
+  supplierInvoiceId    String?  @map("supplier_invoice_id") @db.Uuid
+  customsDeclarationId String?  @map("customs_declaration_id") @db.Uuid
+  currency             String   @db.Char(3)
+  /// Sin IGV, en la moneda del documento.
+  amountCents          BigInt   @map("amount_cents")
+  exchangeRate         Decimal? @map("exchange_rate") @db.Decimal(12, 6)
+  amountPenCents       BigInt   @map("amount_pen_cents")
+  /// value | weight | quantity
+  basis                String   @db.VarChar(10)
+  liquidationId        String?  @map("liquidation_id") @db.Uuid
+  createdByUserId      String   @map("created_by_user_id") @db.Uuid
+  createdAt            DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  importFile         ImportFile          @relation(fields: [importFileId], references: [id])
+  supplierInvoice    SupplierInvoice?    @relation(fields: [supplierInvoiceId], references: [id])
+  customsDeclaration CustomsDeclaration? @relation(fields: [customsDeclarationId], references: [id])
+  liquidation        ImportLiquidation?  @relation(fields: [liquidationId], references: [id])
+
+  @@unique([customsDeclarationId], where: raw("customs_declaration_id IS NOT NULL"), map: "import_costs_declaration_key")
+  @@index([importFileId])
+  @@index([supplierInvoiceId])
+  @@index([customsDeclarationId])
+  @@map("import_costs")
+}
+
+/// Liquidación de importación: reparto de los gastos y revaloración del inventario. Inmutable.
+model ImportLiquidation {
+  id                  String   @id @default(uuid(7)) @db.Uuid
+  /// `LIQ-000001`
+  number              String   @unique @db.VarChar(20)
+  importFileId        String   @map("import_file_id") @db.Uuid
+  /// 1 la principal; 2 en adelante, complementarias.
+  sequence            Int
+  inventoryDocumentId String   @unique @map("inventory_document_id") @db.Uuid
+  totalCents          BigInt   @map("total_cents")
+  inventoryCents      BigInt   @map("inventory_cents")
+  costOfSalesCents    BigInt   @map("cost_of_sales_cents")
+  createdByUserId     String   @map("created_by_user_id") @db.Uuid
+  createdAt           DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  importFile        ImportFile              @relation(fields: [importFileId], references: [id])
+  inventoryDocument InventoryDocument       @relation(fields: [inventoryDocumentId], references: [id])
+  lines             ImportLiquidationLine[]
+  costs             ImportCost[]
+
+  @@unique([importFileId, sequence])
+  @@map("import_liquidations")
+}
+
+/// Lo asignado a un SKU en una liquidación, con su base de reparto.
+model ImportLiquidationLine {
+  id               String  @id @default(uuid(7)) @db.Uuid
+  liquidationId    String  @map("liquidation_id") @db.Uuid
+  variantId        String  @map("variant_id") @db.Uuid
+  /// Unidades base recibidas en el expediente.
+  quantity         Int
+  /// Valor de lo recibido en soles (céntimos, sin IGV) y peso total en gramos.
+  valueCents       BigInt  @map("value_cents")
+  weightGrams      BigInt? @map("weight_grams")
+  allocatedCents   BigInt  @map("allocated_cents")
+  inventoryCents   BigInt  @map("inventory_cents")
+  costOfSalesCents BigInt  @map("cost_of_sales_cents")
+  /// Lo asignado de cada gasto: `[{ "costId": "…", "cents": 123 }]`.
+  allocations      Json
+
+  liquidation ImportLiquidation @relation(fields: [liquidationId], references: [id])
+  variant     Variant           @relation(fields: [variantId], references: [id])
+
+  @@unique([liquidationId, variantId])
+  @@map("import_liquidation_lines")
+}

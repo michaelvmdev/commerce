@@ -408,7 +408,7 @@ El ERP no será (por ahora) un sistema contable completo. Pero cada documento de
 | # | Tema | Decisión |
 |---|------|---------------|
 | 1 | Alcance del MVP de compras (fase 4 — operación interna) | Proveedores, OC con aprobación por monto, recepción, registro de facturas con match de 3 vías, cuentas por pagar con cuotas, pagos registrados, detracciones y validación de bancarización |
-| 2 | Para después | Solicitudes, cotizaciones, archivo de pagos masivos, conciliación SIRE automática, importaciones, asientos contables |
+| 2 | Para después | Solicitudes, cotizaciones, archivo de pagos masivos, conciliación SIRE automática, importaciones (hechas en la fase 6: doc 20), asientos contables |
 | 3 | Ingreso de facturas | Importar **XML** (no tipear) y validar en SUNAT |
 | 4 | Tolerancias del match | Cantidad exacta; precio ±1 % o S/ 1 por línea |
 | 5 | Aprobaciones | OC: < S/ 5 000 `manager`, ≥ S/ 5 000 `admin`. Pagos: siempre control dual |

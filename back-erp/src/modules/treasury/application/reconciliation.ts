@@ -12,6 +12,7 @@ import {
   type EntityMatchType,
   type LineState,
   type MatchInput,
+  ENTITY_MATCH_TYPES,
   type NewStatement,
   planReconciliation,
   type PreviousStatement,
@@ -182,8 +183,7 @@ async function apply(
 const refsOf = (lines: readonly { type: string; entityId: string | null }[]) =>
   lines
     .filter(
-      (match) =>
-        match.entityId !== null && ['supplier_payment', 'psp_settlement', 'detraction'].includes(match.type),
+      (match) => match.entityId !== null && (ENTITY_MATCH_TYPES as readonly string[]).includes(match.type),
     )
     .map((match) => ({ type: match.type as EntityMatchType, id: match.entityId! }));
 

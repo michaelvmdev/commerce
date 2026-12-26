@@ -8421,6 +8421,707 @@ describe('ERP API (e2e con PostgreSQL real)', () => {
     });
   });
 
+  describe('importaciones (expediente, DAM pagada y conciliada, liquidación que revaloriza el stock, doc 20)', () => {
+    const prisma = () => app.get(PrismaService);
+    const admin = () => ({ Authorization: `Bearer ${adminToken}` });
+    let managerToken = '';
+    const manager = () => ({ Authorization: `Bearer ${managerToken}` });
+    const today = () => limaDate(new Date());
+    let supplierId = '';
+    let variantId = '';
+    let warehouseId = '';
+    let orderId = '';
+    let orderLineId = '';
+    let fileId = '';
+    let declarationId = '';
+    let bankAccountId = '';
+    let freightInvoiceId = '';
+    let liquidationId = '';
+
+    async function eventually<T>(read: () => Promise<T>, done: (value: T) => boolean): Promise<T> {
+      for (let attempt = 0; attempt < 50; attempt += 1) {
+        const value = await read();
+        if (done(value)) return value;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      return read();
+    }
+    const fileOf = async () =>
+      (await http().get(`/api/v1/customs/files/${fileId}`).set(admin()).expect(200)).body;
+    const orderOf = async () =>
+      (await http().get(`/api/v1/purchasing/orders/${orderId}`).set(admin()).expect(200)).body;
+    const approve = async (requestId: string) =>
+      http()
+        .post(`/api/v1/approvals/requests/${requestId}/approve`)
+        .set(manager())
+        .send({ version: 0 })
+        .expect(200);
+
+    it('compra al exterior: proveedor extranjero, OC en dólares FOB aprobada y enviada', async () => {
+      managerToken = (
+        await http()
+          .post('/api/v1/auth/login')
+          .send({
+            email: 'gerente@empresa.pe',
+            password: 'el condor pasa por el valle',
+          })
+          .expect(200)
+      ).body.accessToken;
+      await prisma().exchangeRate.upsert({
+        where: {
+          date_currency_source: {
+            date: new Date(`${today()}T00:00:00Z`),
+            currency: 'USD',
+            source: 'sunat',
+          },
+        },
+        create: {
+          date: new Date(`${today()}T00:00:00Z`),
+          currency: 'USD',
+          source: 'sunat',
+          buy: '3.740000',
+          sell: '3.750000',
+        },
+        update: { buy: '3.740000', sell: '3.750000' },
+      });
+      const supplier = await http()
+        .post('/api/v1/purchasing/suppliers')
+        .set(admin())
+        .send({
+          documentType: 'foreign_tax_id',
+          documentNumber: '91440300MA5IMP01',
+          legalName: 'Shenzhen Toys Co. Ltd.',
+          kind: 'non_domiciled',
+          country: 'CN',
+          currency: 'USD',
+        })
+        .expect(201);
+      supplierId = supplier.body.id;
+      await http()
+        .put(`/api/v1/purchasing/suppliers/${supplierId}/status`)
+        .set(admin())
+        .send({ version: 0, status: 'active' })
+        .expect(200);
+      const product = await http()
+        .post('/api/v1/products')
+        .set(admin())
+        .send({
+          name: 'Peluche importado',
+          kind: 'simple',
+          variants: [{ sku: 'IMP-PELUCHE-1' }],
+        })
+        .expect(201);
+      variantId = product.body.variantIds[0];
+      const warehouses = await http().get('/api/v1/inventory/warehouses').set(admin()).expect(200);
+      warehouseId = warehouses.body.find((w: { code: string }) => w.code === 'ALM01').id;
+
+      await http()
+        .post('/api/v1/purchasing/orders')
+        .set(admin())
+        .send({
+          supplierId,
+          warehouseId,
+          incoterm: 'XYZ',
+          lines: [{ variantId, quantity: 1, unitPrice: '1' }],
+        })
+        .expect(422);
+      const created = await http()
+        .post('/api/v1/purchasing/orders')
+        .set(admin())
+        .send({
+          supplierId,
+          warehouseId,
+          currency: 'USD',
+          exchangeRate: '3.75',
+          incoterm: 'FOB',
+          lines: [{ variantId, quantity: 10, unitPrice: '10', taxCategory: 'inafecto' }],
+        })
+        .expect(201);
+      orderId = created.body.id;
+      const draft = await orderOf();
+      expect(draft).toMatchObject({
+        currency: 'USD',
+        incoterm: 'FOB',
+        totalCents: 10_000,
+      });
+      orderLineId = draft.lines[0].id;
+      await http()
+        .post(`/api/v1/purchasing/orders/${orderId}/submit`)
+        .set(admin())
+        .send({ version: 0 })
+        .expect(200);
+      await approve((await orderOf()).approval.requestId);
+      await eventually(orderOf, (body) => body.status === 'approved');
+      await http()
+        .post(`/api/v1/purchasing/orders/${orderId}/send`)
+        .set(admin())
+        .send({ version: 2 })
+        .expect(200);
+    });
+
+    it('abre el expediente con la OC, que no puede estar en otro, y toma su incoterm', async () => {
+      const opened = await http()
+        .post('/api/v1/customs/files')
+        .set(admin())
+        .send({
+          supplierId,
+          purchaseOrderIds: [orderId],
+          transportMode: 'sea',
+          transportDocument: 'MAEU123456789',
+        })
+        .expect(201);
+      expect(opened.body).toMatchObject({
+        number: expect.stringMatching(/^IMP-\d{6}$/),
+        status: 'open',
+        version: 0,
+      });
+      fileId = opened.body.id;
+      const other = await http()
+        .post('/api/v1/customs/files')
+        .set(admin())
+        .send({ supplierId, purchaseOrderIds: [orderId], transportMode: 'air' })
+        .expect(422);
+      expect(other.body.code).toBe('customs.order_in_other_file');
+      const file = await fileOf();
+      expect(file).toMatchObject({
+        incoterm: 'FOB',
+        warehouse: { id: warehouseId, code: 'ALM01' },
+        orders: [{ id: orderId, incoterm: 'FOB' }],
+        ordersClosed: false,
+      });
+      const list = await http().get('/api/v1/customs/files?q=MAEU123').set(admin()).expect(200);
+      expect(list.body).toMatchObject({
+        total: 1,
+        items: [{ id: fileId, orders: 1 }],
+      });
+      await http().get('/api/v1/customs/files').set(manager()).expect(200);
+    });
+
+    it('registra la DAM con sus derechos como gasto y las facturas del exterior', async () => {
+      const dam = await http()
+        .post(`/api/v1/customs/files/${fileId}/declarations`)
+        .set(admin())
+        .send({
+          number: '118-2026-10-990001',
+          declaredOn: today(),
+          exchangeRate: '3.75',
+          fobUsdCents: 10_000,
+          freightUsdCents: 2_000,
+          insuranceUsdCents: 100,
+          adValoremCents: 2_500,
+          igvCents: 7_500,
+          ipmCents: 940,
+          perceptionCents: 3_000,
+          feesCents: 1_000,
+        })
+        .expect(201);
+      expect(dam.body).toMatchObject({
+        status: 'registered',
+        totalCents: 14_940,
+        dutyCostId: expect.any(String),
+      });
+      declarationId = dam.body.id;
+
+      const goods = await http()
+        .post('/api/v1/payables/invoices/foreign')
+        .set(admin())
+        .send({
+          supplierId,
+          number: 'ci-2026-001',
+          issueDate: today(),
+          currency: 'USD',
+          purchaseOrderId: orderId,
+          lineMapping: [{ lineNumber: 1, purchaseOrderLineId: orderLineId }],
+          lines: [{ description: 'Peluche', quantity: '10', unitValue: '10' }],
+        })
+        .expect(201);
+      expect(goods.body).toMatchObject({ number: 'EXT-CI-2026-001' });
+      const freight = await http()
+        .post('/api/v1/payables/invoices/foreign')
+        .set(admin())
+        .send({
+          supplierId,
+          number: 'FRT-77',
+          issueDate: today(),
+          currency: 'USD',
+          expenseCategoryCode: 'import_freight',
+          lines: [{ description: 'Ocean freight', quantity: '1', unitValue: '20' }],
+        })
+        .expect(201);
+      expect(freight.body).toMatchObject({
+        matchStatus: 'not_required',
+        approval: 'pending',
+      });
+      freightInvoiceId = freight.body.id;
+      const row = await prisma().supplierInvoice.findUniqueOrThrow({
+        where: { id: freightInvoiceId },
+      });
+      expect(row).toMatchObject({
+        docType: 'non_domiciled',
+        series: 'EXT',
+        igvCents: 0n,
+      });
+      const request = await prisma().approvalRequest.findFirstOrThrow({
+        where: { documentType: 'supplier_invoice', documentId: freightInvoiceId },
+      });
+      await approve(request.id);
+
+      const domestic = await prisma().supplier.findFirstOrThrow({
+        where: { country: 'PE', status: 'active' },
+      });
+      const notForeign = await http()
+        .post('/api/v1/payables/invoices/foreign')
+        .set(admin())
+        .send({
+          supplierId: domestic.id,
+          number: 'X-1',
+          issueDate: today(),
+          currency: 'PEN',
+          lines: [{ description: 'Algo', quantity: '1', unitValue: '1' }],
+        })
+        .expect(422);
+      expect(notForeign.body.code).toBe('payables.supplier_not_foreign');
+
+      const tooMuch = await http()
+        .post(`/api/v1/customs/files/${fileId}/costs`)
+        .set(admin())
+        .send({
+          supplierInvoiceId: freightInvoiceId,
+          concept: 'freight',
+          description: 'Flete Shanghái-Callao',
+          basis: 'value',
+          amountCents: 2_001,
+        })
+        .expect(422);
+      expect(tooMuch.body.code).toBe('customs.amount_exceeds_invoice');
+      const cost = await http()
+        .post(`/api/v1/customs/files/${fileId}/costs`)
+        .set(admin())
+        .send({
+          supplierInvoiceId: freightInvoiceId,
+          concept: 'freight',
+          description: 'Flete Shanghái-Callao',
+          basis: 'value',
+        })
+        .expect(201);
+      expect(cost.body).toMatchObject({
+        currency: 'USD',
+        amountCents: 2_000,
+        amountPenCents: 7_500,
+      });
+      const file = await fileOf();
+      expect(file.pendingCostsCents).toBe(3_500 + 7_500);
+      expect(file.costs.map((c: { concept: string }) => c.concept).sort()).toEqual([
+        'customs_duties',
+        'freight',
+      ]);
+    });
+
+    it('no liquida hasta recibir todo; avisa lo recibido sin liquidar', async () => {
+      const early = await http()
+        .post(`/api/v1/customs/files/${fileId}/liquidations`)
+        .set(admin())
+        .send({ version: 0 })
+        .expect(422);
+      expect(early.body.code).toBe('customs.orders_not_received');
+      await http()
+        .post(`/api/v1/purchasing/orders/${orderId}/receipts`)
+        .set(admin())
+        .send({
+          version: (await orderOf()).version,
+          supplierGuideSeries: 'T001',
+          supplierGuideNumber: '9001',
+          lines: [{ orderLineId, quantityReceived: 10 }],
+        })
+        .expect(201);
+      const valuation = await prisma().stockValuation.findUniqueOrThrow({
+        where: { variantId },
+      });
+      expect([Number(valuation.quantity), valuation.totalValueCents]).toEqual([10, 37_500n]);
+      expect((await fileOf()).ordersClosed).toBe(true);
+      const alerts = await http().get('/api/v1/staff-alerts').set(admin()).expect(200);
+      expect(alerts.body.alerts).toContainEqual(
+        expect.objectContaining({
+          code: 'customs.pending_liquidation',
+          count: 1,
+        }),
+      );
+
+      // Se pierden 4 unidades antes de liquidar: esa parte del costo va al costo de ventas.
+      const shrinkage = await http()
+        .post('/api/v1/inventory/documents')
+        .set(admin())
+        .send({
+          type: 'shrinkage',
+          warehouseId,
+          reason: 'Merma en almacén',
+          lines: [{ variantId, quantity: 4 }],
+        })
+        .expect(201);
+      await approve(shrinkage.body.approvalRequestId);
+      await eventually(
+        () => prisma().stockValuation.findUniqueOrThrow({ where: { variantId } }),
+        (row) => Number(row.quantity) === 6,
+      );
+    });
+
+    it('liquida: reparte los gastos, revaloriza lo que queda y manda el resto al costo de ventas', async () => {
+      const liquidated = await http()
+        .post(`/api/v1/customs/files/${fileId}/liquidations`)
+        .set(admin())
+        .send({ version: 0 })
+        .expect(201);
+      expect(liquidated.body).toMatchObject({
+        number: expect.stringMatching(/^LIQ-\d{6}$/),
+        sequence: 1,
+        totalCents: 11_000,
+        inventoryCents: 6_600,
+        costOfSalesCents: 4_400,
+      });
+      liquidationId = liquidated.body.id;
+      const valuation = await prisma().stockValuation.findUniqueOrThrow({
+        where: { variantId },
+      });
+      expect([Number(valuation.quantity), valuation.totalValueCents]).toEqual([6, 22_500n + 6_600n]);
+      const document = await prisma().inventoryDocument.findUniqueOrThrow({
+        where: { id: liquidated.body.inventoryDocumentId },
+        include: { lines: true },
+      });
+      expect(document).toMatchObject({
+        type: 'cost_revaluation',
+        status: 'posted',
+      });
+      expect(document.lines[0]).toMatchObject({
+        direction: 'none',
+        valueCents: 11_000n,
+      });
+
+      const detail = await http()
+        .get(`/api/v1/customs/liquidations/${liquidationId}`)
+        .set(admin())
+        .expect(200);
+      expect(detail.body.lines).toEqual([
+        expect.objectContaining({
+          sku: 'IMP-PELUCHE-1',
+          quantity: 10,
+          valueCents: 37_500,
+          allocatedCents: 11_000,
+          inventoryCents: 6_600,
+          costOfSalesCents: 4_400,
+          unitAddedCents: 1_100,
+        }),
+      ]);
+      const file = await fileOf();
+      expect(file).toMatchObject({
+        status: 'liquidated',
+        pendingCostsCents: 0,
+        liquidatedCents: 11_000,
+      });
+      const again = await http()
+        .post(`/api/v1/customs/files/${fileId}/liquidations`)
+        .set(admin())
+        .send({ version: file.version })
+        .expect(422);
+      expect(again.body.code).toBe('customs.nothing_to_liquidate');
+      const removed = await http()
+        .delete(`/api/v1/customs/files/${fileId}/costs/${file.costs[0].id}`)
+        .set(admin())
+        .expect(409);
+      expect(removed.body.code).toBe('customs.cost_liquidated');
+      const notes = await http()
+        .put(`/api/v1/customs/files/${fileId}`)
+        .set(admin())
+        .send({
+          version: file.version,
+          transportMode: 'sea',
+          notes: 'Llegó completo',
+        })
+        .expect(200);
+      expect(notes.body.status).toBe('liquidated');
+      const alerts = await http().get('/api/v1/staff-alerts').set(admin()).expect(200);
+      expect(alerts.body.alerts.map((a: { code: string }) => a.code)).not.toContain(
+        'customs.pending_liquidation',
+      );
+    });
+
+    it('paga la DAM, la concilia con el banco y la contabiliza con el crédito fiscal y la percepción', async () => {
+      const account = await http()
+        .post('/api/v1/treasury/bank-accounts')
+        .set(admin())
+        .send({
+          bankName: 'BCP',
+          kind: 'current',
+          currency: 'PEN',
+          accountNumber: '191-9900112-0-77',
+          accountingAccount: '1041',
+        })
+        .expect(201);
+      bankAccountId = account.body.id;
+      const pay = (operationNumber: string) =>
+        http().post(`/api/v1/customs/declarations/${declarationId}/payment`).set(admin()).send({
+          version: 0,
+          paidOn: today(),
+          companyBankAccountId: bankAccountId,
+          operationNumber,
+        });
+      expect((await pay(' ')).status).toBe(422);
+      const paid = await pay('OP77001122');
+      expect(paid.status).toBe(200);
+      expect(paid.body).toMatchObject({ status: 'paid', version: 1 });
+      const deleted = await http()
+        .delete(`/api/v1/customs/declarations/${declarationId}`)
+        .set(admin())
+        .expect(409);
+      expect(deleted.body.code).toBe('customs.declaration_paid');
+
+      const imported = await http()
+        .post(`/api/v1/treasury/bank-accounts/${bankAccountId}/statements`)
+        .set(admin())
+        .send({
+          periodFrom: today(),
+          periodTo: today(),
+          openingBalanceCents: 100_000,
+          closingBalanceCents: 100_000 - 14_940,
+          lines: [
+            {
+              date: today(),
+              description: 'PAGO SUNAT ADUANAS OP77001122',
+              amountCents: -14_940,
+            },
+          ],
+        })
+        .expect(201);
+      expect(imported.body).toMatchObject({ lines: 1, autoReconciled: 1 });
+      expect((await fileOf()).declarations[0]).toMatchObject({
+        status: 'paid',
+        reconciled: true,
+        operationNumber: 'OP77001122',
+      });
+
+      await http().post('/api/v1/accounting/generation').set(admin()).expect(200);
+      const dam = await prisma().journalEntry.findFirstOrThrow({
+        where: {
+          sourceType: 'customs_declaration',
+          sourceId: declarationId,
+          status: 'posted',
+        },
+        include: { lines: { orderBy: { lineNumber: 'asc' } } },
+      });
+      expect(dam.lines.map((l) => [l.accountCode, Number(l.debitCents), Number(l.creditCents)])).toEqual([
+        ['60913', 3_500, 0],
+        ['40111', 8_440, 0],
+        ['40113', 3_000, 0],
+        ['1041', 0, 14_940],
+      ]);
+      const revaluation = await prisma().journalEntry.findFirstOrThrow({
+        where: {
+          sourceType: 'inventory_document',
+          postingRule: { code: 'inventory-cost-revaluation' },
+        },
+        include: { lines: { orderBy: { lineNumber: 'asc' } } },
+      });
+      expect(
+        revaluation.lines.map((l) => [l.accountCode, Number(l.debitCents), Number(l.creditCents)]),
+      ).toEqual([
+        ['2011', 6_600, 0],
+        ['6911', 4_400, 0],
+        ['6111', 0, 11_000],
+      ]);
+
+      const igv = await http()
+        .get(`/api/v1/reports/igv?period=${today().slice(0, 7)}`)
+        .set(admin())
+        .expect(200);
+      expect(igv.body.purchases).toContainEqual(
+        expect.objectContaining({ key: 'DAM', documents: 1, igvCents: 8_440 }),
+      );
+      expect(igv.body.importPerceptionsCents).toBe(3_000);
+    });
+
+    it('corrige un expediente abierto: cambia sus OC, borra la DAM, quita gastos y lo anula liberando las OC', async () => {
+      const secondOrder = await http()
+        .post('/api/v1/purchasing/orders')
+        .set(admin())
+        .send({
+          supplierId,
+          warehouseId,
+          currency: 'USD',
+          exchangeRate: '3.75',
+          lines: [{ variantId, quantity: 2, unitPrice: '10', taxCategory: 'inafecto' }],
+        })
+        .expect(201);
+      const secondId = secondOrder.body.id;
+      const second = async () =>
+        (await http().get(`/api/v1/purchasing/orders/${secondId}`).set(admin()).expect(200)).body;
+      await http()
+        .post(`/api/v1/purchasing/orders/${secondId}/submit`)
+        .set(admin())
+        .send({ version: 0 })
+        .expect(200);
+      await approve((await second()).approval.requestId);
+      await eventually(second, (body) => body.status === 'approved');
+
+      const taken = await http()
+        .post('/api/v1/customs/files')
+        .set(admin())
+        .send({
+          supplierId,
+          purchaseOrderIds: [orderId, secondId],
+          transportMode: 'air',
+        })
+        .expect(422);
+      expect(taken.body.code).toBe('customs.order_in_other_file');
+      const opened = await http()
+        .post('/api/v1/customs/files')
+        .set(admin())
+        .send({
+          supplierId,
+          purchaseOrderIds: [secondId],
+          transportMode: 'courier',
+          originCountry: 'cn',
+        })
+        .expect(201);
+      const otherFileId = opened.body.id;
+      const otherFile = async () =>
+        (await http().get(`/api/v1/customs/files/${otherFileId}`).set(admin()).expect(200)).body;
+      const updated = await http()
+        .put(`/api/v1/customs/files/${otherFileId}`)
+        .set(admin())
+        .send({
+          version: 0,
+          transportMode: 'air',
+          purchaseOrderIds: [secondId],
+          expectedArrival: '2027-03-01',
+        })
+        .expect(200);
+      expect(updated.body.version).toBe(1);
+      const stale = await http()
+        .put(`/api/v1/customs/files/${otherFileId}`)
+        .set(admin())
+        .send({ version: 0, transportMode: 'air' })
+        .expect(409);
+      expect(stale.body.code).toBe('customs.version_mismatch');
+
+      const damBody = {
+        number: '118-2026-10-990002',
+        declaredOn: today(),
+        exchangeRate: '3.75',
+        fobUsdCents: 2_000,
+        adValoremCents: 300,
+        igvCents: 1_500,
+      };
+      const declaration = await http()
+        .post(`/api/v1/customs/files/${otherFileId}/declarations`)
+        .set(admin())
+        .send(damBody)
+        .expect(201);
+      const duplicate = await http()
+        .post(`/api/v1/customs/files/${otherFileId}/declarations`)
+        .set(admin())
+        .send(damBody)
+        .expect(409);
+      expect(duplicate.body.code).toBe('customs.declaration_exists');
+      const fromDeclaration = await http()
+        .delete(`/api/v1/customs/files/${otherFileId}/costs/${declaration.body.dutyCostId}`)
+        .set(admin())
+        .expect(422);
+      expect(fromDeclaration.body.code).toBe('customs.cost_from_declaration');
+      await http().delete(`/api/v1/customs/declarations/${declaration.body.id}`).set(admin()).expect(204);
+      await http().delete(`/api/v1/customs/declarations/${declaration.body.id}`).set(admin()).expect(404);
+      await http().delete('/api/v1/customs/declarations/no-es-un-id').set(admin()).expect(404);
+      expect((await otherFile()).declarations).toEqual([]);
+
+      const insurance = await http()
+        .post('/api/v1/payables/invoices/foreign')
+        .set(admin())
+        .send({
+          supplierId,
+          number: 'INS-5',
+          issueDate: today(),
+          currency: 'PEN',
+          expenseCategoryCode: 'import_insurance',
+          lines: [{ description: 'Seguro de carga', quantity: '1', unitValue: '15' }],
+        })
+        .expect(201);
+      const missingInvoice = await http()
+        .post(`/api/v1/customs/files/${otherFileId}/costs`)
+        .set(admin())
+        .send({
+          supplierInvoiceId: '0193a1b2-c3d4-7e5f-8a6b-00000000ffff',
+          concept: 'insurance',
+          description: 'Seguro',
+          basis: 'quantity',
+        })
+        .expect(404);
+      expect(missingInvoice.body.code).toBe('customs.invoice_not_found');
+      const insuranceCost = await http()
+        .post(`/api/v1/customs/files/${otherFileId}/costs`)
+        .set(admin())
+        .send({
+          supplierInvoiceId: insurance.body.id,
+          concept: 'insurance',
+          description: 'Seguro de carga',
+          basis: 'quantity',
+          amountCents: 1_000,
+        })
+        .expect(201);
+      expect(insuranceCost.body).toMatchObject({
+        currency: 'PEN',
+        amountPenCents: 1_000,
+        exchangeRate: null,
+      });
+      await http()
+        .delete(`/api/v1/customs/files/${otherFileId}/costs/${insuranceCost.body.id}`)
+        .set(admin())
+        .expect(204);
+      await http()
+        .delete(`/api/v1/customs/files/${otherFileId}/costs/${insuranceCost.body.id}`)
+        .set(admin())
+        .expect(404);
+
+      const wrongVersion = await http()
+        .post(`/api/v1/customs/files/${otherFileId}/liquidations`)
+        .set(admin())
+        .send({ version: 0 })
+        .expect(409);
+      expect(wrongVersion.body.code).toBe('customs.version_mismatch');
+      await http()
+        .post('/api/v1/customs/files/no-es-un-id/liquidations')
+        .set(admin())
+        .send({ version: 0 })
+        .expect(404);
+      await http()
+        .post('/api/v1/customs/files/0193a1b2-c3d4-7e5f-8a6b-00000000ffff/liquidations')
+        .set(admin())
+        .send({ version: 0 })
+        .expect(404);
+      await http().get('/api/v1/customs/files/no-es-un-id').set(admin()).expect(404);
+      await http().get('/api/v1/customs/liquidations/no-es-un-id').set(admin()).expect(404);
+
+      const cancelled = await http()
+        .post(`/api/v1/customs/files/${otherFileId}/cancel`)
+        .set(admin())
+        .send({ version: 1, reason: 'El proveedor no embarcó' })
+        .expect(200);
+      expect(cancelled.body.status).toBe('cancelled');
+      expect(await otherFile()).toMatchObject({
+        status: 'cancelled',
+        orders: [],
+        cancelReason: 'El proveedor no embarcó',
+      });
+      const byStatus = await http()
+        .get(`/api/v1/customs/files?status=cancelled&supplierId=${supplierId}`)
+        .set(admin())
+        .expect(200);
+      expect(byStatus.body.items.map((item: { id: string }) => item.id)).toEqual([otherFileId]);
+      const reopened = await http()
+        .post('/api/v1/customs/files')
+        .set(admin())
+        .send({ supplierId, purchaseOrderIds: [secondId], transportMode: 'air' })
+        .expect(201);
+      expect(reopened.body.status).toBe('open');
+    });
+  });
   describe('límite por IP', () => {
     it('bloquea el login del personal tras 10 intentos desde la misma IP (la que informa el BFF)', async () => {
       const tryLogin = (ip: string, secret = BFF_PROXY_SECRET) =>

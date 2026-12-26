@@ -36,7 +36,7 @@ export interface SupplierInvoiceRepository {
    */
   create(
     invoice: SupplierInvoice,
-    fileId: string,
+    fileId: string | null,
     order: readonly OrderLineSnapshot[],
   ): Promise<CreateOutcome>;
   /** false si otro guardó antes (versión distinta). Al anular, devuelve lo facturado a la OC. */
@@ -47,6 +47,8 @@ export interface SupplierRef {
   readonly id: string;
   readonly legalName: string;
   readonly status: 'prospect' | 'active' | 'blocked' | 'inactive';
+  /** País del proveedor (`PE` = domiciliado). */
+  readonly country: string;
 }
 
 export interface OrderForMatch {
@@ -75,6 +77,8 @@ export interface PayablesDirectory {
   addBusinessDays(start: IsoDate, days: number): Promise<IsoDate>;
   /** Tipo de cambio venta SUNAT de esa fecha (o el último anterior), con 6 decimales. */
   exchangeRate(on: IsoDate): Promise<string | null>;
+  /** Categoría de gasto activa por su código; null si no existe. */
+  expenseCategoryByCode(code: string): Promise<{ readonly id: string } | null>;
 }
 
 // ─── Consultas ───────────────────────────────────────────────────────────────

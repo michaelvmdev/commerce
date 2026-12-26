@@ -53,6 +53,7 @@ const TYPE_LABELS: Record<InventoryDocumentType, string> = {
   sale_shipment: 'Salida por venta',
   customer_return: 'Devolución de cliente',
   purchase_receipt: 'Recepción de compra',
+  cost_revaluation: 'Revaloración de costo',
 };
 
 export interface DocumentRef {

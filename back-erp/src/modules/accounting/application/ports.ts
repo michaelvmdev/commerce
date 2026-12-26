@@ -66,6 +66,7 @@ export const SOURCE_KINDS = [
   'supplier_invoice',
   'supplier_payment',
   'detraction',
+  'customs_declaration',
   'psp_settlement',
   'bank_statement_line',
   'pos_session',

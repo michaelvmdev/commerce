@@ -11,6 +11,7 @@ import {
   ListSupplierInvoicesHandler,
   PayablesAgingHandler,
   PayablesApprovalReactor,
+  RegisterForeignSupplierInvoiceHandler,
   RegisterSupplierInvoiceHandler,
   RequestSupplierInvoiceApprovalHandler,
 } from './application/invoice-commands';
@@ -34,6 +35,7 @@ import { PrismaPayablesQueries } from './infrastructure/persistence/prisma-payab
     { provide: SUPPLIER_INVOICE_REPOSITORY, useClass: PrismaSupplierInvoiceRepository },
     { provide: PAYABLES_DIRECTORY, useClass: PrismaPayablesDirectory },
     { provide: PAYABLES_QUERIES, useClass: PrismaPayablesQueries },
+    RegisterForeignSupplierInvoiceHandler,
     RegisterSupplierInvoiceHandler,
     RequestSupplierInvoiceApprovalHandler,
     ChangeSupplierInvoiceHandler,

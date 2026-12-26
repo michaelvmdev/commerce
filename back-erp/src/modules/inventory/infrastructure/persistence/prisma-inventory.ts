@@ -244,6 +244,7 @@ function toDocument(row: DocumentRow, names: ReadonlyMap<string, string>): Inven
       fromStatus: line.fromStatus,
       toStatus: line.toStatus,
       unitCostCents: solesToCents(line.unitCost),
+      valueCents: line.valueCents === null ? null : Number(line.valueCents),
     })),
     version: row.version,
   });
@@ -290,6 +291,7 @@ async function writeDocument(
         toStatus: line.toStatus,
         quantity: new Prisma.Decimal(line.quantity),
         unitCost: line.unitCostCents === null ? null : centsToSoles(line.unitCostCents),
+        valueCents: line.valueCents === null ? null : BigInt(line.valueCents),
         direction: line.direction,
       })),
     });
@@ -542,6 +544,7 @@ export class PrismaStockLedger implements StockLedger {
           variantId: movement.variantId,
           quantity: movement.quantity,
           unitCostCents: movement.unitCostCents,
+          totalCostCents: movement.totalCostCents,
         })),
       );
     }
@@ -554,6 +557,8 @@ export interface PostedMovement {
   readonly variantId: string;
   readonly quantity: number;
   readonly unitCostCents: number;
+  /** Céntimos enteros (en una revaloración, lo que subió el inventario). */
+  readonly totalCostCents: number;
 }
 
 // ─── Reservas ────────────────────────────────────────────────────────────────

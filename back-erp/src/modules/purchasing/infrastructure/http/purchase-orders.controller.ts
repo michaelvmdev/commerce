@@ -61,6 +61,7 @@ import {
   type ReceiptStockStatus,
 } from '../../domain/goods-receipt';
 import {
+  INCOTERMS,
   ORDER_LIMITS,
   PURCHASE_ORDER_STATUSES,
   type PurchaseOrderStatus,
@@ -196,6 +197,16 @@ class OrderDto {
   @MaxLength(ORDER_LIMITS.notes)
   notes?: string | null;
 
+  @ApiPropertyOptional({
+    nullable: true,
+    enum: INCOTERMS,
+    description: 'Incoterms 2020 de una compra al exterior',
+  })
+  @IsOptional()
+  @ValidateIf(nullable)
+  @IsIn(INCOTERMS)
+  incoterm?: string | null;
+
   @ApiProperty({ type: [OrderLineDto] })
   @ValidateNested({ each: true })
   @Type(() => OrderLineDto)
@@ -320,6 +331,7 @@ function requestOf(body: OrderDto): OrderRequest {
     expectedAt: body.expectedAt ?? null,
     deliveryAddress: body.deliveryAddress ?? null,
     notes: body.notes ?? null,
+    incoterm: body.incoterm ?? null,
     lines: body.lines.map((line) => ({
       variantId: line.variantId,
       description: line.description ?? null,

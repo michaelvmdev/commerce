@@ -26,6 +26,7 @@ export const MATCH_TYPES = [
   'supplier_payment',
   'psp_settlement',
   'detraction',
+  'customs_declaration',
   'bank_fee',
   'itf',
   'interest',
@@ -34,14 +35,25 @@ export const MATCH_TYPES = [
 ] as const;
 export type MatchType = (typeof MATCH_TYPES)[number];
 
-export type EntityMatchType = Extract<MatchType, 'supplier_payment' | 'psp_settlement' | 'detraction'>;
+export type EntityMatchType = Extract<
+  MatchType,
+  'supplier_payment' | 'psp_settlement' | 'detraction' | 'customs_declaration'
+>;
 
-const ENTITY_TYPES: ReadonlySet<MatchType> = new Set(['supplier_payment', 'psp_settlement', 'detraction']);
+export const ENTITY_MATCH_TYPES: readonly EntityMatchType[] = [
+  'supplier_payment',
+  'psp_settlement',
+  'detraction',
+  'customs_declaration',
+];
+
+const ENTITY_TYPES: ReadonlySet<MatchType> = new Set(ENTITY_MATCH_TYPES);
 
 /** Signo que debe tener la partida: −1 egreso, +1 ingreso, 0 cualquiera. */
 const SIGN: Record<MatchType, -1 | 0 | 1> = {
   supplier_payment: -1,
   detraction: -1,
+  customs_declaration: -1,
   bank_fee: -1,
   itf: -1,
   psp_settlement: 1,
@@ -56,6 +68,7 @@ const NOTE_REQUIRED: ReadonlySet<MatchType> = new Set(['internal_transfer', 'oth
 export const AUTO_MATCH_WINDOW_DAYS: Record<EntityMatchType, number> = {
   supplier_payment: 5,
   detraction: 5,
+  customs_declaration: 5,
   psp_settlement: 10,
 };
 
@@ -313,16 +326,22 @@ export function isReady(entity: ReconcilableEntity): boolean {
       return entity.status === 'matched' || entity.status === 'deposited';
     case 'detraction':
       return entity.status === 'deposited';
+    case 'customs_declaration':
+      return entity.status === 'paid';
   }
 }
 
-/** Puede estar en una línea de esta cuenta: misma cuenta (pagos) o misma moneda; detracciones, en soles. */
+/**
+ * Puede estar en una línea de esta cuenta: misma cuenta (pagos y DAM) o misma moneda; detracciones,
+ * en soles.
+ */
 export function fitsAccount(
   entity: ReconcilableEntity,
   line: Pick<LineState, 'accountId' | 'currency'>,
 ): boolean {
   if (entity.currency !== line.currency) return false;
-  return entity.type !== 'supplier_payment' || entity.accountId === line.accountId;
+  const ownAccount = entity.type === 'supplier_payment' || entity.type === 'customs_declaration';
+  return !ownAccount || entity.accountId === line.accountId;
 }
 
 export function planReconciliation(

@@ -83,7 +83,7 @@ function invoiceFrom(row: InvoiceRecord): SupplierInvoice {
     id: row.id,
     supplierId: row.supplierId,
     purchaseOrderId: row.purchaseOrderId,
-    sunatDocCode: '01',
+    sunatDocCode: row.sunatDocCode === '91' ? '91' : '01',
     series: row.series,
     number: row.number,
     issueDate: isoDate(row.issueDate),
@@ -112,6 +112,7 @@ function invoiceFrom(row: InvoiceRecord): SupplierInvoice {
     status: row.status as InvoiceStatus,
     statusReason: row.statusReason,
     notes: row.notes,
+    expenseCategoryId: row.expenseCategoryId,
     createdBy: row.createdByUserId ?? '',
     createdAt: row.createdAt,
     cancelledAt: row.cancelledAt,
@@ -213,7 +214,7 @@ export class PrismaSupplierInvoiceRepository implements SupplierInvoiceRepositor
 
   async create(
     invoice: SupplierInvoice,
-    fileId: string,
+    fileId: string | null,
     order: readonly OrderLineSnapshot[],
   ): Promise<CreateOutcome> {
     try {
@@ -246,12 +247,12 @@ export class PrismaSupplierInvoiceRepository implements SupplierInvoiceRepositor
     }
   }
 
-  private async insert(tx: Tx, props: SupplierInvoiceProps, fileId: string): Promise<void> {
+  private async insert(tx: Tx, props: SupplierInvoiceProps, fileId: string | null): Promise<void> {
     await tx.supplierInvoice.create({
       data: {
         id: props.id,
         supplierId: props.supplierId,
-        docType: 'factura',
+        docType: props.sunatDocCode === '91' ? 'non_domiciled' : 'factura',
         sunatDocCode: props.sunatDocCode,
         series: props.series,
         number: props.number,
@@ -273,6 +274,7 @@ export class PrismaSupplierInvoiceRepository implements SupplierInvoiceRepositor
         isNegotiable: props.isNegotiable,
         conformityDeadline: dateOrNull(props.conformityDeadline),
         purchaseOrderId: props.purchaseOrderId,
+        expenseCategoryId: props.expenseCategoryId,
         notes: props.notes,
         createdByUserId: props.createdBy,
         createdAt: props.createdAt,
@@ -306,7 +308,7 @@ export class PrismaSupplierInvoiceRepository implements SupplierInvoiceRepositor
                   },
           })),
         },
-        files: { create: [{ fileId, kind: 'xml' }] },
+        files: fileId === null ? undefined : { create: [{ fileId, kind: 'xml' }] },
       },
     });
     const payable = props.payable;
@@ -425,7 +427,7 @@ export class PrismaPayablesDirectory implements PayablesDirectory {
   supplierByRuc(ruc: string): Promise<SupplierRef | null> {
     return this.prisma.supplier.findFirst({
       where: { documentType: 'ruc', documentNumber: ruc },
-      select: { id: true, legalName: true, status: true },
+      select: { id: true, legalName: true, status: true, country: true },
     });
   }
 
@@ -433,7 +435,7 @@ export class PrismaPayablesDirectory implements PayablesDirectory {
     if (!UUID.test(id)) return null;
     return this.prisma.supplier.findUnique({
       where: { id },
-      select: { id: true, legalName: true, status: true },
+      select: { id: true, legalName: true, status: true, country: true },
     });
   }
 
@@ -516,6 +518,13 @@ export class PrismaPayablesDirectory implements PayablesDirectory {
       orderBy: { date: 'desc' },
     });
     return row?.sell.toFixed(6) ?? null;
+  }
+
+  async expenseCategoryByCode(code: string): Promise<{ readonly id: string } | null> {
+    return this.prisma.expenseCategory.findFirst({
+      where: { code, isActive: true },
+      select: { id: true },
+    });
   }
 
   private async policy(key: string, on: IsoDate): Promise<Setting | null> {

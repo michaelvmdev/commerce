@@ -24,6 +24,7 @@ Las decisiones técnicas están en `../../CLAUDE.md`; aquí se describe **qué**
 | 17 | [Revisión integral y brechas](17-revision-integral.md) | Mapa completo de módulos, inconsistencias corregidas, módulos faltantes y decisiones pendientes |
 | 18 | [Marketplaces](18-marketplaces.md) | Cuentas de marketplace, publicación de stock y precio, importación de pedidos al pedido de venta, comprobante, cuenta por cobrar al marketplace y liquidación |
 | 19 | [Punto de venta](19-punto-de-venta.md) | Cajas y turnos con arqueo ciego, venta presencial con boleta o factura y salida del almacén de la tienda, cobro en efectivo, tarjeta o Yape/Plin, anulación y devoluciones, y su contabilidad |
+| 20 | [Importaciones](20-importaciones.md) | Expediente de importación con incoterm, factura del proveedor extranjero, DAM con sus tributos y pago conciliado, liquidación con prorrateo por valor, peso o cantidad y revaloración del costo |
 
 ---
 

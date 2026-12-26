@@ -60,8 +60,11 @@ export interface ReportSource {
   deadStock(cutoff: IsoDate, page: number, pageSize: number): Promise<DeadStockPage>;
   /** Comprobantes emitidos en el rango (sin borradores ni rechazados), en soles; notas en negativo. */
   salesTax(range: DateRange): Promise<{ buckets: TaxBucket[]; pendingSunat: number }>;
-  /** Facturas de proveedor del periodo tributario (sin borradores ni anuladas), en soles, por moneda. */
-  purchaseTax(period: string): Promise<TaxBucket[]>;
+  /**
+   * Facturas de proveedor del periodo tributario (sin borradores ni anuladas), en soles, por moneda, y
+   * las DAM pagadas en el mes (`DAM`: IGV + IPM como crédito) con sus percepciones aparte.
+   */
+  purchaseTax(period: string): Promise<{ buckets: TaxBucket[]; perceptionsCents: number }>;
   losses(year: number): Promise<LossAggregate[]>;
   /** UIT vigente el 1 de enero del año, en céntimos. */
   uitCents(year: number): Promise<number | null>;
@@ -189,6 +192,8 @@ export interface IgvReport extends DateRange {
   readonly sales: TaxBucket[];
   readonly purchases: TaxBucket[];
   readonly settlement: IgvSettlement;
+  /** Percepciones del IGV pagadas en las DAM del mes (pago a cuenta, no crédito fiscal). */
+  readonly importPerceptionsCents: number;
   /** Comprobantes del periodo que SUNAT aún no aceptó: la cifra puede cambiar. */
   readonly pendingSunat: number;
 }
@@ -214,8 +219,9 @@ export class IgvReportHandler implements IQueryHandler<IgvReportQuery, Result<Ig
     return ok({
       ...period.value,
       sales: sales.buckets,
-      purchases,
-      settlement: igvSettlement(sales.buckets, purchases),
+      purchases: purchases.buckets,
+      settlement: igvSettlement(sales.buckets, purchases.buckets),
+      importPerceptionsCents: purchases.perceptionsCents,
       pendingSunat: sales.pendingSunat,
     });
   }

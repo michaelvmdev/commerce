@@ -22,6 +22,7 @@ import {
 } from '../../approvals/application/approval-commands';
 import { type GoodsReceiptProps, type ReceiptInput } from '../domain/goods-receipt';
 import {
+  type Incoterm,
   type OrderHeaderInput,
   type OrderLineInput,
   PURCHASE_ORDER_APPROVAL,
@@ -84,6 +85,7 @@ export interface OrderRequest {
   readonly expectedAt: string | null;
   readonly deliveryAddress: string | null;
   readonly notes: string | null;
+  readonly incoterm?: string | null;
   readonly lines: readonly (Omit<OrderLineInput, 'description'> & { readonly description: string | null })[];
 }
 
@@ -154,6 +156,7 @@ async function prepare(
       expectedAt: request.expectedAt,
       deliveryAddress: request.deliveryAddress,
       notes: request.notes,
+      incoterm: (request.incoterm ?? null) as Incoterm | null,
     },
     lines: request.lines.map((line) => {
       const variant = variants.get(line.variantId);

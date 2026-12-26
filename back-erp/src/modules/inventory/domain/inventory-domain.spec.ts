@@ -293,6 +293,47 @@ describe('documento de inventario', () => {
 });
 
 describe('motor de contabilización', () => {
+  it('la revaloración sube el valor de lo que queda; lo vendido no entra al inventario', () => {
+    const doc = unwrap(
+      document(
+        'cost_revaluation',
+        [{ variantId: POLO, locationId: GENERAL, quantity: 100, valueCents: 10_000 }],
+        'Liquidación LIQ-000001',
+      ),
+    );
+    expect(doc.snapshot().lines[0]).toMatchObject({
+      direction: 'none',
+      unitCostCents: null,
+      valueCents: 10_000,
+    });
+    const plan = unwrap(
+      planPosting(doc.snapshot(), snapshot({ [POLO]: { quantity: 60, valueCents: 60_000 } })),
+    );
+    expect(plan.movements[0]).toMatchObject({
+      direction: 'none',
+      quantity: 0,
+      totalCostCents: 6_000,
+      balanceQuantityAfter: 60,
+      sunatOperationType: null,
+    });
+    expect(plan.valuations.get(POLO)).toEqual({ quantity: 60, valueCents: 66_000 });
+    expect(plan.balances.size).toBe(0);
+    const soldOut = unwrap(planPosting(doc.snapshot(), snapshot()));
+    expect(soldOut.movements[0]).toMatchObject({ totalCostCents: 0, unitCostCents: 0 });
+  });
+
+  it('la revaloración exige un valor entero positivo', () => {
+    for (const valueCents of [undefined, 0, 1.5, 10_000_000_001]) {
+      const doc = document(
+        'cost_revaluation',
+        [{ variantId: POLO, locationId: GENERAL, quantity: 1, valueCents }],
+        'Liq',
+      );
+      expect(doc.ok ? 'ok' : doc.error.code).toBe('inventory.invalid_value');
+    }
+    expect(sunatOperationType('cost_revaluation')).toBeNull();
+  });
+
   it('el saldo inicial entra al costo indicado con el kardex valorizado', () => {
     const doc = unwrap(
       document(

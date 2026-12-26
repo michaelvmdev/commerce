@@ -219,7 +219,7 @@ class FakeSource implements ReportSource {
 
   purchaseTax(...args: unknown[]) {
     this.calls.push(['purchaseTax', ...args]);
-    return Promise.resolve([bucket('PEN', 5_000, 900)]);
+    return Promise.resolve({ buckets: [bucket('PEN', 5_000, 900)], perceptionsCents: 0 });
   }
 
   losses(...args: unknown[]) {

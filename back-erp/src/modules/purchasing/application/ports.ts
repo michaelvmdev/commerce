@@ -149,6 +149,7 @@ export interface PurchaseOrderView {
   readonly expectedAt: string | null;
   readonly deliveryAddress: string | null;
   readonly notes: string | null;
+  readonly incoterm: string | null;
   readonly subtotalCents: number;
   readonly taxCents: number;
   readonly totalCents: number;

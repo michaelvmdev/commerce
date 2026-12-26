@@ -28,6 +28,9 @@ const partyOf = (docType: string, docNumber: string, name: string): Party => ({
   name: name.slice(0, 200),
 });
 
+/** RUC de la SUNAT (aduanas), tercero del pago de la DAM. */
+const SUNAT_RUC = '20131312955';
+
 const num = (value: bigint | number | null): number => (value === null ? 0 : Number(value));
 
 /** La cuenta contable de la cuenta bancaria (`10xx`); sin ella, la determinación `bank`. */
@@ -66,6 +69,7 @@ const DOC_LABEL: Record<string, string> = {
   theft: 'Robo',
   internal_consumption: 'Consumo interno',
   supplier_return: 'Devolución a proveedor',
+  cost_revaluation: 'Liquidación de importación',
 };
 
 /**
@@ -89,6 +93,8 @@ export class PrismaPostingSources implements PostingSources {
         return this.supplierPayments(cursor, limit);
       case 'detraction':
         return this.detractions(cursor, limit);
+      case 'customs_declaration':
+        return this.customsDeclarations(cursor, limit);
       case 'psp_settlement':
         return this.settlements(cursor, limit);
       case 'bank_statement_line':
@@ -227,6 +233,8 @@ export class PrismaPostingSources implements PostingSources {
         warehouse: string | null;
         in_cost: bigint;
         out_cost: bigint;
+        revalued: bigint;
+        revaluation: bigint;
       }[]
     >(
       page(
@@ -234,14 +242,18 @@ export class PrismaPostingSources implements PostingSources {
           SELECT d.id, (d.occurred_at AT TIME ZONE 'America/Lima')::date AS d, d.type::text AS type, d.number,
                  w.code AS warehouse,
                  COALESCE(SUM(m.total_cost_cents) FILTER (WHERE m.direction = 'in'), 0)::bigint AS in_cost,
-                 COALESCE(SUM(m.total_cost_cents) FILTER (WHERE m.direction = 'out'), 0)::bigint AS out_cost
+                 COALESCE(SUM(m.total_cost_cents) FILTER (WHERE m.direction = 'out'), 0)::bigint AS out_cost,
+                 COALESCE(SUM(m.total_cost_cents) FILTER (WHERE m.direction = 'none'), 0)::bigint AS revalued,
+                 (SELECT COALESCE(SUM(l.value_cents), 0) FROM inventory_document_lines l
+                   WHERE l.document_id = d.id)::bigint AS revaluation
             FROM inventory_documents d
             JOIN stock_movements m ON m.document_id = d.id
             LEFT JOIN warehouses w ON w.id = d.warehouse_id
            WHERE d.status = 'posted'
              AND d.type NOT IN ('status_change', 'relocation', 'transfer_out', 'transfer_in')
            GROUP BY d.id, w.code
-          HAVING COALESCE(SUM(m.total_cost_cents), 0) > 0`,
+          HAVING COALESCE(SUM(m.total_cost_cents), 0) > 0
+              OR EXISTS (SELECT 1 FROM inventory_document_lines l WHERE l.document_id = d.id AND l.value_cents > 0)`,
         'inventory_document',
         cursor,
         limit,
@@ -256,7 +268,14 @@ export class PrismaPostingSources implements PostingSources {
           date: isoDate(row.d),
           description: `${row.number}${row.type in DOC_LABEL ? ` · ${DOC_LABEL[row.type]}` : ''}`,
           dimensions: { documentType: row.type, warehouse: row.warehouse },
-          amounts: { inCostCents: num(row.in_cost), outCostCents: num(row.out_cost) },
+          amounts: {
+            inCostCents: num(row.in_cost),
+            outCostCents: num(row.out_cost),
+            // Revaloración de costo: lo que no subió el inventario es costo de lo ya vendido.
+            revaluedCents: num(row.revalued),
+            costOfSalesCents: num(row.revaluation) - num(row.revalued),
+            revaluationCents: num(row.revaluation),
+          },
           items: [],
           accounts: {},
           party: null,
@@ -449,6 +468,67 @@ export class PrismaPostingSources implements PostingSources {
               amounts: { bankCents: amount, payableCents: amount },
             }
           : null,
+      } satisfies PostingFacts;
+    });
+  }
+
+  // ─── DAM pagadas y conciliadas con el banco ───
+
+  private async customsDeclarations(cursor: SourceCursor | null, limit: number): Promise<PostingFacts[]> {
+    const rows = await this.prisma.$queryRaw<
+      {
+        id: string;
+        d: Date;
+        number: string;
+        declared_on: Date;
+        duties: bigint;
+        igv: bigint;
+        perception: bigint;
+        total: bigint;
+        bank_account: string | null;
+      }[]
+    >(
+      page(
+        Prisma.sql`
+          SELECT cd.id, cd.paid_on AS d, cd.number, cd.declared_on,
+                 (cd.ad_valorem_cents + cd.isc_cents + cd.fees_cents + cd.other_cents)::bigint AS duties,
+                 (cd.igv_cents + cd.ipm_cents)::bigint AS igv, cd.perception_cents AS perception,
+                 cd.total_cents AS total, cba.accounting_account AS bank_account
+            FROM customs_declarations cd
+            JOIN LATERAL (
+              SELECT r.statement_line_id FROM bank_reconciliations r
+               WHERE r.match_type = 'customs_declaration' AND r.matched_entity_id = cd.id LIMIT 1) rec ON TRUE
+            JOIN bank_statement_lines bl ON bl.id = rec.statement_line_id
+            JOIN bank_statements bs ON bs.id = bl.statement_id
+            JOIN company_bank_accounts cba ON cba.id = bs.company_bank_account_id
+           WHERE cd.status = 'paid'`,
+        'customs_declaration',
+        cursor,
+        limit,
+      ),
+    );
+    return rows.map((row) => {
+      // DAM `118-2026-10-012345`: serie = aduana; número = año, régimen y correlativo.
+      const [office = '', ...rest] = row.number.split('-');
+      return {
+        eventType: 'customs_declaration.paid',
+        sourceType: 'customs_declaration',
+        sourceId: row.id,
+        date: isoDate(row.d),
+        description: `DAM ${row.number}`,
+        dimensions: { customsOffice: office },
+        amounts: {
+          dutiesCents: num(row.duties),
+          igvCents: num(row.igv),
+          perceptionCents: num(row.perception),
+          totalCents: num(row.total),
+        },
+        items: [],
+        accounts: bankAccount(row.bank_account),
+        party: { docType: '6', docNumber: SUNAT_RUC, name: 'SUNAT — Aduanas' },
+        document: { typeCode: '50', series: office, number: rest.join(''), date: isoDate(row.declared_on) },
+        costCenterId: null,
+        original: null,
       } satisfies PostingFacts;
     });
   }
@@ -763,6 +843,7 @@ export class PrismaPostingSources implements PostingSources {
                WHEN 'supplier_invoice' THEN 'Factura de proveedor anulada'
                WHEN 'supplier_payment' THEN 'Pago fallido o anulado'
                WHEN 'detraction' THEN 'Depósito de detracción sin conciliar'
+               WHEN 'customs_declaration' THEN 'Pago de la DAM sin conciliar'
                WHEN 'psp_settlement' THEN 'Liquidación desenlazada del banco'
                ELSE 'Conciliación bancaria deshecha'
              END AS reason
@@ -778,6 +859,9 @@ export class PrismaPostingSources implements PostingSources {
               SELECT 1 FROM detractions x JOIN bank_reconciliations r
                        ON r.matched_entity_id = x.id AND r.match_type = 'detraction'
                WHERE x.id = je.source_id AND x.status = 'deposited'))
+           OR (je.source_type = 'customs_declaration' AND NOT EXISTS (
+              SELECT 1 FROM bank_reconciliations r
+               WHERE r.match_type = 'customs_declaration' AND r.matched_entity_id = je.source_id))
            OR (je.source_type = 'psp_settlement' AND NOT EXISTS (
               SELECT 1 FROM psp_settlements x
                WHERE x.id = je.source_id AND x.status = 'deposited' AND x.bank_statement_line_id IS NOT NULL))
@@ -813,6 +897,12 @@ export class PrismaPostingSources implements PostingSources {
          WHERE dd.status = 'deposited' AND dd.deposited_at IS NOT NULL
            AND NOT EXISTS (SELECT 1 FROM bank_reconciliations r
                             WHERE r.match_type = 'detraction' AND r.matched_entity_id = dd.id)
+        UNION ALL
+        SELECT 'customs_declaration', 'DAM pagadas sin conciliar con el banco', cd.paid_on
+          FROM customs_declarations cd
+         WHERE cd.status = 'paid'
+           AND NOT EXISTS (SELECT 1 FROM bank_reconciliations r
+                            WHERE r.match_type = 'customs_declaration' AND r.matched_entity_id = cd.id)
         UNION ALL
         SELECT 'psp_settlement', 'Liquidaciones de Culqi depositadas sin conciliar con el banco',
                (ps.deposited_at AT TIME ZONE 'America/Lima')::date

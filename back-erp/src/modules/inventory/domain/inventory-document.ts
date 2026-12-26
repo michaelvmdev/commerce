@@ -19,15 +19,21 @@ export const DOCUMENT_TYPES = [
   'sale_shipment',
   'customer_return',
   'purchase_receipt',
+  'cost_revaluation',
 ] as const;
 export type InventoryDocumentType = (typeof DOCUMENT_TYPES)[number];
 
 /**
  * Los que el personal crea a mano en `/inventory/documents`; la salida por venta la crea el
- * despacho, la entrada por devolución la inspección de `returns` y la de compra la recepción de
- * `purchasing`.
+ * despacho, la entrada por devolución la inspección de `returns`, la de compra la recepción de
+ * `purchasing` y la revaloración de costo la liquidación de importación de `customs`.
  */
-const MODULE_DOCUMENT_TYPES = ['sale_shipment', 'customer_return', 'purchase_receipt'] as const;
+const MODULE_DOCUMENT_TYPES = [
+  'sale_shipment',
+  'customer_return',
+  'purchase_receipt',
+  'cost_revaluation',
+] as const;
 export const MANUAL_DOCUMENT_TYPES = DOCUMENT_TYPES.filter(
   (type): type is Exclude<InventoryDocumentType, (typeof MODULE_DOCUMENT_TYPES)[number]> =>
     !(MODULE_DOCUMENT_TYPES as readonly string[]).includes(type),
@@ -59,6 +65,8 @@ export const DOCUMENT_LIMITS = {
   lines: 500,
   quantity: 1_000_000,
   unitCostCents: 100_000_000,
+  /** Valor agregado por línea en una revaloración: hasta S/ 100 millones. */
+  valueCents: 10_000_000_000,
   reason: 500,
   reference: 120,
 } as const;
@@ -81,6 +89,11 @@ export interface InventoryDocumentLine {
   readonly toStatus: StockStatus | null;
   /** Costo unitario sin IGV en céntimos (saldo inicial o entrada sin costo promedio). */
   readonly unitCostCents: number | null;
+  /**
+   * Revaloración de costo (doc 13 §10.2): valor sin IGV que se agrega a las `quantity` unidades de
+   * la importación; la parte de las que ya se vendieron va al costo de ventas.
+   */
+  readonly valueCents: number | null;
 }
 
 export interface InventoryDocumentProps {
@@ -113,6 +126,7 @@ export interface LineInput {
   readonly fromStatus?: StockStatus | null;
   readonly toStatus?: StockStatus | null;
   readonly unitCostCents?: number | null;
+  readonly valueCents?: number | null;
 }
 
 export interface CreateDocumentInput {
@@ -154,6 +168,7 @@ export function sunatOperationType(type: InventoryDocumentType): string | null {
     case 'theft':
       return '99';
     case 'status_change':
+    case 'cost_revaluation':
       return null;
   }
 }
@@ -337,7 +352,27 @@ function buildLine(
   if (cost !== null && (!Number.isInteger(cost) || cost < 0 || cost > DOCUMENT_LIMITS.unitCostCents)) {
     return invalid('inventory.invalid_cost', 'El costo unitario debe ser un monto en céntimos sin IGV', at);
   }
-  const base = { id, variantId: line.variantId, locationId: line.locationId, quantity: line.quantity };
+  const base = {
+    id,
+    variantId: line.variantId,
+    locationId: line.locationId,
+    quantity: line.quantity,
+    valueCents: null,
+  };
+  if (type === 'cost_revaluation') {
+    const value = line.valueCents ?? null;
+    if (value === null || !Number.isInteger(value) || value <= 0 || value > DOCUMENT_LIMITS.valueCents) {
+      return invalid('inventory.invalid_value', 'La revaloración exige el valor agregado en céntimos', at);
+    }
+    return ok({
+      ...base,
+      direction: 'none',
+      fromStatus: null,
+      toStatus: null,
+      unitCostCents: null,
+      valueCents: value,
+    });
+  }
   if (type === 'initial_balance') {
     if (cost === null) {
       return invalid('inventory.cost_required', 'El saldo inicial exige el costo unitario sin IGV', at);

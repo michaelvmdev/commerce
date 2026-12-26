@@ -41,7 +41,8 @@ export interface UblDetraction {
 }
 
 export interface UblInvoice {
-  readonly docCode: '01';
+  /** 01 factura electrónica (desde su XML); 91 comprobante del exterior (registrado a mano). */
+  readonly docCode: '01' | '91';
   readonly series: string;
   readonly number: string;
   readonly issueDate: IsoDate;

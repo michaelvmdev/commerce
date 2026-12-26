@@ -64,7 +64,7 @@ export interface SupplierInvoiceProps {
   readonly id: string;
   readonly supplierId: string;
   readonly purchaseOrderId: string | null;
-  readonly sunatDocCode: '01';
+  readonly sunatDocCode: '01' | '91';
   readonly series: string;
   readonly number: string;
   readonly issueDate: IsoDate;
@@ -97,6 +97,8 @@ export interface SupplierInvoiceProps {
   /** Motivo de la última decisión (rechazo de la aprobación, anulación). */
   readonly statusReason: string | null;
   readonly notes: string | null;
+  /** Categoría de gasto (su cuenta contable; p. ej., los costos vinculados de una importación). */
+  readonly expenseCategoryId: string | null;
   readonly createdBy: string;
   readonly createdAt: Date;
   readonly cancelledAt: Date | null;
@@ -124,6 +126,7 @@ export interface RegisterInput {
   readonly detractionDueDate: IsoDate | null;
   readonly conformityDeadline: IsoDate | null;
   readonly notes: string | null;
+  readonly expenseCategoryId?: string | null;
   readonly createdBy: string;
   readonly now: Date;
   readonly newId: () => string;
@@ -243,13 +246,14 @@ export class SupplierInvoice {
     const hasException = lines.some((line) => line.match !== null && line.match.result !== 'match');
     const matchStatus: InvoiceMatchStatus =
       input.matches === null ? 'not_required' : hasException ? 'exception' : 'matched';
-    const negotiable = ubl.paymentForm === 'credito';
+    // Factura negociable (Ley 29623): solo la factura electrónica peruana al crédito.
+    const negotiable = ubl.docCode === '01' && ubl.paymentForm === 'credito';
 
     const invoice = new SupplierInvoice({
       id: newId(),
       supplierId: input.supplierId,
       purchaseOrderId: input.purchaseOrderId,
-      sunatDocCode: '01',
+      sunatDocCode: ubl.docCode,
       series: ubl.series,
       number: ubl.number,
       issueDate: ubl.issueDate,
@@ -278,6 +282,7 @@ export class SupplierInvoice {
       status: 'validated',
       statusReason: null,
       notes: input.notes,
+      expenseCategoryId: input.expenseCategoryId ?? null,
       createdBy: input.createdBy,
       createdAt: input.now,
       cancelledAt: null,

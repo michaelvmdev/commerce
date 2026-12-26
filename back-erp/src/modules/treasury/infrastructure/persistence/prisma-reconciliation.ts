@@ -29,7 +29,12 @@ import {
 } from '../../domain/bank-statement';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const SIGN: Record<EntityMatchType, number> = { supplier_payment: -1, detraction: -1, psp_settlement: 1 };
+const SIGN: Record<EntityMatchType, number> = {
+  supplier_payment: -1,
+  detraction: -1,
+  customs_declaration: -1,
+  psp_settlement: 1,
+};
 const OUTSTANDING_LIMIT = 200;
 
 type Tx = Prisma.TransactionClient;
@@ -98,6 +103,11 @@ function entitySql(filter: EntityFilter): Prisma.Sql {
         AND ${between(Prisma.sql`d.deposited_at`, filter.from, filter.to)}
         AND NOT ${reconciledSql('detraction', Prisma.sql`d.id`)}`
     : Prisma.sql`d.id = ANY(${filter.ids.detraction}::uuid[])`;
+  const declarations = open
+    ? Prisma.sql`cd.company_bank_account_id = ${filter.accountId}::uuid AND cd.status = 'paid'
+        AND ${between(Prisma.sql`cd.paid_on`, filter.from, filter.to)}
+        AND NOT ${reconciledSql('customs_declaration', Prisma.sql`cd.id`)}`
+    : Prisma.sql`cd.id = ANY(${filter.ids.customs_declaration}::uuid[])`;
   return Prisma.sql`
     SELECT 'supplier_payment' AS type, sp.id::text AS id, sp.number || ' · ' || s.legal_name AS label,
            sp.status::text AS status, sp.company_bank_account_id::text AS account_id, sp.currency,
@@ -122,7 +132,14 @@ function entitySql(filter: EntityFilter): Prisma.Sql {
       FROM detractions d
       JOIN supplier_invoices si ON si.id = d.supplier_invoice_id
       JOIN suppliers s ON s.id = si.supplier_id
-     WHERE ${detractions}`;
+     WHERE ${detractions}
+    UNION ALL
+    SELECT 'customs_declaration', cd.id::text, 'DAM ' || cd.number,
+           cd.status, cd.company_bank_account_id::text, 'PEN', cd.total_cents, 0::bigint, cd.paid_on,
+           array_remove(ARRAY[cd.operation_number::text, cd.number::text, replace(cd.number, '-', '')], NULL),
+           ${reconciledSql('customs_declaration', Prisma.sql`cd.id`)}
+      FROM customs_declarations cd
+     WHERE ${declarations}`;
 }
 
 const entityOf = (row: EntityRow): ReconcilableEntity => ({
@@ -142,7 +159,12 @@ const entityOf = (row: EntityRow): ReconcilableEntity => ({
 function idsByType(
   refs: readonly { type: EntityMatchType; id: string }[],
 ): Record<EntityMatchType, string[]> {
-  const ids: Record<EntityMatchType, string[]> = { supplier_payment: [], psp_settlement: [], detraction: [] };
+  const ids: Record<EntityMatchType, string[]> = {
+    supplier_payment: [],
+    psp_settlement: [],
+    detraction: [],
+    customs_declaration: [],
+  };
   for (const ref of refs) if (UUID.test(ref.id)) ids[ref.type].push(ref.id);
   return ids;
 }
@@ -338,6 +360,10 @@ export class PrismaBankStatements implements BankStatements {
            WHERE id = ${id}::uuid AND status = 'deposited' AND bank_statement_line_id IS NULL`;
       case 'detraction':
         return tx.detraction.count({ where: { id, status: 'deposited' } });
+      case 'customs_declaration':
+        return tx.customsDeclaration.count({
+          where: { id, status: 'paid', companyBankAccountId: line.accountId },
+        });
     }
   }
 

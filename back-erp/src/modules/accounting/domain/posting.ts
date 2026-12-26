@@ -30,9 +30,10 @@ export const POSTING_EVENTS = {
   },
   'inventory.document': {
     description:
-      'Documento de inventario contabilizado (salida por venta, recepción, devolución, saldo inicial, ajustes)',
+      'Documento de inventario contabilizado (salida por venta, recepción, devolución, saldo inicial, ajustes, revaloración)',
     dimensions: ['documentType', 'warehouse'],
-    amounts: ['inCostCents', 'outCostCents'],
+    // Revaloración de costo: lo que subió el inventario, lo que va al costo de ventas y su total.
+    amounts: ['inCostCents', 'outCostCents', 'revaluedCents', 'costOfSalesCents', 'revaluationCents'],
     itemDimensions: [],
     itemAmounts: [],
   },
@@ -54,6 +55,14 @@ export const POSTING_EVENTS = {
     description: 'Depósito de detracción conciliado con el banco',
     dimensions: ['detractionCode'],
     amounts: ['amountCents'],
+    itemDimensions: [],
+    itemAmounts: [],
+  },
+  'customs_declaration.paid': {
+    description:
+      'Pago de la DAM conciliado con el banco: derechos al costo, IGV e IPM y percepción como crédito',
+    dimensions: ['customsOffice'],
+    amounts: ['dutiesCents', 'igvCents', 'perceptionCents', 'totalCents'],
     itemDimensions: [],
     itemAmounts: [],
   },

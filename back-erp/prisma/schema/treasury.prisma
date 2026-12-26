@@ -29,6 +29,8 @@ model CompanyBankAccount {
   statements BankStatement[]
   batches    PaymentBatch[]
 
+  customsDeclarations CustomsDeclaration[]
+
   @@map("company_bank_accounts")
 }
 

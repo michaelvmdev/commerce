@@ -22,7 +22,20 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
-import { IsIn, IsInt, IsOptional, IsString, IsUUID, Matches, MaxLength, Min } from 'class-validator';
+import {
+  ArrayMaxSize,
+  ArrayMinSize,
+  IsArray,
+  IsIn,
+  IsInt,
+  IsOptional,
+  IsString,
+  IsUUID,
+  Matches,
+  MaxLength,
+  Min,
+  ValidateNested,
+} from 'class-validator';
 import { DomainError, err, type Result } from '@commerce/kernel';
 
 import { type AuthenticatedStaff } from '../../../../shared/application/auth';
@@ -44,6 +57,7 @@ import {
   ListPayablesQuery,
   ListSupplierInvoicesQuery,
   PayablesAgingQuery,
+  RegisterForeignSupplierInvoiceCommand,
   RegisterSupplierInvoiceCommand,
   RequestSupplierInvoiceApprovalCommand,
 } from '../../application/invoice-commands';
@@ -95,6 +109,108 @@ class RegisterInvoiceDto {
   @IsString()
   @MaxLength(MAX_MAPPED_LINES * 80)
   lineMapping?: string;
+
+  @ApiPropertyOptional({ description: 'Notas internas (hasta 500 caracteres)' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  notes?: string;
+
+  @ApiPropertyOptional({
+    description:
+      'Categoría de gasto (su cuenta contable), p. ej. `import_freight` para el flete de una importación',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  expenseCategoryCode?: string;
+}
+
+class ForeignInvoiceLineDto {
+  @ApiProperty({ maxLength: 250 })
+  @IsString()
+  @MaxLength(250)
+  description!: string;
+
+  @ApiProperty({ example: '10', description: 'Cantidad (hasta 4 decimales)' })
+  @IsString()
+  @MaxLength(20)
+  quantity!: string;
+
+  @ApiProperty({
+    example: '12.50',
+    description: 'Valor unitario en la moneda de la factura (hasta 6 decimales)',
+  })
+  @IsString()
+  @MaxLength(24)
+  unitValue!: string;
+}
+
+class LineMappingDto {
+  @ApiProperty()
+  @IsInt()
+  @Min(1)
+  lineNumber!: number;
+
+  @ApiProperty({ format: 'uuid' })
+  @IsUUID()
+  purchaseOrderLineId!: string;
+}
+
+class RegisterForeignInvoiceDto {
+  @ApiProperty({ format: 'uuid', description: 'Proveedor del exterior (país distinto de PE)' })
+  @IsUUID()
+  supplierId!: string;
+
+  @ApiProperty({ example: 'INV-2026-0042', description: 'Número del comprobante del proveedor' })
+  @IsString()
+  @MaxLength(20)
+  number!: string;
+
+  @ApiProperty({ example: '2026-12-20' })
+  @IsString()
+  @MaxLength(10)
+  issueDate!: string;
+
+  @ApiPropertyOptional({ description: 'Vencimiento; sin él es al contado' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(10)
+  dueDate?: string;
+
+  @ApiProperty({ enum: ['PEN', 'USD'] })
+  @IsIn(['PEN', 'USD'])
+  currency!: string;
+
+  @ApiPropertyOptional({
+    format: 'uuid',
+    description: 'OC de la compra; sin OC es un gasto y pide aprobación',
+  })
+  @IsOptional()
+  @IsUUID()
+  purchaseOrderId?: string;
+
+  @ApiPropertyOptional({ type: [LineMappingDto] })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(MAX_MAPPED_LINES)
+  @ValidateNested({ each: true })
+  @Type(() => LineMappingDto)
+  lineMapping?: LineMappingDto[];
+
+  @ApiPropertyOptional({ description: 'Categoría de gasto (p. ej. `import_freight`)' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  expenseCategoryCode?: string;
+
+  @ApiProperty({ type: [ForeignInvoiceLineDto] })
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(200)
+  @ValidateNested({ each: true })
+  @Type(() => ForeignInvoiceLineDto)
+  lines!: ForeignInvoiceLineDto[];
 
   @ApiPropertyOptional({ description: 'Notas internas (hasta 500 caracteres)' })
   @IsOptional()
@@ -189,6 +305,7 @@ const XML_BODY = {
       purchaseOrderId: { type: 'string', format: 'uuid' },
       lineMapping: { type: 'string' },
       notes: { type: 'string' },
+      expenseCategoryCode: { type: 'string' },
     },
   },
 };
@@ -280,6 +397,38 @@ export class PayablesController {
         { originalName: file.originalname, content: new Uint8Array(file.buffer) },
         body.purchaseOrderId ?? null,
         mapping,
+        body.notes?.trim() || null,
+        staff,
+        body.expenseCategoryCode?.trim() || null,
+      ),
+    );
+    return unwrapOrThrow(result);
+  }
+
+  @Post('invoices/foreign')
+  @RequirePermissions(WRITE)
+  @ApiCreatedResponse({
+    description:
+      'Comprobante de un proveedor del exterior (tipo 91, sin XML ni IGV) con su cuenta por pagar; ' +
+      'con OC pasa por el match de 3 vías, sin OC pide aprobación',
+  })
+  async registerForeign(
+    @Body() body: RegisterForeignInvoiceDto,
+    @CurrentStaff() staff: AuthenticatedStaff,
+  ): Promise<InvoiceRef> {
+    const result: Result<InvoiceRef, DomainError> = await this.commandBus.execute(
+      new RegisterForeignSupplierInvoiceCommand(
+        body.supplierId,
+        {
+          number: body.number,
+          issueDate: body.issueDate,
+          dueDate: body.dueDate ?? null,
+          currency: body.currency,
+          lines: body.lines,
+        },
+        body.purchaseOrderId ?? null,
+        body.lineMapping ?? [],
+        body.expenseCategoryCode?.trim() || null,
         body.notes?.trim() || null,
         staff,
       ),
