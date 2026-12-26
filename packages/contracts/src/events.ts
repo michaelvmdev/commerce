@@ -80,6 +80,9 @@ export const ECOMMERCE_SETTING_KEYS = [
   'igv_rate',
   'return_window_days',
   'pending_payment_expiry_minutes',
+  // Atención al cliente (doc 21 §5): horario de Lima y plazos del SLA por prioridad.
+  'support_business_hours',
+  'support_sla_targets',
 ] as const;
 export type EcommerceSettingKey = (typeof ECOMMERCE_SETTING_KEYS)[number];
 

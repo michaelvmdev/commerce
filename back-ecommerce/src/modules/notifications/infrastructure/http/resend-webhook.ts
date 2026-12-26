@@ -55,6 +55,15 @@ const TYPES: Record<string, ProviderEvent['type']> = {
   'email.failed': 'failed',
 };
 
+/** Id del correo de un `email.received` (correo entrante; el cuerpo se pide aparte). */
+export function receivedEmailId(payload: unknown): string | null {
+  if (payload === null || typeof payload !== 'object') return null;
+  const { type, data } = payload as Record<string, unknown>;
+  if (type !== 'email.received' || data === null || typeof data !== 'object') return null;
+  const { email_id: emailId } = data as Record<string, unknown>;
+  return typeof emailId === 'string' && emailId !== '' ? emailId : null;
+}
+
 /** Traduce el evento de Resend; `null` si no es de interés (p. ej. `email.sent`) o no se entiende. */
 export function parseResendEvent(payload: unknown): ParsedResendEvent | null {
   if (payload === null || typeof payload !== 'object') return null;

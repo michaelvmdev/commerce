@@ -11,7 +11,11 @@ import {
 } from '../../../shared/application/notifications';
 import { CLOCK, ID_GENERATOR } from '../../../shared/application/tokens';
 import { nextRetryAt, SEND_LEASE_MS, suppressionBlocks } from '../domain/delivery';
-import { type NotificationTemplate, UNSUBSCRIBE_VARIABLE } from '../domain/notification-template';
+import {
+  type NotificationTemplate,
+  REPLY_TO_VARIABLE,
+  UNSUBSCRIBE_VARIABLE,
+} from '../domain/notification-template';
 import { renderContent } from '../domain/template';
 import {
   NOTIFICATION_LOG_STORE,
@@ -152,6 +156,7 @@ export class NotificationDispatcher implements Notifier {
     }
 
     const rendered = renderContent(content.parsed, variables);
+    const replyTo = variables[REPLY_TO_VARIABLE];
     const templateVersionId = content.source === 'version' ? content.version.id : null;
     const attempts = record.attempts + 1;
     try {
@@ -161,6 +166,7 @@ export class NotificationDispatcher implements Notifier {
         html: rendered.html,
         text: rendered.text,
         idempotencyKey: record.id,
+        ...(typeof replyTo === 'string' && replyTo !== '' ? { replyTo } : {}),
         ...(template.category === 'marketing'
           ? {
               headers: {

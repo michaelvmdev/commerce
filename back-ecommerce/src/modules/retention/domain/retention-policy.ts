@@ -87,6 +87,12 @@ export const ECOMMERCE_RETENTION_RULES = [
     keepDays: 730,
     description: 'Registro de correos enviados; salvo los del Libro de Reclamaciones',
   },
+  {
+    code: 'support_inbound_emails',
+    action: 'delete',
+    keepDays: 365,
+    description: 'Correos recibidos por el buzón de soporte (el mensaje queda en el ticket)',
+  },
 ] as const satisfies readonly RetentionRule[];
 
 export type EcommerceRetentionCode = (typeof ECOMMERCE_RETENTION_RULES)[number]['code'];

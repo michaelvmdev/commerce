@@ -1,6 +1,6 @@
-import { type EcommerceSettingKey, isEcommerceSettingKey } from '@commerce/contracts';
+import { type EcommerceSettingKey, isEcommerceSettingKey, isSupportSlaTargets } from '@commerce/contracts';
 import { DomainError, err, ok, type Result } from '@commerce/kernel';
-import { Ruc } from '@commerce/peru';
+import { isWorkingSchedule, Ruc } from '@commerce/peru';
 
 /**
  * Copia local de la configuración del ERP (doc 17 §3.6): parámetros con vigencia y datos de la
@@ -29,6 +29,8 @@ const VALID: Record<EcommerceSettingKey, (value: unknown) => boolean> = {
   },
   return_window_days: (value) => isInteger(value, 1, 365),
   pending_payment_expiry_minutes: (value) => isInteger(value, 5, 1440),
+  support_business_hours: isWorkingSchedule,
+  support_sla_targets: isSupportSlaTargets,
 };
 
 /**

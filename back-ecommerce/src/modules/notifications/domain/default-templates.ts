@@ -310,6 +310,63 @@ Ver la pregunta en la tienda: {{productUrl}}`,
     },
   },
   {
+    code: 'support_ticket_received',
+    mandatory: true,
+    required: ['ticketNumber', 'subject', 'message', 'ticketUrl'],
+    sample: {
+      requesterName: 'Ana',
+      ticketNumber: 'TCK-000123',
+      subject: '¿Cuándo llega mi pedido?',
+      message: 'Hola, hice el pedido #10458 el lunes y aún no tengo noticias.',
+      ticketUrl: 'https://tienda.pe/ayuda/consultas/abc123',
+    },
+    content: {
+      subject: '[{{ticketNumber}}] Recibimos tu consulta: {{subject}}',
+      bodyHtml:
+        page(`<p>Hola {{requesterName}}, recibimos tu consulta <strong>{{ticketNumber}}</strong> («{{subject}}») y te responderemos lo antes posible.</p>
+<div style="white-space:pre-wrap;border-left:3px solid #ddd;padding-left:12px;color:#555">{{message}}</div>
+<p>Puedes responder a este correo para agregar información, o <a href="{{ticketUrl}}">ver tu consulta en la tienda</a>.</p>`),
+      bodyText: `Hola {{requesterName}}, recibimos tu consulta {{ticketNumber}} («{{subject}}») y te responderemos lo antes posible.
+
+{{message}}
+
+Puedes responder a este correo para agregar información, o ver tu consulta en la tienda: {{ticketUrl}}`,
+    },
+  },
+  {
+    code: 'support_reply',
+    mandatory: true,
+    required: ['ticketNumber', 'subject', 'message', 'ticketUrl'],
+    sample: {
+      requesterName: 'Ana',
+      ticketNumber: 'TCK-000123',
+      subject: '¿Cuándo llega mi pedido?',
+      message: 'Hola Ana, tu pedido salió hoy con Olva Courier. Te llegará el jueves.',
+      agentName: 'Carla',
+      solved: true,
+      ticketUrl: 'https://tienda.pe/ayuda/consultas/abc123',
+    },
+    content: {
+      subject: '[{{ticketNumber}}] {{subject}}',
+      bodyHtml: page(`<p>Hola {{requesterName}},</p>
+<div style="white-space:pre-wrap">{{message}}</div>
+<p>{{agentName}}<br>Atención al cliente</p>
+{{#if solved}}${note('Damos tu consulta por resuelta. Si necesitas algo más, responde a este correo en los próximos 7 días y la reabriremos.')}{{else}}${note('Responde a este correo para continuar la conversación.')}{{/if}}
+<p style="color:#555">Consulta {{ticketNumber}}: {{subject}} · <a href="{{ticketUrl}}">Ver la conversación en la tienda</a></p>`),
+      bodyText: `Hola {{requesterName}},
+
+{{message}}
+
+{{agentName}}
+Atención al cliente
+
+{{#if solved}}Damos tu consulta por resuelta. Si necesitas algo más, responde a este correo en los próximos 7 días y la reabriremos.{{else}}Responde a este correo para continuar la conversación.{{/if}}
+
+Consulta {{ticketNumber}}: {{subject}}
+Ver la conversación en la tienda: {{ticketUrl}}`,
+    },
+  },
+  {
     code: 'nps_survey',
     mandatory: false,
     required: ['question', 'surveyUrl'],

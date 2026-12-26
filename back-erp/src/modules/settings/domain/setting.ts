@@ -1,5 +1,6 @@
 import { DomainError, err, ok, type Result } from '@commerce/kernel';
-import { type IsoDate } from '@commerce/peru';
+import { isSupportSlaTargets } from '@commerce/contracts';
+import { type IsoDate, isWorkingSchedule } from '@commerce/peru';
 
 export type SettingKind = 'tax_parameter' | 'business_policy';
 
@@ -102,6 +103,17 @@ const KNOWN_KEYS: Record<string, { kind: SettingKind; valid: (s: Setting) => boo
     kind: 'business_policy',
     valid: (s) => isInteger(s.jsonValue, 0, 100_000),
     hint: 'un número entero de céntimos entre 0 y 100 000',
+  },
+  // Tickets de soporte de la tienda (doc 21 §5).
+  support_business_hours: {
+    kind: 'business_policy',
+    valid: (s) => isWorkingSchedule(s.jsonValue),
+    hint: 'un horario {"mon": ["09:00", "18:00"], …} con al menos un día y cada tramo con inicio antes del fin',
+  },
+  support_sla_targets: {
+    kind: 'business_policy',
+    valid: (s) => isSupportSlaTargets(s.jsonValue),
+    hint: 'los minutos hábiles {firstResponseMinutes, resolutionMinutes} de low, normal, high y urgent, sin plazos más largos en una prioridad más alta',
   },
 };
 

@@ -42,6 +42,9 @@ export const RATE_LIMITS = {
   productAlert: { limit: 20, windowSeconds: 3_600 },
   /** Baja en un clic desde el correo de marketing (el token es imposible de adivinar). */
   unsubscribe: { limit: 30, windowSeconds: 600 },
+  /** Atención al cliente: abrir un ticket (con o sin cuenta) y escribir en él. */
+  supportTicket: { limit: 5, windowSeconds: 3_600 },
+  supportMessage: { limit: 20, windowSeconds: 3_600 },
 } as const satisfies Record<string, RateLimitRule>;
 
 /** Nombre del único throttler registrado (los límites van por ruta con `@RateLimit`). */

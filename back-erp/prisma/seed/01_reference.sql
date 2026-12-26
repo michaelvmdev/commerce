@@ -83,7 +83,13 @@ INSERT INTO business_policies (id, key, value, valid_from, notes) VALUES
   (gen_random_uuid(), 'credit_overdue_grace_days',       '0',                                   '2026-01-01', 'B2B: días de atraso tolerados antes de retener un pedido por crédito'),
   (gen_random_uuid(), 'psp_settlement_days',             '7',                                   '2026-01-01', 'Culqi: días para liquidar un cargo antes de alertar'),
   (gen_random_uuid(), 'psp_deposit_days',                '3',                                   '2026-01-01', 'Culqi: días entre la liquidación y el depósito'),
-  (gen_random_uuid(), 'detraction_deposit_business_days','5',                                   '2026-01-01', 'Detracción (comprador): día hábil del mes siguiente a la anotación')
+  (gen_random_uuid(), 'detraction_deposit_business_days','5',                                   '2026-01-01', 'Detracción (comprador): día hábil del mes siguiente a la anotación'),
+  (gen_random_uuid(), 'support_business_hours',
+     '{"mon": ["09:00", "18:00"], "tue": ["09:00", "18:00"], "wed": ["09:00", "18:00"], "thu": ["09:00", "18:00"], "fri": ["09:00", "18:00"], "sat": ["09:00", "13:00"]}',
+     '2026-01-01', 'Soporte: horario de atención en hora de Lima (sin feriados), doc 21'),
+  (gen_random_uuid(), 'support_sla_targets',
+     '{"low": {"firstResponseMinutes": 960, "resolutionMinutes": 2700}, "normal": {"firstResponseMinutes": 480, "resolutionMinutes": 1620}, "high": {"firstResponseMinutes": 240, "resolutionMinutes": 960}, "urgent": {"firstResponseMinutes": 120, "resolutionMinutes": 480}}',
+     '2026-01-01', 'Soporte: minutos hábiles de primera respuesta y resolución por prioridad, doc 21')
 ON CONFLICT (key, valid_from) DO NOTHING;
 
 -- ─── Tipos de detracción (SPOT, anexos 2 y 3; VALIDAR CON EL CONTADOR) ─────

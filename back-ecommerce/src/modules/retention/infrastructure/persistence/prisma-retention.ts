@@ -54,6 +54,9 @@ const STATEMENTS: Record<EcommerceRetentionCode, Statement> = {
       WHERE queued_at < ${cutoff} AND next_attempt_at IS NULL
         AND NOT starts_with(idempotency_key, 'complaint_')
       LIMIT ${limit})`,
+  support_inbound_emails: (db, cutoff, limit) => db.$executeRaw`
+    DELETE FROM support_inbound_emails WHERE id IN (
+      SELECT id FROM support_inbound_emails WHERE created_at < ${cutoff} LIMIT ${limit})`,
 };
 
 @Injectable()

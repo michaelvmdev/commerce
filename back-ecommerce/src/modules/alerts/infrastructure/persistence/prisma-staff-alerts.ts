@@ -60,6 +60,23 @@ const HITS: Record<EcommerceAlertCode, (ctx: AlertContext) => Prisma.Sql> = {
         JOIN surveys s ON s.id = r.survey_id
         JOIN survey_invitations i ON i.id = r.invitation_id
        WHERE f.status = 'open'`,
+  'support.first_response_overdue': () => Prisma.sql`
+      SELECT t.id::text AS id,
+             'TCK-' || lpad(t.number::text, 6, '0') || ' · ' || t.priority || ' · ' || t.subject AS label,
+             t.first_response_due_at AS at
+        FROM support_tickets t
+       WHERE t.status = 'open' AND t.first_responded_at IS NULL AND t.first_response_due_at < now()`,
+  'support.resolution_overdue': () => Prisma.sql`
+      SELECT t.id::text AS id,
+             'TCK-' || lpad(t.number::text, 6, '0') || ' · ' || t.priority || ' · ' || t.subject AS label,
+             t.resolution_due_at AS at
+        FROM support_tickets t
+       WHERE t.status = 'open' AND t.resolution_due_at < now()`,
+  'support.unassigned': () => Prisma.sql`
+      SELECT t.id::text AS id, 'TCK-' || lpad(t.number::text, 6, '0') || ' · ' || t.subject AS label,
+             t.created_at AS at
+        FROM support_tickets t
+       WHERE t.status = 'open' AND t.assignee_staff_id IS NULL`,
   'questions.to_handle': () => Prisma.sql`
       SELECT q.id::text AS id,
              p.title || CASE WHEN q.status = 'pending' THEN ' · por moderar'

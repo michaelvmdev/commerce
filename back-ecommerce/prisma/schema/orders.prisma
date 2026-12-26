@@ -107,6 +107,7 @@ model Order {
   refunds           Refund[]
   redemptions       Redemption[]
   returnRequests    ReturnRequest[]
+  supportTickets    SupportTicket[]
   reviewRequest     ReviewRequest?
   valueTransactions ValueTransaction[]
 

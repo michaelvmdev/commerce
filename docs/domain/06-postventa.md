@@ -142,7 +142,7 @@ Secuencia típica después de la entrega (requiere consentimiento si es comercia
 
 ## 9. Soporte
 
-Para el MVP: contacto por email/WhatsApp y notas internas en el pedido. Más adelante, un módulo de **tickets** (`SupportTicket`: canal, pedido, categoría, prioridad, SLA, conversación) o integración con un helpdesk externo.
+Para el MVP: contacto por email/WhatsApp y notas internas en el pedido. En la fase 6, módulo de **tickets** propio (`support`: canal, pedido, categoría, prioridad, SLA, conversación): ver doc 21.
 
 ## 10. Implicancias para la base de datos
 

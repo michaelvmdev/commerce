@@ -144,6 +144,21 @@ describe('nueva versión de un parámetro', () => {
     expect(pos('pos_max_discount_percent', '10')).toBe('settings.invalid_value');
     expect(pos('pos_cash_difference_tolerance_cents', 500)).toBeNull();
     expect(pos('pos_cash_difference_tolerance_cents', -1)).toBe('settings.invalid_value');
+    // Tickets de soporte de la tienda.
+    expect(pos('support_business_hours', { mon: ['09:00', '18:00'] })).toBeNull();
+    expect(pos('support_business_hours', { mon: ['18:00', '09:00'] })).toBe('settings.invalid_value');
+    const target = (firstResponseMinutes: number, resolutionMinutes: number) => ({
+      firstResponseMinutes,
+      resolutionMinutes,
+    });
+    const sla = {
+      low: target(960, 2700),
+      normal: target(480, 1620),
+      high: target(240, 960),
+      urgent: target(120, 480),
+    };
+    expect(pos('support_sla_targets', sla)).toBeNull();
+    expect(pos('support_sla_targets', { ...sla, urgent: target(600, 900) })).toBe('settings.invalid_value');
   });
 
   it('arma la foto de las claves pedidas: vigentes y futuras, en orden', () => {

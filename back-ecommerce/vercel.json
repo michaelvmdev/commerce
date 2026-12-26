@@ -13,6 +13,7 @@
     { "path": "/api/v1/internal/feedback/invitations", "schedule": "30 15 * * *" },
     { "path": "/api/v1/internal/loyalty/run", "schedule": "0 11 * * *" },
     { "path": "/api/v1/internal/segments/run", "schedule": "15 11 * * *" },
-    { "path": "/api/v1/internal/marketing/run", "schedule": "*/15 * * * *" }
+    { "path": "/api/v1/internal/marketing/run", "schedule": "*/15 * * * *" },
+    { "path": "/api/v1/internal/support/auto-close", "schedule": "30 12 * * *" }
   ]
 }

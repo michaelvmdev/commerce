@@ -34,6 +34,8 @@ import {
   type RefundResult,
 } from '../src/modules/payments/application/ports';
 import { type GatewayCharge, type GatewayRefund } from '../src/modules/payments/domain/reconciliation';
+import { INBOUND_EMAIL_READER } from '../src/modules/support/application/ports';
+import { type InboundEmail } from '../src/modules/support/domain/inbound-email';
 import { EMAIL_SENDER, type EmailMessage } from '../src/shared/application/email';
 import { STORE_POLICIES, type StorePolicies } from '../src/shared/application/store-policies';
 import { signSvix } from '../src/modules/notifications/infrastructure/http/resend-webhook';
@@ -123,6 +125,8 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
   /** Simula una caída del proveedor de correo. */
   let failEmails = false;
   const culqi = new ScriptedCulqi();
+  /** Correos que «recibió» el buzón de soporte (lo que Resend devolvería al pedirlos). */
+  const inboundEmails = new Map<string, InboundEmail>();
 
   beforeAll(async () => {
     db = await startTestDatabase();
@@ -154,6 +158,7 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
       // Supertest llega por loopback (exento); el límite por IP se prueba con la IP que informa el BFF.
       BFF_PROXY_SECRET,
       RATE_LIMIT_ALLOWLIST: '127.0.0.1,::1',
+      SUPPORT_INBOUND_ADDRESS: 'soporte@inbound.tienda.test',
     });
     // Import dinámico: ConfigModule.forRoot valida el entorno al cargar AppModule,
     // así que debe ocurrir después de apuntar DATABASE_URL al contenedor.
@@ -170,6 +175,8 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
       })
       .overrideProvider(PAYMENT_GATEWAY)
       .useValue(culqi)
+      .overrideProvider(INBOUND_EMAIL_READER)
+      .useValue({ enabled: true, read: async (id: string) => inboundEmails.get(id) ?? null })
       .compile();
     app = moduleRef.createNestApplication({ bufferLogs: true, rawBody: true });
     configureApp(app, 'Commerce E-commerce API');
@@ -7236,6 +7243,346 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
       const again = await http().get(PURGE).set('Authorization', `Bearer ${CRON_SECRET}`).expect(200);
       expect(again.body.rules.find((r: { code: string }) => r.code === 'outbox_published').affected).toBe(0);
       expect(await db.auditLog.count({ where: { action: 'retention.purge' } })).toBe(2);
+    });
+  });
+
+  describe('atención al cliente: tickets por web y correo, conversación, SLA y cierre (doc 21)', () => {
+    const prisma = () => app.get(PrismaService);
+    const BASE = '/api/v1/backoffice/support';
+    const agent = async (permissions = ['ecommerce:support.manage']) =>
+      `Bearer ${await issuer.sign({ permissions })}`;
+    const lastMailTo = (to: string) => [...sentEmails].reverse().find((m) => m.to === to)!;
+    const deliverInbound = (emailId: string) => {
+      const body = JSON.stringify({
+        type: 'email.received',
+        created_at: new Date().toISOString(),
+        data: { email_id: emailId, from: 'x', to: [], subject: 'x' },
+      });
+      const ts = Math.floor(Date.now() / 1000);
+      return http()
+        .post('/api/v1/notifications/resend/webhook')
+        .set('Content-Type', 'application/json')
+        .set('svix-id', `msg_${emailId}`)
+        .set('svix-timestamp', String(ts))
+        .set('svix-signature', signSvix(RESEND_WEBHOOK_SECRET, `msg_${emailId}`, ts, body))
+        .send(body)
+        .expect(200);
+    };
+    const inbound = (id: string, over: Partial<InboundEmail>): InboundEmail => ({
+      providerEmailId: id,
+      from: 'Rosa Huamán <rosa.soporte@correo.pe>',
+      to: ['soporte@inbound.tienda.test'],
+      subject: 'Consulta',
+      text: 'Hola',
+      html: null,
+      authentication: { spf: 'pass', dkim: 'pass', dmarc: 'pass' },
+      attachments: [],
+      receivedAt: new Date(),
+      ...over,
+    });
+    let guest = { id: '', code: '', accessToken: '' };
+
+    it('un invitado abre un ticket (con Idempotency-Key), recibe el acuse con Reply-To y lo ve con su enlace', async () => {
+      const body = {
+        subject: '¿Hacen envíos a Piura?',
+        category: 'shipping',
+        body: 'Quisiera saber si llegan a Piura y cuánto demora.',
+        name: 'Rosa Huamán',
+        email: 'rosa.soporte@correo.pe',
+      };
+      const missingKey = await http().post('/api/v1/store/support/tickets').send(body).expect(422);
+      expect(missingKey.body.code).toBe('idempotency.key_required');
+      const invalid = await http()
+        .post('/api/v1/store/support/tickets')
+        .set('Idempotency-Key', 'soporte-e2e-0')
+        .send({ ...body, email: undefined })
+        .expect(422);
+      expect(invalid.body.code).toBe('support.invalid_email');
+
+      const created = await http()
+        .post('/api/v1/store/support/tickets')
+        .set('Idempotency-Key', 'soporte-e2e-1')
+        .send(body)
+        .expect(201);
+      expect(created.body).toEqual({
+        id: expect.stringMatching(UUID_PATTERN),
+        code: expect.stringMatching(/^TCK-\d{6}$/),
+        accessToken: expect.stringMatching(/^\d+\.[0-9a-f]{32}$/),
+      });
+      guest = created.body;
+      const replay = await http()
+        .post('/api/v1/store/support/tickets')
+        .set('Idempotency-Key', 'soporte-e2e-1')
+        .send(body)
+        .expect(201);
+      expect(replay.headers['idempotent-replayed']).toBe('true');
+      expect(replay.body).toEqual(guest);
+
+      const mail = lastMailTo('rosa.soporte@correo.pe');
+      expect(mail.subject).toBe(`[${guest.code}] Recibimos tu consulta: ¿Hacen envíos a Piura?`);
+      expect(mail.replyTo).toMatch(/^soporte\+t\d+-[0-9a-f]{20}@inbound\.tienda\.test$/);
+      expect(mail.text).toContain(`https://tienda.test/ayuda/consultas/${guest.accessToken}`);
+
+      const view = await http().get(`/api/v1/store/support/tickets/access/${guest.accessToken}`).expect(200);
+      expect(view.headers['cache-control']).toBe('no-store');
+      expect(view.body).toMatchObject({ code: guest.code, status: 'open', category: 'shipping' });
+      expect(view.body.messages).toEqual([
+        expect.objectContaining({ fromStore: false, authorName: 'Rosa Huamán' }),
+      ]);
+      const forged = guest.accessToken.replace(/.$/, (c) => (c === '0' ? '1' : '0'));
+      expect((await http().get(`/api/v1/store/support/tickets/access/${forged}`).expect(404)).body.code).toBe(
+        'support.ticket_not_found',
+      );
+    });
+
+    it('el personal ve la bandeja, se asigna, responde (correo) y deja el ticket en espera', async () => {
+      await http()
+        .get(`${BASE}/tickets`)
+        .set('Authorization', await agent(['ecommerce:orders.read']))
+        .expect(403);
+      const list = await http()
+        .get(`${BASE}/tickets?status=active&q=${encodeURIComponent('rosa.soporte')}`)
+        .set('Authorization', await agent())
+        .expect(200);
+      expect(list.body.total).toBe(1);
+      expect(list.body.items[0]).toMatchObject({
+        id: guest.id,
+        code: guest.code,
+        priority: 'normal',
+        firstResponse: { state: expect.stringMatching(/^(on_time|due_soon|overdue)$/) },
+      });
+
+      const assigned = await http()
+        .patch(`${BASE}/tickets/${guest.id}`)
+        .set('Authorization', await agent())
+        .send({ version: 0, assignee: 'me', priority: 'high' })
+        .expect(200);
+      expect(assigned.body).toEqual({ version: 1 });
+      const stale = await http()
+        .post(`${BASE}/tickets/${guest.id}/replies`)
+        .set('Authorization', await agent())
+        .send({ version: 0, body: 'Hola', status: 'pending' })
+        .expect(409);
+      expect(stale.body).toMatchObject({ code: 'support.version_mismatch', details: { currentVersion: 1 } });
+
+      const replied = await http()
+        .post(`${BASE}/tickets/${guest.id}/replies`)
+        .set('Authorization', await agent())
+        .send({ version: 1, body: 'Sí llegamos a Piura: 3 a 5 días hábiles.', status: 'pending' })
+        .expect(200);
+      expect(replied.body).toEqual({ version: 2 });
+      const mail = lastMailTo('rosa.soporte@correo.pe');
+      expect(mail.subject).toBe(`[${guest.code}] ¿Hacen envíos a Piura?`);
+      expect(mail.text).toContain('Sí llegamos a Piura');
+
+      const note = await http()
+        .post(`${BASE}/tickets/${guest.id}/notes`)
+        .set('Authorization', await agent())
+        .send({ version: 2, body: 'Confirmar tarifa con logística' })
+        .expect(200);
+      expect(note.body).toEqual({ version: 3 });
+    });
+
+    it('la respuesta por correo (Reply-To) llega por el webhook y reabre el ticket; repetida no se duplica', async () => {
+      const replyTo = lastMailTo('rosa.soporte@correo.pe').replyTo!;
+      inboundEmails.set(
+        'em_support_1',
+        inbound('em_support_1', {
+          to: [replyTo],
+          subject: `Re: [${guest.code}] ¿Hacen envíos a Piura?`,
+          text: 'Perfecto, ¿y el envío cuánto cuesta?\n\nEl lun, 4 ene 2027 a las 10:00, Tienda escribió:\n> Sí llegamos a Piura',
+        }),
+      );
+      expect((await deliverInbound('em_support_1')).body).toEqual({ result: 'attached' });
+      expect((await deliverInbound('em_support_1')).body).toEqual({ result: 'duplicate' });
+
+      const detail = await http()
+        .get(`${BASE}/tickets/${guest.id}`)
+        .set('Authorization', await agent())
+        .expect(200);
+      expect(detail.body).toMatchObject({
+        status: 'open',
+        priority: 'high',
+        assigneeName: expect.any(String),
+      });
+      const messages = detail.body.messages as { kind: string; channel: string; body: string }[];
+      expect(messages.filter((m) => m.kind === 'message').map((m) => [m.channel, m.body])).toEqual([
+        ['web', 'Quisiera saber si llegan a Piura y cuánto demora.'],
+        ['backoffice', 'Sí llegamos a Piura: 3 a 5 días hábiles.'],
+        ['email', 'Perfecto, ¿y el envío cuánto cuesta?'],
+      ]);
+      expect(messages.some((m) => m.kind === 'note')).toBe(true);
+      expect(await prisma().supportInboundEmail.count({ where: { providerEmailId: 'em_support_1' } })).toBe(
+        1,
+      );
+
+      // El cliente no ve las notas internas ni los cambios.
+      const view = await http().get(`/api/v1/store/support/tickets/access/${guest.accessToken}`).expect(200);
+      expect(view.body.messages).toHaveLength(3);
+
+      // Un correo nuevo (sin token) abre otro ticket; lo propio y lo que falla la autenticación no.
+      inboundEmails.set(
+        'em_support_2',
+        inbound('em_support_2', { from: 'pedro.nuevo@correo.pe', subject: 'RV: Factura' }),
+      );
+      inboundEmails.set('em_support_3', inbound('em_support_3', { from: 'rebotes@inbound.tienda.test' }));
+      inboundEmails.set(
+        'em_support_4',
+        inbound('em_support_4', { authentication: { spf: 'fail', dkim: 'fail', dmarc: 'fail' } }),
+      );
+      expect((await deliverInbound('em_support_2')).body).toEqual({ result: 'created' });
+      expect((await deliverInbound('em_support_3')).body).toEqual({ result: 'ignored' });
+      expect((await deliverInbound('em_support_4')).body).toEqual({ result: 'rejected' });
+      expect((await deliverInbound('em_support_404')).body).toEqual({ result: 'not_found' });
+      const created = await prisma().supportTicket.findFirstOrThrow({
+        where: { requesterEmail: 'pedro.nuevo@correo.pe' },
+      });
+      expect(created).toMatchObject({ channel: 'email', subject: 'Factura', category: 'other' });
+    });
+
+    it('el invitado responde con su enlace; el personal resuelve y el Cron cierra a los 7 días', async () => {
+      await http()
+        .post(`/api/v1/store/support/tickets/access/${guest.accessToken}/messages`)
+        .send({ body: 'Gracias, espero la tarifa.' })
+        .expect(204);
+      const { version } = await prisma().supportTicket.findUniqueOrThrow({ where: { id: guest.id } });
+      await http()
+        .post(`${BASE}/tickets/${guest.id}/solve`)
+        .set('Authorization', await agent())
+        .send({ version })
+        .expect(200);
+      await http()
+        .post(`${BASE}/tickets/${guest.id}/solve`)
+        .set('Authorization', await agent())
+        .send({ version: version + 1 })
+        .expect(409);
+
+      const AUTO_CLOSE = '/api/v1/internal/support/auto-close';
+      await http().get(AUTO_CLOSE).expect(401);
+      const eightDaysAgo = new Date(Date.now() - 8 * 86_400_000);
+      await prisma().supportTicket.update({
+        where: { id: guest.id },
+        data: { solvedAt: eightDaysAgo, pendingSince: eightDaysAgo },
+      });
+      const run = await http().get(AUTO_CLOSE).set('Authorization', `Bearer ${CRON_SECRET}`).expect(200);
+      expect(run.body).toEqual({ checked: 1, closed: 1 });
+      const view = await http().get(`/api/v1/store/support/tickets/access/${guest.accessToken}`).expect(200);
+      expect(view.body.status).toBe('closed');
+      const closed = await http()
+        .post(`/api/v1/store/support/tickets/access/${guest.accessToken}/messages`)
+        .send({ body: 'Otra consulta' })
+        .expect(409);
+      expect(closed.body.code).toBe('support.ticket_closed');
+    });
+
+    it('un cliente con cuenta abre y sigue sus consultas; el personal registra una por WhatsApp', async () => {
+      const res = await http()
+        .post('/api/v1/customers/auth/register')
+        .send({
+          email: 'soporte.cliente@correo.pe',
+          password: 'brisa marina en chorrillos',
+          firstName: 'Mario',
+          lastName: 'Quispe',
+          acceptTerms: true,
+          acceptPrivacy: true,
+        })
+        .expect(201);
+      const token = res.body.accessToken as string;
+      const opened = await http()
+        .post('/api/v1/store/support/tickets')
+        .set('Authorization', `Bearer ${token}`)
+        .set('Idempotency-Key', 'soporte-e2e-cliente')
+        .send({ subject: 'Cambio de talla', category: 'returns', body: 'Me quedó grande la polera.' })
+        .expect(201);
+      expect(opened.body.accessToken).toBeNull();
+      expect(lastMailTo('soporte.cliente@correo.pe').text).toContain(
+        `https://tienda.test/cuenta/consultas/${opened.body.id}`,
+      );
+
+      const mine = await http()
+        .get('/api/v1/customers/me/support/tickets')
+        .set('Authorization', `Bearer ${token}`)
+        .expect(200);
+      expect(mine.body).toMatchObject({ total: 1, items: [{ id: opened.body.id, status: 'open' }] });
+      await http()
+        .post(`/api/v1/customers/me/support/tickets/${opened.body.id}/messages`)
+        .set('Authorization', `Bearer ${token}`)
+        .send({ body: 'Es la talla M.' })
+        .expect(204);
+      const detail = await http()
+        .get(`/api/v1/customers/me/support/tickets/${opened.body.id}`)
+        .set('Authorization', `Bearer ${token}`)
+        .expect(200);
+      expect(detail.body.messages).toHaveLength(2);
+      await http()
+        .get(`/api/v1/customers/me/support/tickets/${guest.id}`)
+        .set('Authorization', `Bearer ${token}`)
+        .expect(404);
+
+      const whatsapp = await http()
+        .post(`${BASE}/tickets`)
+        .set('Authorization', await agent())
+        .send({
+          channel: 'whatsapp',
+          name: 'Julia Ramos',
+          email: 'julia.ramos@correo.pe',
+          subject: 'Pedido sin llegar',
+          category: 'order_status',
+          priority: 'urgent',
+          body: 'Escribió por WhatsApp: su pedido no llega.',
+        })
+        .expect(201);
+      expect(whatsapp.body).toMatchObject({ channel: 'whatsapp', priority: 'urgent', version: 0 });
+      expect(whatsapp.body.messages[0]).toMatchObject({ authorKind: 'customer', channel: 'whatsapp' });
+    });
+
+    it('las métricas del mes y los avisos al personal cuentan los tickets', async () => {
+      const month = limaDate(new Date()).slice(0, 7);
+      const metrics = await http()
+        .get(`${BASE}/metrics?month=${month}`)
+        .set('Authorization', await agent())
+        .expect(200);
+      expect(metrics.body).toMatchObject({ month, created: 4, firstResponded: 1 });
+      expect(metrics.body.byChannel).toEqual({ web: 2, email: 1, whatsapp: 1 });
+      await http()
+        .get(`${BASE}/metrics?month=2027-13`)
+        .set('Authorization', await agent())
+        .expect(422);
+
+      const alerts = await http()
+        .get('/api/v1/backoffice/staff-alerts')
+        .set('Authorization', await agent())
+        .expect(200);
+      expect(alerts.body.alerts).toEqual(
+        expect.arrayContaining([expect.objectContaining({ code: 'support.unassigned', count: 3 })]),
+      );
+    });
+
+    it('la bandeja filtra por estado, prioridad, tema, canal, responsable, plazo y texto', async () => {
+      const list = async (query: string) => {
+        const res = await http()
+          .get(`${BASE}/tickets?${query}`)
+          .set('Authorization', await agent())
+          .expect(200);
+        return res.body as { items: { code: string; channel: string }[]; total: number };
+      };
+      const all = await list('pageSize=50');
+      expect(all.total).toBe(4);
+      expect((await list('status=active')).total).toBeLessThanOrEqual(4);
+      expect((await list('status=closed')).items.every((t) => t.code.startsWith('TCK-'))).toBe(true);
+      expect((await list('channel=whatsapp')).items.map((t) => t.channel)).toEqual(['whatsapp']);
+      await list('priority=urgent');
+      await list('category=other');
+      await list('assignee=me');
+      await list('assignee=unassigned');
+      await list('deadline=overdue');
+      await list('deadline=due_soon');
+      const code = all.items[0]!.code;
+      expect((await list(`q=${encodeURIComponent(code)}`)).items.map((t) => t.code)).toContain(code);
+      await http()
+        .get(`${BASE}/tickets?status=nope`)
+        .set('Authorization', await agent())
+        .expect(422);
     });
   });
 

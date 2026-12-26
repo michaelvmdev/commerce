@@ -9,6 +9,8 @@ export interface EmailMessage {
    * (Resend: cabecera `Idempotency-Key`, 24 h).
    */
   readonly idempotencyKey?: string;
+  /** Dirección de respuesta (`Reply-To`): los tickets de soporte reciben así las respuestas. */
+  readonly replyTo?: string;
   /**
    * Cabeceras extra. En marketing: `List-Unsubscribe` y `List-Unsubscribe-Post` (baja en un
    * clic, RFC 8058; Gmail y Yahoo la exigen para envíos masivos).

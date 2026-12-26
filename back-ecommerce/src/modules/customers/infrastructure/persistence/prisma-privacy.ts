@@ -290,66 +290,85 @@ export class PrismaPersonalDataVault implements PersonalDataVault {
               segmentMemberships: { include: { segment: { select: { name: true } } } },
             },
           });
-    const [consents, orders, complaints, requests, reviews, questions, answers, surveys, points, marketing] =
-      await Promise.all([
-        db.consent.findMany({
-          where: byCustomerOrEmail(subject, 'email'),
-          orderBy: { occurredAt: 'asc' },
-          include: { legalDocumentVersion: { select: { versionNumber: true } } },
-        }),
-        db.order.findMany({
-          where: subjectOrders(subject),
-          orderBy: { placedAt: 'asc' },
-          include: {
-            lines: { orderBy: { position: 'asc' } },
-            addresses: true,
-            invoiceData: true,
-            returnRequests: { orderBy: { createdAt: 'asc' } },
-          },
-        }),
-        db.complaint.findMany({
-          where: { consumerEmail: { equals: subject.email, mode: 'insensitive' } },
-          orderBy: { filedAt: 'asc' },
-        }),
-        db.dataSubjectRequest.findMany({
-          where: byCustomerOrEmail(subject, 'email') as Prisma.DataSubjectRequestWhereInput,
-          orderBy: { createdAt: 'asc' },
-        }),
-        subject.customerId === null
-          ? Promise.resolve([])
-          : db.review.findMany({
-              where: { customerId: subject.customerId },
-              orderBy: { createdAt: 'asc' },
-              include: { product: { select: { title: true } } },
-            }),
-        subject.customerId === null
-          ? Promise.resolve([])
-          : db.productQuestion.findMany({
-              where: { customerId: subject.customerId },
-              orderBy: { createdAt: 'asc' },
-              include: { product: { select: { title: true } } },
-            }),
-        subject.customerId === null
-          ? Promise.resolve([])
-          : db.productAnswer.findMany({
-              where: { authorType: 'customer', authorId: subject.customerId },
-              orderBy: { createdAt: 'asc' },
-              include: { question: { select: { body: true, product: { select: { title: true } } } } },
-            }),
-        db.surveyResponse.findMany({
-          where: { invitation: byCustomerOrEmail(subject, 'email') as Prisma.SurveyInvitationWhereInput },
-          orderBy: { respondedAt: 'asc' },
-          include: { survey: { select: { name: true } } },
-        }),
-        subject.customerId === null
-          ? Promise.resolve([])
-          : db.valueTransaction.findMany({
-              where: { account: { customerId: subject.customerId, type: 'loyalty_points' } },
-              orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-              include: { order: { select: { number: true } }, couponCode: { select: { code: true } } },
-            }),
-        this.marketingOf(db, subject),
-      ]);
+    const [
+      consents,
+      orders,
+      complaints,
+      requests,
+      reviews,
+      questions,
+      answers,
+      surveys,
+      points,
+      marketing,
+      tickets,
+    ] = await Promise.all([
+      db.consent.findMany({
+        where: byCustomerOrEmail(subject, 'email'),
+        orderBy: { occurredAt: 'asc' },
+        include: { legalDocumentVersion: { select: { versionNumber: true } } },
+      }),
+      db.order.findMany({
+        where: subjectOrders(subject),
+        orderBy: { placedAt: 'asc' },
+        include: {
+          lines: { orderBy: { position: 'asc' } },
+          addresses: true,
+          invoiceData: true,
+          returnRequests: { orderBy: { createdAt: 'asc' } },
+        },
+      }),
+      db.complaint.findMany({
+        where: { consumerEmail: { equals: subject.email, mode: 'insensitive' } },
+        orderBy: { filedAt: 'asc' },
+      }),
+      db.dataSubjectRequest.findMany({
+        where: byCustomerOrEmail(subject, 'email') as Prisma.DataSubjectRequestWhereInput,
+        orderBy: { createdAt: 'asc' },
+      }),
+      subject.customerId === null
+        ? Promise.resolve([])
+        : db.review.findMany({
+            where: { customerId: subject.customerId },
+            orderBy: { createdAt: 'asc' },
+            include: { product: { select: { title: true } } },
+          }),
+      subject.customerId === null
+        ? Promise.resolve([])
+        : db.productQuestion.findMany({
+            where: { customerId: subject.customerId },
+            orderBy: { createdAt: 'asc' },
+            include: { product: { select: { title: true } } },
+          }),
+      subject.customerId === null
+        ? Promise.resolve([])
+        : db.productAnswer.findMany({
+            where: { authorType: 'customer', authorId: subject.customerId },
+            orderBy: { createdAt: 'asc' },
+            include: { question: { select: { body: true, product: { select: { title: true } } } } },
+          }),
+      db.surveyResponse.findMany({
+        where: { invitation: byCustomerOrEmail(subject, 'email') as Prisma.SurveyInvitationWhereInput },
+        orderBy: { respondedAt: 'asc' },
+        include: { survey: { select: { name: true } } },
+      }),
+      subject.customerId === null
+        ? Promise.resolve([])
+        : db.valueTransaction.findMany({
+            where: { account: { customerId: subject.customerId, type: 'loyalty_points' } },
+            orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+            include: { order: { select: { number: true } }, couponCode: { select: { code: true } } },
+          }),
+      this.marketingOf(db, subject),
+      db.supportTicket.findMany({
+        where: byCustomerOrEmail(subject, 'requesterEmail') as Prisma.SupportTicketWhereInput,
+        orderBy: { createdAt: 'asc' },
+        include: {
+          messages: { where: { kind: 'message' }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] },
+          order: { select: { number: true } },
+        },
+      }),
+    ]);
     return {
       generatedAt: now.toISOString(),
       subject: { customerId: subject.customerId, email: subject.email },
@@ -524,6 +543,21 @@ export class PrismaPersonalDataVault implements PersonalDataVault {
         expiresAt: t.expiresAt,
         createdAt: t.createdAt,
       })),
+      supportTickets: tickets.map((t) => ({
+        code: `TCK-${String(t.number).padStart(6, '0')}`,
+        channel: t.channel,
+        subject: t.subject,
+        category: t.category,
+        status: t.status,
+        orderNumber: t.order === null ? null : Number(t.order.number),
+        createdAt: t.createdAt,
+        messages: t.messages.map((m) => ({
+          fromStore: m.authorKind === 'staff',
+          channel: m.channel,
+          body: m.body,
+          createdAt: m.createdAt,
+        })),
+      })),
       dataRequests: requests.map((r) => ({
         type: r.type,
         status: r.status,
@@ -620,6 +654,31 @@ export class PrismaPersonalDataVault implements PersonalDataVault {
       await tx.surveyInvitation.updateMany({
         where: byCustomerOrEmail(subject, 'email') as Prisma.SurveyInvitationWhereInput,
         data: { email: replacementEmail },
+      });
+      // Los tickets de soporte quedan (historial de atención) sin los datos del solicitante ni el
+      // texto que escribió; las respuestas de la tienda se conservan.
+      const tickets = await tx.supportTicket.findMany({
+        where: byCustomerOrEmail(subject, 'requesterEmail') as Prisma.SupportTicketWhereInput,
+        select: { id: true },
+      });
+      if (tickets.length > 0) {
+        const ticketIds = tickets.map((t) => t.id);
+        await tx.supportTicket.updateMany({
+          where: { id: { in: ticketIds } },
+          data: { requesterName: ANONYMIZED_NAME, requesterEmail: replacementEmail, anonymizedAt: now },
+        });
+        await tx.supportMessage.updateMany({
+          where: { ticketId: { in: ticketIds }, authorKind: 'customer', redactedAt: null },
+          data: { body: '', authorName: ANONYMIZED_NAME, redactedAt: now },
+        });
+        await tx.supportInboundEmail.updateMany({
+          where: { ticketId: { in: ticketIds } },
+          data: { fromAddress: replacementEmail, toAddresses: [], subject: null },
+        });
+      }
+      await tx.supportInboundEmail.updateMany({
+        where: { fromAddress: { equals: subject.email, mode: 'insensitive' } },
+        data: { fromAddress: replacementEmail, toAddresses: [], subject: null },
       });
       await tx.customerLoginAttempt.deleteMany({
         where: byCustomerOrEmail(subject, 'email') as Prisma.CustomerLoginAttemptWhereInput,

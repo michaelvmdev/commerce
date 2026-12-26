@@ -228,6 +228,8 @@ Hoy: email/WhatsApp + notas en el pedido (doc 06 §9). Falta decidir si se const
 
 **Recomendación:** MVP sin tickets propios. En la fase de crecimiento, evaluar un helpdesk externo integrado (los tickets enlazan pedido y cliente por API) antes que construirlo.
 
+**Decisión (2026-12-26, fase 6):** tickets propios en `back-ecommerce` (módulo `support`), con correo entrante por Resend y SLA por prioridad en horas hábiles (doc 21).
+
 ### 3.12 Couriers e integración logística
 Hoy hay un catálogo manual de couriers con plantilla de enlace de seguimiento, y el despacho y la entrega se registran a mano en el ERP (doc 05 §6.5). Faltan: generación de **etiquetas**, **manifiesto** de entrega al courier, recojo programado y recepción de estados por webhook.
 

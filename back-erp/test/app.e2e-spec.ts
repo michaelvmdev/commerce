@@ -544,14 +544,26 @@ describe('ERP API (e2e con PostgreSQL real)', () => {
         const before = (await settingsEvents()).length;
         const res = await http().post('/api/v1/settings/ecommerce-sync').set(admin()).expect(200);
         expect(res.body).toEqual({
-          keys: ['igv_rate', 'pending_payment_expiry_minutes', 'return_window_days'],
+          keys: [
+            'igv_rate',
+            'pending_payment_expiry_minutes',
+            'return_window_days',
+            'support_business_hours',
+            'support_sla_targets',
+          ],
           company: false,
         });
         const events = await settingsEvents();
         expect(events).toHaveLength(before + 1);
         const keys = (events.at(-1)!.payload as { changes: { key: string }[] }).changes.map((c) => c.key);
         expect(new Set(keys)).toEqual(
-          new Set(['igv_rate', 'pending_payment_expiry_minutes', 'return_window_days']),
+          new Set([
+            'igv_rate',
+            'pending_payment_expiry_minutes',
+            'return_window_days',
+            'support_business_hours',
+            'support_sla_targets',
+          ]),
         );
       });
     });

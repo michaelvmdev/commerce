@@ -111,6 +111,16 @@ const SURVEY_RESPONSE = (score: number, category: string, extra = '') => `${SURV
     '00000000-0000-7000-8000-000000000001', ${score}, '${category}', 'Llegó tarde' ${extra === '' ? '' : `, ${extra}`}
   FROM surveys WHERE code = 'nps_post_delivery';`;
 
+const TICKET = `INSERT INTO support_tickets (id, channel, category, subject, requester_name, requester_email,
+    sla_policy, first_response_due_at, resolution_due_at, created_at)
+  VALUES ('00000000-0000-7000-8000-0000000000f1', 'web', 'shipping', '¿Llegan a Piura?', 'Luis', 'luis@example.com',
+    '{}', '2027-01-04T23:00:00Z', '2027-01-07T15:00:00Z', '2027-01-04T15:00:00Z');
+  INSERT INTO support_messages (id, ticket_id, kind, author_kind, author_name, channel, body)
+  VALUES ('00000000-0000-7000-8000-0000000000f2', '00000000-0000-7000-8000-0000000000f1', 'message', 'customer',
+    'Luis', 'web', 'Hola');`;
+const CLOSE_TICKET = `UPDATE support_tickets SET status = 'closed', solved_at = '2027-01-05T15:00:00Z',
+    closed_at = '2027-01-12T15:00:00Z' WHERE id = '00000000-0000-7000-8000-0000000000f1';`;
+
 const cases: Case[] = [
   {
     name: 'Semillas cargadas e idempotentes',
@@ -123,7 +133,7 @@ const cases: Case[] = [
       );
       assertEqual(
         (await one<{ n: number }>(db, 'SELECT count(*)::int AS n FROM notification_templates')).n,
-        30,
+        32,
         'plantillas',
       );
       assertEqual(
@@ -1029,6 +1039,80 @@ const cases: Case[] = [
         DO $$ BEGIN
           IF EXISTS (SELECT 1 FROM payment_reconciliations) THEN RAISE EXCEPTION 'no se borró'; END IF;
         END $$;`);
+    },
+  },
+  {
+    name: 'soporte: ticket de WhatsApp sin quién lo registró → rechazado',
+    expect: /ck_support_tickets_origin/,
+    run: async (db) => {
+      await db.exec(TICKET.replace("'web', 'shipping'", "'whatsapp', 'shipping'"));
+    },
+  },
+  {
+    name: 'soporte: resuelto sin fecha ni pausa → rechazado',
+    expect: /ck_support_tickets_status/,
+    run: async (db) => {
+      await db.exec(
+        `${TICKET} UPDATE support_tickets SET status = 'solved' WHERE id = '00000000-0000-7000-8000-0000000000f1';`,
+      );
+    },
+  },
+  {
+    name: 'soporte: el ticket no se borra → rechazado',
+    expect: /no se borra/,
+    run: async (db) => {
+      await db.exec(`${TICKET} DELETE FROM support_messages; DELETE FROM support_tickets;`);
+    },
+  },
+  {
+    name: 'soporte: un ticket cerrado no cambia de estado ni recibe mensajes del cliente → rechazado',
+    expect: /cerrado/,
+    run: async (db) => {
+      await db.exec(`${TICKET} ${CLOSE_TICKET}
+        INSERT INTO support_messages (id, ticket_id, kind, author_kind, author_name, channel, body)
+        VALUES ('00000000-0000-7000-8000-0000000000f3', '00000000-0000-7000-8000-0000000000f1', 'message',
+          'customer', 'Luis', 'web', 'Otra');`);
+    },
+  },
+  {
+    name: 'soporte: cerrado admite notas internas y la anonimización ARCO → ok',
+    expect: 'ok',
+    run: async (db) => {
+      await db.exec(`${TICKET} ${CLOSE_TICKET}
+        INSERT INTO support_messages (id, ticket_id, kind, author_kind, author_name, staff_id, channel, body)
+        VALUES ('00000000-0000-7000-8000-0000000000f3', '00000000-0000-7000-8000-0000000000f1', 'note',
+          'staff', 'Carla', '${STAFF_ID}', 'backoffice', 'Cliente llamó');
+        UPDATE support_tickets SET requester_name = 'Anonimizado', requester_email = 'anonimizado+1@anonimizado.invalid',
+          anonymized_at = now() WHERE id = '00000000-0000-7000-8000-0000000000f1';
+        UPDATE support_messages SET body = '', author_name = 'Anonimizado', redacted_at = now()
+          WHERE id = '00000000-0000-7000-8000-0000000000f2';`);
+    },
+  },
+  {
+    name: 'soporte: el texto de un mensaje no se edita → rechazado',
+    expect: /solo cambian al anonimizarse/,
+    run: async (db) => {
+      await db.exec(
+        `${TICKET} UPDATE support_messages SET body = 'Otro texto' WHERE id = '00000000-0000-7000-8000-0000000000f2';`,
+      );
+    },
+  },
+  {
+    name: 'soporte: nota interna escrita por el cliente → rechazado',
+    expect: /ck_support_messages_author/,
+    run: async (db) => {
+      await db.exec(`${TICKET}
+        INSERT INTO support_messages (id, ticket_id, kind, author_kind, author_name, channel, body)
+        VALUES ('00000000-0000-7000-8000-0000000000f3', '00000000-0000-7000-8000-0000000000f1', 'note',
+          'customer', 'Luis', 'web', 'x');`);
+    },
+  },
+  {
+    name: 'soporte: correo entrante adjuntado sin ticket → rechazado',
+    expect: /ck_support_inbound_emails_values/,
+    run: async (db) => {
+      await db.exec(`INSERT INTO support_inbound_emails (id, provider, provider_email_id, from_address, status, received_at)
+        VALUES ('00000000-0000-7000-8000-0000000000f4', 'resend', 'em_1', 'luis@example.com', 'attached', now());`);
     },
   },
   {

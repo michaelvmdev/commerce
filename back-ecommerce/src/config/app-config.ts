@@ -65,6 +65,12 @@ export const envSchema = z.object({
     .regex(/^whsec_[A-Za-z0-9+/=]+$/, 'debe empezar con whsec_')
     .optional(),
   /**
+   * Buzón de soporte que recibe Resend (`soporte@inbound.tienda.pe`): las respuestas a los correos
+   * de un ticket van a `soporte+<token>@…` y el webhook `email.received` las agrega al ticket.
+   * Sin él (o sin `EMAIL_TRANSPORT=resend`) no hay correo entrante.
+   */
+  SUPPORT_INBOUND_ADDRESS: z.email().optional(),
+  /**
    * Token de Vercel Cron (`Authorization: Bearer $CRON_SECRET`) para los barridos internos
    * (`/internal/*`). Sin él, esos endpoints responden 401.
    */
@@ -217,6 +223,8 @@ export class AppConfig {
     | { readonly transport: 'log'; readonly from: string };
   /** null = webhook de Resend deshabilitado (503). */
   readonly resendWebhookSecret: string | null;
+  /** null = sin correo entrante de soporte. */
+  readonly supportInboundAddress: string | null;
   /** null = barridos de Vercel Cron deshabilitados (401). */
   readonly cronSecret: string | null;
   readonly culqi: {
@@ -268,6 +276,7 @@ export class AppConfig {
     };
     this.email = emailConfig(env);
     this.resendWebhookSecret = env.RESEND_WEBHOOK_SECRET ?? null;
+    this.supportInboundAddress = env.SUPPORT_INBOUND_ADDRESS?.toLowerCase() ?? null;
     this.cronSecret = env.CRON_SECRET ?? null;
     if (env.ERP_EVENTS_URL !== undefined && env.INTEGRATION_EVENTS_SECRET === undefined) {
       throw new Error(

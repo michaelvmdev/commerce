@@ -150,5 +150,7 @@ INSERT INTO notification_templates (id, code, name, channel, category) VALUES
   (gen_random_uuid(), 'win_back',               'Recuperar cliente',                   'email', 'marketing'),
   (gen_random_uuid(), 'birthday',               'Cumpleaños',                          'email', 'marketing'),
   (gen_random_uuid(), 'post_purchase',          'Poscompra (venta cruzada)',           'email', 'marketing'),
-  (gen_random_uuid(), 'price_drop',             'Bajó de precio (solicitado)',         'email', 'transactional')
+  (gen_random_uuid(), 'price_drop',             'Bajó de precio (solicitado)',         'email', 'transactional'),
+  (gen_random_uuid(), 'support_ticket_received','Recibimos tu consulta',               'email', 'transactional'),
+  (gen_random_uuid(), 'support_reply',          'Respuesta a tu consulta',             'email', 'transactional')
 ON CONFLICT (code) DO NOTHING;

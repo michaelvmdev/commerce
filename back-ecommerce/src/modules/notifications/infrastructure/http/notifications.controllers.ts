@@ -32,6 +32,10 @@ import { Inject } from '@nestjs/common';
 
 import { AppConfig } from '../../../../config/app-config';
 import { type AuthenticatedStaff } from '../../../../shared/application/auth';
+import {
+  type InboundEmailOutcome,
+  ReceiveInboundEmailCommand,
+} from '../../../../shared/application/inbound-email';
 import { CLOCK } from '../../../../shared/application/tokens';
 import {
   CurrentStaff,
@@ -80,7 +84,7 @@ import {
   TemplateDetailDto,
   TemplateSummaryDto,
 } from './notification-dtos';
-import { parseResendEvent, verifySvixSignature } from './resend-webhook';
+import { parseResendEvent, receivedEmailId, verifySvixSignature } from './resend-webhook';
 
 const MANAGE = 'ecommerce:notifications.manage';
 
@@ -330,7 +334,7 @@ export class ResendWebhookController {
     @Headers('svix-id') id?: string,
     @Headers('svix-timestamp') timestamp?: string,
     @Headers('svix-signature') signature?: string,
-  ): Promise<{ result: ProviderEventResult | 'ignored' }> {
+  ): Promise<{ result: ProviderEventResult | InboundEmailOutcome | 'ignored' }> {
     const secret = this.config.resendWebhookSecret;
     if (secret === null) throw new ServiceUnavailableException('Webhook de Resend no configurado');
     const raw = request.rawBody ?? Buffer.alloc(0);
@@ -342,6 +346,13 @@ export class ResendWebhookController {
       payload = JSON.parse(raw.toString('utf8'));
     } catch {
       return { result: 'ignored' };
+    }
+    const received = receivedEmailId(payload);
+    if (received !== null) {
+      const result = await this.commands.execute<ReceiveInboundEmailCommand, InboundEmailOutcome>(
+        new ReceiveInboundEmailCommand('resend', received),
+      );
+      return { result };
     }
     const parsed = parseResendEvent(payload);
     if (parsed === null) return { result: 'ignored' };

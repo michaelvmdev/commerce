@@ -16,6 +16,7 @@ import { ComplaintsModule } from './modules/complaints/complaints.module';
 import { ReturnsModule } from './modules/returns/returns.module';
 import { ReviewsModule } from './modules/reviews/reviews.module';
 import { FeedbackModule } from './modules/feedback/feedback.module';
+import { SupportModule } from './modules/support/support.module';
 import { LoyaltyModule } from './modules/loyalty/loyalty.module';
 import { SegmentsModule } from './modules/segments/segments.module';
 import { MarketingModule } from './modules/marketing/marketing.module';
@@ -48,6 +49,7 @@ import { SharedModule } from './shared/shared.module';
     ReturnsModule,
     ReviewsModule,
     FeedbackModule,
+    SupportModule,
     LoyaltyModule,
     SegmentsModule,
     MarketingModule,

@@ -82,6 +82,7 @@ model Customer {
   purchasedGiftCards  GiftCard[]
   notificationPrefs   NotificationPreference[]
   inboxNotifications  InboxNotification[]
+  supportTickets      SupportTicket[]
 
   @@index([emailNormalized])
   @@index([documentType, documentNumber])

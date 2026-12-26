@@ -41,6 +41,13 @@ const MAX_VERSIONS = 200;
 /** Variable con el enlace de baja: obligatoria en las plantillas de marketing. */
 export const UNSUBSCRIBE_VARIABLE = 'unsubscribeUrl';
 
+/**
+ * Variable reservada con la dirección de respuesta (`Reply-To`): la usan los tickets de soporte
+ * para que la respuesta del cliente vuelva al ticket (doc 21 §4). Se guarda con las variables,
+ * así que también vale en los reintentos.
+ */
+export const REPLY_TO_VARIABLE = 'replyTo';
+
 export class NotificationTemplate {
   private props: NotificationTemplateProps;
   private readonly added: TemplateVersionProps[] = [];
