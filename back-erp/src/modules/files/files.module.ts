@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { CqrsModule } from '@nestjs/cqrs';
 import {
   DeleteFile,
   FILE_REPOSITORY,
@@ -12,15 +13,33 @@ import {
 import { type Clock, type IdGenerator } from '@commerce/kernel';
 import { AppConfig } from '../../config/app-config';
 import { CLOCK, ID_GENERATOR } from '../../shared/application/tokens';
+import {
+  ATTACHMENT_DIRECTORY,
+  AttachFileHandler,
+  DeleteAttachmentHandler,
+  GetAttachmentContentHandler,
+  GetAttachmentHandler,
+  ListAttachmentsHandler,
+} from './application/attachments';
+import { AttachmentsController } from './infrastructure/http/attachments.controller';
+import { PrismaAttachmentDirectory } from './infrastructure/persistence/prisma-attachment-directory';
 import { PrismaFileRepository } from './infrastructure/persistence/prisma-file.repository';
 
 /**
- * Archivos adjuntos (comprobantes, actas, extractos…). Dominio y casos de uso en
- * `@commerce/files`; aquí solo el cableado. Sin endpoints HTTP hasta la fase 1
- * (requieren autenticación del personal). Vercel Blob se agrega como otro FileStorage.
+ * Archivos adjuntos (comprobantes, actas, extractos…). Dominio y casos de uso del archivo en
+ * `@commerce/files`; aquí el cableado y los **adjuntos** de los documentos del ERP
+ * (`/api/v1/files`, permisos por tipo de dueño). Vercel Blob se agrega como otro FileStorage.
  */
 @Module({
+  imports: [CqrsModule],
+  controllers: [AttachmentsController],
   providers: [
+    { provide: ATTACHMENT_DIRECTORY, useClass: PrismaAttachmentDirectory },
+    AttachFileHandler,
+    DeleteAttachmentHandler,
+    ListAttachmentsHandler,
+    GetAttachmentHandler,
+    GetAttachmentContentHandler,
     {
       provide: FILE_STORAGE,
       inject: [AppConfig],

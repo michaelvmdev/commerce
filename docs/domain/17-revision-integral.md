@@ -160,6 +160,8 @@ XML/PDF/CDR de comprobantes, actas de destrucción, informes técnicos, fotos de
 
 **Recomendación:** módulo `files` (uno por back): metadatos (`id`, tipo, tamaño, hash SHA-256, entidad dueña, subido por, clasificación: pública / privada / **fiscal**), contenido en **Vercel Blob** (privado salvo imágenes públicas), URLs firmadas temporales para descargar, y **plazo de retención** por clasificación (los fiscales no se borran antes del plazo legal).
 
+**Implementado en `back-erp` (2026-12-26)** (detalle en `back-erp/CLAUDE.md` «Archivos»): adjuntos a los documentos del ERP (proveedor, OC, recepción, factura de proveedor, documento de inventario, recepción de devolución, extracto, asiento manual y expediente de importación) con el permiso de lectura y escritura **del documento dueño**, clasificación privada o fiscal según el tipo (fiscales con 10 años de retención, sin borrado antes) y descarga **por la API** con el JWT (`Content-Disposition: attachment`, `nosniff`, sin caché) en lugar de URLs firmadas mientras el contenido esté en disco local; con Vercel Blob privado se podrá redirigir a una URL temporal. El borrado queda en `audit_logs`.
+
 ### 3.9 Carga inicial y migración de datos
 Para salir en vivo hace falta cargar: productos y variantes, **stock inicial valorizado** (saldo inicial del kardex), proveedores, clientes B2B, saldos de apertura contables, cuentas por pagar y por cobrar abiertas.
 

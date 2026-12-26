@@ -5360,6 +5360,176 @@ describe('ERP API (e2e con PostgreSQL real)', () => {
   describe('files (adaptador Prisma + disco local)', () => {
     const content = new TextEncoder().encode('%PDF-1.7 comprobante');
 
+    describe('adjuntos de documentos (/files, permisos por tipo de dueño)', () => {
+      const prisma = () => app.get(PrismaService);
+      const admin = () => ({ Authorization: `Bearer ${adminToken}` });
+      let buyerToken = '';
+      const buyer = () => ({ Authorization: `Bearer ${buyerToken}` });
+      let supplierId = '';
+      let supplierFileId = '';
+      let fiscalFileId = '';
+      const pdf = Buffer.from('%PDF-1.7 contrato marco');
+
+      beforeAll(async () => {
+        buyerToken = (
+          await http()
+            .post('/api/v1/auth/login')
+            .send({ email: 'compras@empresa.pe', password: 'la llama come pasto en puno' })
+            .expect(200)
+        ).body.accessToken;
+        supplierId = (await prisma().supplier.findFirstOrThrow({ select: { id: true } })).id;
+      });
+
+      it('lista los tipos de documento y sus permisos', async () => {
+        const res = await http().get('/api/v1/files/owner-types').set(buyer()).expect(200);
+        expect(res.body).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              type: 'supplier_invoice',
+              readPermission: 'erp:payables.read',
+              classification: 'fiscal',
+            }),
+            expect.objectContaining({ type: 'import_job', writePermission: null }),
+          ]),
+        );
+      });
+
+      it('compras adjunta un contrato al proveedor, lo lista y lo descarga como adjunto', async () => {
+        const created = await http()
+          .post('/api/v1/files')
+          .set(buyer())
+          .field('ownerType', 'supplier')
+          .field('ownerId', supplierId)
+          .attach('file', pdf, { filename: 'Contrato marco ñandú.pdf', contentType: 'application/pdf' })
+          .expect(201);
+        expect(created.body).toMatchObject({
+          originalName: 'Contrato marco ñandú.pdf',
+          contentType: 'application/pdf',
+          sizeBytes: pdf.byteLength,
+          classification: 'private',
+          ownerType: 'supplier',
+          ownerId: supplierId,
+          uploadedBy: { name: expect.any(String) },
+          retentionUntil: null,
+          canDelete: true,
+        });
+        supplierFileId = created.body.id;
+
+        const list = await http()
+          .get(`/api/v1/files?ownerType=supplier&ownerId=${supplierId}`)
+          .set(buyer())
+          .expect(200);
+        expect(list.body.canAttach).toBe(true);
+        expect(list.body.items.map((f: { id: string }) => f.id)).toContain(supplierFileId);
+
+        const download = await http()
+          .get(`/api/v1/files/${supplierFileId}/content`)
+          .set(buyer())
+          .buffer(true)
+          .parse((res, done) => {
+            const chunks: Buffer[] = [];
+            res.on('data', (chunk: Buffer) => chunks.push(chunk));
+            res.on('end', () => done(null, Buffer.concat(chunks)));
+          })
+          .expect(200);
+        expect(Buffer.compare(download.body as Buffer, pdf)).toBe(0);
+        expect(download.headers['content-type']).toContain('application/pdf');
+        expect(download.headers['content-disposition']).toBe(
+          `attachment; filename="Contrato marco _and_.pdf"; filename*=UTF-8''${encodeURIComponent('Contrato marco ñandú.pdf')}`,
+        );
+        expect(download.headers['cache-control']).toBe('private, no-store');
+        expect(download.headers['x-content-type-options']).toBe('nosniff');
+      });
+
+      it('el PDF de una factura de proveedor es fiscal, queda en su ficha y no se borra', async () => {
+        const invoice = await prisma().supplierInvoice.findFirstOrThrow({ select: { id: true } });
+        const created = await http()
+          .post('/api/v1/files')
+          .set(admin())
+          .field('ownerType', 'supplier_invoice')
+          .field('ownerId', invoice.id)
+          .attach('file', pdf, { filename: 'F001-1.pdf', contentType: 'application/pdf' })
+          .expect(201);
+        fiscalFileId = created.body.id;
+        expect(created.body).toMatchObject({ classification: 'fiscal', canDelete: false });
+        expect(Number(created.body.retentionUntil.slice(0, 4))).toBe(new Date().getUTCFullYear() + 10);
+        const detail = await http().get(`/api/v1/payables/invoices/${invoice.id}`).set(admin()).expect(200);
+        expect(detail.body.files).toEqual(expect.arrayContaining([{ fileId: fiscalFileId, kind: 'pdf' }]));
+
+        const retained = await http().delete(`/api/v1/files/${fiscalFileId}`).set(admin()).expect(422);
+        expect(retained.body.code).toBe('file.retention_active');
+        // Compras no ve las facturas de proveedor: ni la lista ni el archivo.
+        const forbidden = await http()
+          .get(`/api/v1/files?ownerType=supplier_invoice&ownerId=${invoice.id}`)
+          .set(buyer())
+          .expect(403);
+        expect(forbidden.body.code).toBe('files.forbidden');
+        await http().get(`/api/v1/files/${fiscalFileId}`).set(buyer()).expect(404);
+        await http().get(`/api/v1/files/${fiscalFileId}/content`).set(buyer()).expect(404);
+        await http().delete(`/api/v1/files/${fiscalFileId}`).set(buyer()).expect(404);
+      });
+
+      it('rechaza tipos y documentos desconocidos, archivos no permitidos y lo que genera el sistema', async () => {
+        const unknown = await http()
+          .post('/api/v1/files')
+          .set(admin())
+          .field('ownerType', 'payroll')
+          .field('ownerId', supplierId)
+          .attach('file', pdf, { filename: 'x.pdf', contentType: 'application/pdf' })
+          .expect(422);
+        expect(unknown.body.code).toBe('request.validation');
+        const missing = await http()
+          .post('/api/v1/files')
+          .set(admin())
+          .field('ownerType', 'supplier')
+          .field('ownerId', '0193a1b2-c3d4-7e5f-8a6b-0000000000ff')
+          .attach('file', pdf, { filename: 'x.pdf', contentType: 'application/pdf' })
+          .expect(404);
+        expect(missing.body.code).toBe('files.owner_not_found');
+        const exe = await http()
+          .post('/api/v1/files')
+          .set(admin())
+          .field('ownerType', 'supplier')
+          .field('ownerId', supplierId)
+          .attach('file', Buffer.from('MZ'), {
+            filename: 'virus.exe',
+            contentType: 'application/x-msdownload',
+          })
+          .expect(422);
+        expect(exe.body.code).toBe('file.type_not_allowed');
+
+        const job = await prisma().importJob.findFirstOrThrow({ where: { fileId: { not: null } } });
+        const jobFiles = await http()
+          .get(`/api/v1/files?ownerType=import_job&ownerId=${job.id}`)
+          .set(admin())
+          .expect(200);
+        expect(jobFiles.body.canAttach).toBe(false);
+        expect(jobFiles.body.items.map((f: { id: string }) => f.id)).toContain(job.fileId);
+        const system = await http()
+          .post('/api/v1/files')
+          .set(admin())
+          .field('ownerType', 'import_job')
+          .field('ownerId', job.id)
+          .attach('file', pdf, { filename: 'x.pdf', contentType: 'application/pdf' })
+          .expect(403);
+        expect(system.body.code).toBe('files.forbidden');
+      });
+
+      it('borra el adjunto privado y lo deja en la auditoría', async () => {
+        await http().delete(`/api/v1/files/${supplierFileId}`).set(buyer()).expect(204);
+        await http().get(`/api/v1/files/${supplierFileId}`).set(buyer()).expect(404);
+        await http().delete(`/api/v1/files/${supplierFileId}`).set(buyer()).expect(404);
+        const audit = await prisma().auditLog.findFirstOrThrow({
+          where: { action: 'files.deleted', entityId: supplierFileId },
+        });
+        expect(audit.before).toMatchObject({
+          originalName: 'Contrato marco ñandú.pdf',
+          ownerType: 'supplier',
+        });
+        await http().get('/api/v1/files/owner-types').expect(401);
+      });
+    });
+
     it('sube, lee y elimina un archivo privado', async () => {
       const file = unwrap(
         await app.get(UploadFile).execute({
