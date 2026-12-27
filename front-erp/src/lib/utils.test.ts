@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { formatDate, formatDateTime, formatMoney, formatPercent } from './format';
-import { NAVIGATION, isActive, navigationFor } from './navigation';
+import { NAVIGATION, activeHref, isActive, navigationFor } from './navigation';
 import { hasPermission } from './permissions';
 import { hrefWith, oneOf, pageParam, param } from './search-params';
 
@@ -40,7 +40,9 @@ describe('permisos y navegación', () => {
       '/',
       '/aprobaciones',
     ]);
-    expect(navigationFor(['erp:products.read'])).toHaveLength(NAVIGATION.length);
+    expect(navigationFor(['erp:products.read']).map((group) => group.label)).toEqual(['General', 'Catálogo']);
+    const every = NAVIGATION.flatMap((group) => group.items.flatMap((item) => item.permission ?? []));
+    expect(navigationFor(every)).toHaveLength(NAVIGATION.length);
   });
 
   it('sección activa', () => {
@@ -48,6 +50,12 @@ describe('permisos y navegación', () => {
     expect(isActive('/', '/productos')).toBe(false);
     expect(isActive('/productos', '/productos/1')).toBe(true);
     expect(isActive('/productos', '/productosx')).toBe(false);
+  });
+
+  it('resalta la sección más específica', () => {
+    expect(activeHref(NAVIGATION, '/reclamos/gestion/1')).toBe('/reclamos/gestion');
+    expect(activeHref(NAVIGATION, '/reclamos/1')).toBe('/reclamos');
+    expect(activeHref(NAVIGATION, '/nada')).toBeNull();
   });
 });
 

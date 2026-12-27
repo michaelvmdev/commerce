@@ -1,12 +1,81 @@
 'use client';
 
-import { CheckCircle2, House, type LucideIcon, Package } from 'lucide-react';
+import {
+  BadgePercent,
+  Bell,
+  BookOpen,
+  Building2,
+  ChartColumn,
+  CheckCircle2,
+  ClipboardList,
+  CreditCard,
+  FileInput,
+  FileText,
+  Gift,
+  Globe,
+  HandCoins,
+  House,
+  Landmark,
+  LifeBuoy,
+  type LucideIcon,
+  Mail,
+  MessageSquareWarning,
+  Package,
+  Receipt,
+  Settings,
+  Ship,
+  ShoppingBag,
+  ShoppingCart,
+  Star,
+  Store,
+  Truck,
+  Undo2,
+  Upload,
+  UserRound,
+  Users,
+  Wallet,
+  Warehouse,
+} from 'lucide-react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { cn } from '@commerce/ui/lib/utils';
-import { type NavGroup, type NavIcon, isActive } from '@/lib/navigation';
+import { type NavGroup, type NavIcon, activeHref } from '@/lib/navigation';
 
-const ICONS: Record<NavIcon, LucideIcon> = { home: House, approvals: CheckCircle2, products: Package };
+const ICONS: Record<NavIcon, LucideIcon> = {
+  home: House,
+  approvals: CheckCircle2,
+  products: Package,
+  complaints: MessageSquareWarning,
+  store: Store,
+  orders: ShoppingCart,
+  shipping: Truck,
+  billing: Receipt,
+  returns: Undo2,
+  inventory: Warehouse,
+  purchasing: ShoppingBag,
+  payables: FileInput,
+  treasury: Landmark,
+  receivables: HandCoins,
+  accounting: BookOpen,
+  reports: ChartColumn,
+  settings: Settings,
+  users: Users,
+  promotions: BadgePercent,
+  content: FileText,
+  customers: UserRound,
+  reviews: Star,
+  marketing: Mail,
+  support: LifeBuoy,
+  marketplaces: Globe,
+  pos: CreditCard,
+  customs: Ship,
+  imports: Upload,
+  payments: Wallet,
+  loyalty: Gift,
+  notifications: Bell,
+  surveys: ClipboardList,
+  b2b: Building2,
+};
 
 export function SidebarNav({
   groups,
@@ -16,6 +85,7 @@ export function SidebarNav({
   readonly onNavigate?: () => void;
 }) {
   const pathname = usePathname();
+  const current = activeHref(groups, pathname);
   return (
     <nav aria-label="Secciones" className="grid gap-6">
       {groups.map((group) => (
@@ -25,7 +95,7 @@ export function SidebarNav({
           </p>
           {group.items.map((item) => {
             const Icon = ICONS[item.icon];
-            const active = isActive(item.href, pathname);
+            const active = item.href === current;
             return (
               <Link
                 key={item.href}

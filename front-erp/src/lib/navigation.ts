@@ -1,6 +1,39 @@
 import { hasPermission } from './permissions';
 
-export type NavIcon = 'home' | 'approvals' | 'products';
+export type NavIcon =
+  | 'home'
+  | 'approvals'
+  | 'products'
+  | 'complaints'
+  | 'store'
+  | 'orders'
+  | 'shipping'
+  | 'billing'
+  | 'returns'
+  | 'inventory'
+  | 'purchasing'
+  | 'payables'
+  | 'treasury'
+  | 'receivables'
+  | 'accounting'
+  | 'reports'
+  | 'settings'
+  | 'users'
+  | 'promotions'
+  | 'content'
+  | 'customers'
+  | 'reviews'
+  | 'marketing'
+  | 'support'
+  | 'marketplaces'
+  | 'pos'
+  | 'customs'
+  | 'imports'
+  | 'payments'
+  | 'loyalty'
+  | 'notifications'
+  | 'surveys'
+  | 'b2b';
 
 export interface NavItem {
   readonly href: string;
@@ -28,6 +61,23 @@ export const NAVIGATION: readonly NavGroup[] = [
     label: 'Catálogo',
     items: [{ href: '/productos', label: 'Productos', icon: 'products', permission: 'erp:products.read' }],
   },
+  {
+    label: 'Atención',
+    items: [
+      {
+        href: '/reclamos',
+        label: 'Libro de Reclamaciones',
+        icon: 'complaints',
+        permission: 'ecommerce:complaints.manage',
+      },
+      {
+        href: '/reclamos/gestion',
+        label: 'Gestión de reclamos',
+        icon: 'complaints',
+        permission: 'erp:complaints.manage',
+      },
+    ],
+  },
 ];
 
 export function navigationFor(permissions: readonly string[]): NavGroup[] {
@@ -40,4 +90,13 @@ export function navigationFor(permissions: readonly string[]): NavGroup[] {
 /** La sección activa: la ruta exacta para Inicio, el prefijo para las demás. */
 export function isActive(href: string, pathname: string): boolean {
   return href === '/' ? pathname === '/' : pathname === href || pathname.startsWith(`${href}/`);
+}
+
+/** Entre las secciones que calzan con la ruta, la más específica (`/reclamos/gestion` antes que `/reclamos`). */
+export function activeHref(groups: readonly NavGroup[], pathname: string): string | null {
+  let best: string | null = null;
+  for (const item of groups.flatMap((group) => group.items)) {
+    if (isActive(item.href, pathname) && (best === null || item.href.length > best.length)) best = item.href;
+  }
+  return best;
 }
