@@ -1,6 +1,12 @@
 import { Controller, Get, Header, Param, Query, Res } from '@nestjs/common';
 import { QueryBus } from '@nestjs/cqrs';
-import { ApiMovedPermanentlyResponse, ApiOkResponse, ApiPropertyOptional, ApiTags } from '@nestjs/swagger';
+import {
+  ApiMovedPermanentlyResponse,
+  ApiOkResponse,
+  ApiProperty,
+  ApiPropertyOptional,
+  ApiTags,
+} from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
 import {
   ArrayMaxSize,
@@ -117,7 +123,7 @@ class StoreSearchQueryDto extends PaginationQueryDto {
 }
 
 class SlugParamsDto {
-  @IsString() @MaxLength(220) @Matches(SLUG_PATTERN) slug!: string;
+  @ApiProperty({ example: 'polo-basico' }) @IsString() @MaxLength(220) @Matches(SLUG_PATTERN) slug!: string;
 }
 
 /**

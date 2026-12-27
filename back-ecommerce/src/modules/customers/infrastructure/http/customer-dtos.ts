@@ -104,7 +104,9 @@ export class SetConsentRequestDto {
 }
 
 export class ConsentPurposeParamsDto {
-  @IsIn(OPTIONAL_PURPOSES) purpose!: (typeof OPTIONAL_PURPOSES)[number];
+  @ApiProperty({ enum: OPTIONAL_PURPOSES })
+  @IsIn(OPTIONAL_PURPOSES)
+  purpose!: (typeof OPTIONAL_PURPOSES)[number];
 }
 
 export class SessionResponseDto {

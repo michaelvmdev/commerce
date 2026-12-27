@@ -5,6 +5,7 @@
   "scripts": {
     "build": "nest build",
     "start": "node dist/main.js",
+    "openapi:export": "node dist/cli/export-openapi.js ../front-erp/openapi/ecommerce.json",
     "start:dev": "nest start --watch",
     "typecheck": "tsc --noEmit",
     "lint": "eslint src test prisma",

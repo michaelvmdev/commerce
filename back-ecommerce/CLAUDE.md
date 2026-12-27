@@ -491,6 +491,7 @@ Base de datos (desde esta carpeta):
 
 Aplicación (desde esta carpeta, o `pnpm --filter ./<app> <script>` desde la raíz):
 - `pnpm start:dev` (puerto 3001, Swagger en `/api/docs`, JSON en `/api/docs-json`) · `pnpm build` (`nest build` → `dist/`) · `pnpm start`
+- `pnpm openapi:export` (después de `pnpm build`): escribe el Swagger en `../front-erp/openapi/ecommerce.json` sin base de datos (Nest en modo `preview`, entorno de relleno en `src/cli/openapi-env.ts`), para los clientes orval del backoffice. Reexportar al cambiar un endpoint del backoffice; un parámetro de ruta necesita `@ApiProperty` en su DTO o orval falla.
 - `pnpm typecheck` · `pnpm lint` (`eslint src test prisma`)
 - `pnpm test` — unitarias (`src/**/*.spec.ts`), sin Docker
 - `pnpm test:e2e` — `test/**/*.e2e-spec.ts` con **Testcontainers** (`postgres:17-alpine`, aplica migraciones y semillas); requiere Docker
