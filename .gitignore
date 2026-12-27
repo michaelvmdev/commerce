@@ -21,3 +21,9 @@ dist/
 # Caché y logs de Turborepo, salida incremental de tsc
 .turbo/
 *.tsbuildinfo
+
+# Next.js, Storybook y Playwright
+next-env.d.ts
+storybook-static/
+playwright-report/
+test-results/

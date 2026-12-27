@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "front-erp (backends falsos)",
+      "runtimeExecutable": "pnpm",
+      "runtimeArgs": ["--filter", "front-erp", "dev:fake"],
+      "port": 3013
+    }
+  ]
+}

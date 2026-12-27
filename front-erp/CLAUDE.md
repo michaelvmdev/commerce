@@ -2,13 +2,47 @@
 
 Aplicación **Next.js (App Router) + React + TypeScript + Tailwind CSS + shadcn/ui** para el personal interno. Es el **único panel de administración** de la plataforma: su **BFF** llama a `back-erp` o a `back-ecommerce` según la sección (doc 17 §3.1). Un solo login de personal, emitido por el `iam` del ERP; el mismo token sirve para ambos backs (permisos `erp:` / `ecommerce:`). Stack, despliegue en Vercel y requisitos de Perú en `../CLAUDE.md` (se carga automáticamente).
 
-**Estado:** sin código. No generar el proyecto hasta que el usuario lo pida.
+**Estado (2026-12-26):** base lista: BFF con la sesión en cookies, login con 2FA, cambio de contraseña y activación del 2FA como pasos pendientes, marco con menú por permisos, **inicio** con los avisos de los dos sistemas (ADR 0005), **aprobaciones** (bandejas, detalle, aprobar, rechazar y retirar) y **productos** (listado con búsqueda y detalle de variantes). Decisiones en `docs/adr/0006-front-erp-bff-con-sesion-en-cookies-y-vitest.md`. Las demás secciones están por construir.
 
-## Datos de ejecución (previstos)
+## Datos de ejecución
 
-- Puerto local: `3003` · producción en **Vercel**
-- APIs (solo en el servidor, para el BFF): `ERP_API_URL=http://localhost:3002/api/v1` · `ECOMMERCE_API_URL=http://localhost:3001/api/v1`
-- Locale `es-PE`, moneda `S/`, zona horaria `America/Lima`
+- Puerto local: `3003` · producción en **Vercel** · Next 16.5.3 (App Router, Turbopack, `proxy.ts`), React 19.3
+- Variables (solo del servidor, validadas con Zod al primer uso en `src/lib/server/env.ts`; ver `.env.example`):
+  - `ERP_API_URL=http://localhost:3002/api/v1` · `ECOMMERCE_API_URL=http://localhost:3001/api/v1`;
+  - `BFF_PROXY_SECRET`: el mismo de los backends, ≥ 32 caracteres. Con él, los backends confían en `X-Client-IP` y el límite por IP ve al cliente real.
+- Locale `es-PE`, moneda `S/`, zona horaria `America/Lima` (`src/lib/format.ts`)
+- Docs de Next de esta versión en `node_modules/next/dist/docs/` (resueltas desde `front-erp/`); `agentRules: false` y `experimental.agentUpgrade: false` en `next.config.ts` evitan el `AGENTS.md` generado.
+
+## BFF y sesión (ADR 0006)
+
+- Cookies propias `bo_access` (JWT), `bo_refresh` y `bo_csrf`: `httpOnly`, `SameSite=Lax` y `Secure` en producción (`src/lib/server/session.ts`). El navegador nunca ve un token.
+- **Server Actions** de la sesión (`src/features/auth/actions.ts`): login (con `iam.totp_required` pide el código y reenvía todo), cierre de sesión, contraseña e inicio y confirmación del 2FA. Tras confirmar el 2FA se renueva la sesión para quitar el paso pendiente.
+- **`src/proxy.ts`** es el **único** que renueva, cuando faltan menos de 2 minutos:
+  - no renueva en las precargas;
+  - deduplica por token y recuerda el resultado 30 s (`src/lib/server/refresh.ts`), porque el ERP revoca la familia si ve un refresh ya rotado;
+  - sin sesión, una página lleva a `/login?next=` y `/api/*` responde 401.
+- Pasos pendientes del token: `password_change` → `/cuenta/contrasena`, `totp_enrollment` → `/cuenta/2fa`. El layout de `(app)` redirige mientras falten.
+- **Proxy genérico** `/api/erp/[...path]` y `/api/store/[...path]` (`src/lib/server/forward.ts`):
+  - agrega el `Bearer` de la cookie y la IP firmada;
+  - no deja pasar la sesión (salvo `GET auth/me`), `internal`, `integration`, `stock-reservations`, `.well-known` ni `health`; de la tienda solo `backoffice/*` y `files/*`;
+  - en las escrituras exige el mismo `Origin`;
+  - nunca devuelve `Set-Cookie`;
+  - responde los errores en Problem Details: `bff.not_found`, `bff.cross_origin`, `bff.session_required` y `bff.upstream_unavailable`.
+- Lecturas en **Server Components** con `apiFetch(api, path)` y `currentUser()` (`src/lib/server/backend.ts`). Ante un error de `apiFetch` en un `try/catch`, usar `unstable_rethrow` para no tragarse el `redirect` al login.
+
+## Clientes HTTP (orval)
+
+- Swagger versionados en `openapi/erp.json` y `openapi/ecommerce.json`. Se reexportan sin base de datos con `pnpm --filter back-erp openapi:export` y `pnpm --filter back-ecommerce openapi:export` (Nest en modo `preview`; antes, `pnpm --filter <back> build`).
+- `pnpm api:generate` → `src/generated/{erp,store}/` (ignorado por git): `react-query` + `fetch`, `tags-split`, con el mutador `src/lib/api/bff-fetch.ts`. Este lanza `ApiError` con el Problem Details y recarga al login ante un 401.
+- Se quita el prefijo `/api/v1`, así las URLs quedan `/api/erp/...` y `/api/store/...`. Turborepo genera los clientes antes de `build`, `typecheck` y `test` (`turbo.json` de la app).
+- Algunos campos nulos salen tipados como objeto en el Swagger (`oldestAt`, `page`): normalizarlos al usarlos.
+
+## Estructura
+
+- `src/app/`: `login/`, `(account)/cuenta/{contrasena,2fa}` (sin menú) y `(app)/` (con menú: `/`, `aprobaciones/`, `productos/`), más `api/{erp,store}/[...path]`.
+- `src/features/<sección>/`: lógica y componentes (`auth`, `shell`, `alerts`, `approvals`, `products`). `src/components/` tiene `DataTable` (TanStack Table 9, paginación del servidor por la URL) y `Pagination`.
+- `src/lib/`: `navigation.ts` (secciones y permisos: sumar aquí cada pantalla nueva), `permissions.ts`, `format.ts` y `search-params.ts`; `src/lib/server/` es solo del servidor.
+- Componentes base de `@commerce/ui` (`packages/ui`, shadcn sobre `radix-ui`). Tailwind 4 los escanea con `@source` en `src/app/globals.css`.
 
 ## Secciones previstas
 
@@ -48,4 +82,6 @@ Aplicación **Next.js (App Router) + React + TypeScript + Tailwind CSS + shadcn/
 
 ## Comandos
 
-_Se completarán al generar el proyecto (con pnpm: `dev`, `test`, `test:cov`, `e2e`, `lint`, `build`)._
+- `pnpm --filter front-erp dev` (3003, con los backends locales) · `pnpm --filter front-erp dev:fake`: en el 3013, con los backends falsos de `e2e/fake-backend.ts`, sin Docker ni base de datos. Cuentas de prueba en el encabezado de ese archivo.
+- `test` / `test:cov` (**Vitest**, ADR 0006; umbral 80 %; los componentes llevan `// @vitest-environment jsdom` y MSW) · `e2e` (Playwright contra los backends falsos; requiere `pnpm exec playwright install chromium`).
+- `lint` · `typecheck` (`next typegen && tsc --noEmit`) · `build` · `api:generate`.

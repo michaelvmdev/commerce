@@ -4,6 +4,13 @@ pnpm-lock.yaml
 **/src/generated/
 **/.turbo/
 **/node_modules/
+**/.next/
+**/next-env.d.ts
+**/storybook-static/
+**/playwright-report/
+**/test-results/
+# Swagger exportado por los backends (pnpm openapi:export): se versiona tal cual.
+front-erp/openapi/
 **/prisma/migrations/
 # La documentación se escribe a mano (tablas alineadas en español): no reformatear.
 *.md

@@ -1,0 +1,7 @@
+{
+  "extends": "@commerce/tsconfig/react.json",
+  "compilerOptions": {
+    "paths": { "@commerce/ui/*": ["./src/*"] }
+  },
+  "include": ["src", ".storybook", "vitest.config.ts", "vitest.setup.ts"]
+}

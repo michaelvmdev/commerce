@@ -1,5 +1,5 @@
 {
-  "*.{ts,js,mjs,cjs}": ["eslint --fix --no-warn-ignored", "prettier --write"],
-  "*.{json,yml,yaml}": ["prettier --write"],
+  "*.{ts,tsx,js,mjs,cjs}": ["eslint --fix --no-warn-ignored", "prettier --write"],
+  "*.{json,yml,yaml,css}": ["prettier --write"],
   "**/prisma/schema/*.prisma": ["node scripts/prisma-format-staged.mjs"]
 }

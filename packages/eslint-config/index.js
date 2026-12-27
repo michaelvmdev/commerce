@@ -1,6 +1,8 @@
 // Configuración ESLint (flat config) compartida por todo el monorepo.
 import js from '@eslint/js';
+import nextPlugin from '@next/eslint-plugin-next';
 import prettier from 'eslint-config-prettier';
+import reactHooks from 'eslint-plugin-react-hooks';
 import globals from 'globals';
 import tseslint from 'typescript-eslint';
 
@@ -46,6 +48,28 @@ export default tseslint.config(
   {
     files: ['**/*.spec.ts', '**/test/**/*.ts'],
     rules: { '@typescript-eslint/no-non-null-assertion': 'off' },
+  },
+  {
+    // React (front-erp y packages/ui): reglas de los hooks y el navegador como entorno.
+    files: ['front-erp/**/*.{ts,tsx}', 'packages/ui/**/*.{ts,tsx}'],
+    plugins: { 'react-hooks': reactHooks },
+    languageOptions: { globals: { ...globals.browser, ...globals.node } },
+    rules: { ...reactHooks.configs.flat.recommended.rules },
+  },
+  {
+    files: ['front-erp/**/*.{ts,tsx}'],
+    plugins: { '@next/next': nextPlugin },
+    rules: {
+      ...nextPlugin.configs.recommended.rules,
+      ...nextPlugin.configs['core-web-vitals'].rules,
+      // Solo App Router: no hay carpeta `pages/`.
+      '@next/next/no-html-link-for-pages': 'off',
+    },
+  },
+  {
+    // Backends falsos y lanzadores del e2e.
+    files: ['front-erp/e2e/**'],
+    rules: { 'no-console': 'off' },
   },
   prettier,
 );

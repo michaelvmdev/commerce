@@ -1,0 +1,25 @@
+{
+  "$schema": "https://turbo.build/schema.json",
+  "extends": ["//"],
+  "tasks": {
+    "api:generate": {
+      "inputs": ["openapi/**", "orval.config.ts", "src/lib/api/bff-fetch.ts"],
+      "outputs": ["src/generated/**"]
+    },
+    "build": {
+      "dependsOn": ["^build", "api:generate"],
+      "env": ["ERP_API_URL", "ECOMMERCE_API_URL", "BFF_PROXY_SECRET"],
+      "outputs": [".next/**", "!.next/cache/**"]
+    },
+    "typecheck": {
+      "dependsOn": ["^build", "api:generate"]
+    },
+    "test": {
+      "dependsOn": ["api:generate"]
+    },
+    "test:cov": {
+      "dependsOn": ["api:generate"],
+      "outputs": ["coverage/**"]
+    }
+  }
+}
