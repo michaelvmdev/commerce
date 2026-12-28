@@ -40,6 +40,7 @@ describe('ActionForm with fixed rows', () => {
         request={{ api: 'erp', path: '/returns/r1/inspection', body: { version: 3 } }}
         fields={inspectionFields(receipt)}
         submitLabel="Registrar"
+        success="Inspección registrada"
       />,
     );
     expect(screen.queryByRole('button', { name: 'Agregar línea' })).toBeNull();
