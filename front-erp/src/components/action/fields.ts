@@ -54,6 +54,10 @@ export interface FieldSpec {
   /** Campos de cada fila de un `lines`. */
   readonly fields?: readonly FieldSpec[];
   readonly minItems?: number;
+  /** Las filas de un `lines` vienen dadas (`defaultValue`): no se agregan ni se quitan. */
+  readonly fixedRows?: boolean;
+  /** Se muestra pero no se cambia (un `select` que identifica la fila de un `lines` fijo). */
+  readonly readOnly?: boolean;
   readonly accept?: string;
   readonly wide?: boolean;
 }

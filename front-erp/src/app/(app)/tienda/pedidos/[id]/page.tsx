@@ -21,6 +21,8 @@ import {
   type StoreOrderShipment,
   erpOrderNumber,
 } from '@/features/store/orders/orders';
+import { type OrderPayments, openDisputeFields, refundFields } from '@/features/store/payments/payments';
+import { PaymentsSection } from '@/features/store/payments/payments-section';
 import { formatDate, formatDateTime, formatMoney } from '@/lib/format';
 import { labelOf } from '@/lib/labels';
 import type { Page } from '@/lib/page';
@@ -41,9 +43,10 @@ export default async function StoreOrderPage({
   const path = `/backoffice/orders/${encodeURIComponent(id)}`;
   const order = await loadOrNotFound(() => apiFetch<StoreOrderDetail>('store', path));
   if (order === null) notFound();
-  const [documents, shipments, erpOrder] = await Promise.all([
+  const [documents, shipments, payments, erpOrder] = await Promise.all([
     loadOr(() => apiFetch<StoreOrderDocument[]>('store', `${path}/documents`), []),
     loadOr(() => apiFetch<StoreOrderShipment[]>('store', `${path}/shipments`), []),
+    loadOr(() => apiFetch<OrderPayments>('store', `${path}/payments`).then((result) => result.payments), []),
     hasPermission(user.permissions, 'erp:sales.read')
       ? loadOr(
           () =>
@@ -55,6 +58,16 @@ export default async function StoreOrderPage({
         )
       : null,
   ]);
+  const canRefund = hasPermission(user.permissions, 'ecommerce:payments.refund');
+  const canManage = hasPermission(user.permissions, 'ecommerce:orders.manage');
+  const refundableCents = payments.reduce(
+    (sum, payment) => sum + (payment.stray ? 0 : payment.refundableCents),
+    0,
+  );
+  const charged = payments.find((payment) => !payment.stray && payment.paidAt !== null) ?? null;
+  const openDispute = payments.some((payment) =>
+    payment.disputes.some((dispute) => dispute.status === 'open' || dispute.status === 'evidence_submitted'),
+  );
   const address = order.shippingAddress;
   const totals = order.totals;
   const currency = order.currency;
@@ -79,32 +92,61 @@ export default async function StoreOrderPage({
                 Pedido {erpOrder.number} en el ERP
               </Link>
             )}
-            {order.status === 'pending_payment' &&
-              hasPermission(user.permissions, 'ecommerce:orders.manage') && (
-                <ActionButton
-                  label="Cancelar"
-                  submitLabel="Cancelar el pedido"
-                  variant="destructive"
-                  title={`Cancelar el pedido #${order.number}`}
-                  description="Solo pedidos sin pagar: libera los cupones reservados y el stock."
-                  request={{ api: 'store', path: `${path}/cancel`, body: { version: order.version } }}
-                  fields={[
-                    {
-                      name: 'reason',
-                      label: 'Motivo',
-                      kind: 'textarea',
-                      required: true,
-                      minLength: 3,
-                      maxLength: 500,
-                    },
-                  ]}
-                  confirm={{
-                    title: '¿Cancelar el pedido?',
-                    description: 'El cliente recibe un correo; no se puede deshacer.',
-                  }}
-                  success="Pedido cancelado"
-                />
-              )}
+            {canRefund && refundableCents > 0 && !openDispute && (
+              <ActionButton
+                label="Devolver dinero"
+                variant="outline"
+                title={`Devolver dinero del pedido #${order.number}`}
+                description={`Se pide a Culqi; quedan ${formatMoney(refundableCents, currency)} por devolver. El ERP emite la nota de crédito.`}
+                request={{ api: 'store', path: `${path}/refunds`, body: { version: order.version } }}
+                fields={refundFields(
+                  refundableCents,
+                  order.fulfillmentStatus === 'unfulfilled' && order.status === 'confirmed',
+                )}
+                confirm={{
+                  title: '¿Devolver el dinero?',
+                  description:
+                    'Culqi devuelve el monto a la tarjeta o Yape del cliente; no se puede deshacer.',
+                }}
+                success="Devolución pedida a Culqi"
+              />
+            )}
+            {canRefund && charged !== null && !openDispute && (
+              <ActionButton
+                label="Registrar contracargo"
+                variant="outline"
+                title="Contracargo informado por Culqi"
+                description="Mientras siga abierto no se puede devolver dinero de este pedido."
+                request={{ api: 'store', path: `${path}/disputes`, body: { version: order.version } }}
+                fields={openDisputeFields(charged.amountCents - charged.refundedCents)}
+                success="Contracargo registrado"
+              />
+            )}
+            {order.status === 'pending_payment' && canManage && (
+              <ActionButton
+                label="Cancelar"
+                submitLabel="Cancelar el pedido"
+                variant="destructive"
+                title={`Cancelar el pedido #${order.number}`}
+                description="Solo pedidos sin pagar: libera los cupones reservados y el stock."
+                request={{ api: 'store', path: `${path}/cancel`, body: { version: order.version } }}
+                fields={[
+                  {
+                    name: 'reason',
+                    label: 'Motivo',
+                    kind: 'textarea',
+                    required: true,
+                    minLength: 3,
+                    maxLength: 500,
+                  },
+                ]}
+                confirm={{
+                  title: '¿Cancelar el pedido?',
+                  description: 'El cliente recibe un correo; no se puede deshacer.',
+                }}
+                success="Pedido cancelado"
+              />
+            )}
           </>
         }
       />
@@ -216,6 +258,7 @@ export default async function StoreOrderPage({
           />
         </Section>
       </div>
+      <PaymentsSection payments={payments} currency={currency} canRefund={canRefund} canManage={canManage} />
       <Section title={`Envíos (${shipments.length})`}>
         <RecordTable
           rows={shipments}

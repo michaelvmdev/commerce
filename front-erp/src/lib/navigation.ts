@@ -88,6 +88,30 @@ export const NAVIGATION: readonly NavGroup[] = [
       { href: '/despachos', label: 'Despachos', icon: 'shipping', permission: 'erp:shipping.write' },
       { href: '/facturacion', label: 'Comprobantes', icon: 'billing', permission: 'erp:billing.read' },
       {
+        href: '/tienda/devoluciones',
+        label: 'Devoluciones de la tienda',
+        icon: 'returns',
+        permission: 'ecommerce:orders.read',
+      },
+      {
+        href: '/devoluciones',
+        label: 'Recepción de devoluciones',
+        icon: 'returns',
+        permission: 'erp:sales.read',
+      },
+      {
+        href: '/tienda/contracargos',
+        label: 'Contracargos',
+        icon: 'payments',
+        permission: 'ecommerce:orders.read',
+      },
+      {
+        href: '/tienda/conciliaciones',
+        label: 'Conciliación con Culqi',
+        icon: 'payments',
+        permission: 'ecommerce:payments.refund',
+      },
+      {
         href: '/ventas/clientes',
         label: 'Clientes de venta directa',
         icon: 'b2b',

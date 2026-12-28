@@ -347,7 +347,11 @@ function Field({ field, name, register, control, errors, compact }: FieldProps) 
       <select
         {...common}
         {...register(name)}
-        className="h-9 w-full rounded-md border bg-background px-2 text-sm aria-invalid:border-destructive"
+        {...(field.readOnly ? { tabIndex: -1, 'aria-readonly': true } : {})}
+        className={cn(
+          'h-9 w-full rounded-md border bg-background px-2 text-sm aria-invalid:border-destructive',
+          field.readOnly && 'pointer-events-none appearance-none bg-muted',
+        )}
       >
         <option value="">{field.required ? 'Elige una opción' : '—'}</option>
         {field.options?.map((option) => (
@@ -512,28 +516,34 @@ function LinesField({ field, name, register, control, errors }: Omit<FieldProps,
                 compact
               />
             ))}
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              aria-label={`Quitar la línea ${rowIndex + 1}`}
-              onClick={() => remove(rowIndex)}
-            >
-              <Trash2 className="size-4" aria-hidden />
-            </Button>
+            {field.fixedRows ? (
+              <span />
+            ) : (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                aria-label={`Quitar la línea ${rowIndex + 1}`}
+                onClick={() => remove(rowIndex)}
+              >
+                <Trash2 className="size-4" aria-hidden />
+              </Button>
+            )}
           </div>
         ))}
       </div>
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        className="w-fit"
-        onClick={() => append(emptyRow(field) as never)}
-      >
-        <Plus className="size-4" aria-hidden />
-        Agregar línea
-      </Button>
+      {!field.fixedRows && (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="w-fit"
+          onClick={() => append(emptyRow(field) as never)}
+        >
+          <Plus className="size-4" aria-hidden />
+          Agregar línea
+        </Button>
+      )}
       {error && <p className="text-xs text-destructive">{error}</p>}
     </fieldset>
   );
