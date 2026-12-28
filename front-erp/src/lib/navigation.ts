@@ -59,7 +59,21 @@ export const NAVIGATION: readonly NavGroup[] = [
   },
   {
     label: 'Catálogo',
-    items: [{ href: '/productos', label: 'Productos', icon: 'products', permission: 'erp:products.read' }],
+    items: [
+      { href: '/productos', label: 'Productos', icon: 'products', permission: 'erp:products.read' },
+      {
+        href: '/tienda/catalogo',
+        label: 'Catálogo de la tienda',
+        icon: 'store',
+        permission: ['ecommerce:catalog.write', 'ecommerce:catalog.publish'],
+      },
+      {
+        href: '/tienda/categorias',
+        label: 'Categorías de la tienda',
+        icon: 'store',
+        permission: 'ecommerce:catalog.write',
+      },
+    ],
   },
   {
     label: 'Atención',

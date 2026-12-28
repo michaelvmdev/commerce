@@ -241,3 +241,29 @@ describe('translateValidation', () => {
     ]);
   });
 });
+
+describe('pares y selección múltiple', () => {
+  it('convierte «nombre: valor» y la selección múltiple', async () => {
+    const { pairsOf } = await import('./fields');
+    expect(pairsOf('Talla: M, Color: Rojo')).toEqual({ Talla: 'M', Color: 'Rojo' });
+    expect(pairsOf('')).toEqual({});
+    expect(pairsOf('Talla M')).toBeNull();
+    expect(pairsOf('Talla:')).toBeNull();
+    const fields: FieldSpec[] = [
+      { name: 'optionValues', label: 'Opciones', kind: 'pairs', defaultValue: { Talla: 'M' } },
+      { name: 'ids', label: 'Categorías', kind: 'multiselect', defaultValue: ['a'], required: true },
+    ];
+    expect(initialValues(fields)).toEqual({ f0: 'Talla: M', f1: ['a'] });
+    expect(initialValues([{ name: 'ids', label: 'X', kind: 'multiselect' }])).toEqual({ f0: [] });
+    expect(bodyOf(fields, { f0: 'Talla: L, Color: Azul', f1: ['a', 'b'] })).toEqual({
+      optionValues: { Talla: 'L', Color: 'Azul' },
+      ids: ['a', 'b'],
+    });
+    expect(bodyOf(fields, { f0: '', f1: 'x' })).toEqual({ ids: [] });
+    const issues = schemaFor(fields).safeParse({ f0: 'mal', f1: [] });
+    expect(issues.success ? [] : issues.error.issues.map((issue) => issue.message)).toEqual([
+      'Usa «nombre: valor», separados por comas',
+      'Elige al menos una opción',
+    ]);
+  });
+});

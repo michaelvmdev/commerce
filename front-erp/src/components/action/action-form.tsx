@@ -277,7 +277,13 @@ function Field({ field, name, register, control, errors, compact }: FieldProps) 
   const id = `field-${name}`;
   const error = errorAt(errors, name);
   const describedBy = error ? `${id}-error` : field.help ? `${id}-help` : undefined;
-  const wide = field.wide || kind === 'textarea' || kind === 'json' || kind === 'lines' || kind === 'list';
+  const wide =
+    field.wide ||
+    kind === 'textarea' ||
+    kind === 'json' ||
+    kind === 'lines' ||
+    kind === 'list' ||
+    kind === 'pairs';
   const label = (
     <Label htmlFor={id} className={cn(compact && 'sr-only')}>
       {field.label}
@@ -300,6 +306,40 @@ function Field({ field, name, register, control, errors, compact }: FieldProps) 
           </span>
         )}
       </div>
+    );
+  }
+  if (kind === 'multiselect') {
+    return (
+      <fieldset className={cn('grid gap-1.5', !compact && 'sm:col-span-2')} aria-describedby={describedBy}>
+        <legend className="mb-1 text-sm font-medium">
+          {field.label}
+          {field.required && <span className="text-destructive"> *</span>}
+        </legend>
+        <div className="grid max-h-48 gap-1 overflow-y-auto rounded-md border p-2 sm:grid-cols-2">
+          {field.options?.map((option) => (
+            <label key={option.value} className="flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                value={option.value}
+                className="size-4 accent-primary"
+                {...register(name)}
+              />
+              {option.label}
+            </label>
+          ))}
+        </div>
+        {error ? (
+          <p id={`${id}-error`} className="text-xs text-destructive">
+            {error}
+          </p>
+        ) : (
+          field.help && (
+            <p id={`${id}-help`} className="text-xs text-muted-foreground">
+              {field.help}
+            </p>
+          )
+        )}
+      </fieldset>
     );
   }
   if (kind === 'select') {
@@ -346,7 +386,10 @@ function Field({ field, name, register, control, errors, compact }: FieldProps) 
           {...register(name)}
           type={INPUT_TYPES[kind] ?? 'text'}
           inputMode={DECIMAL_KINDS.has(kind) ? 'decimal' : undefined}
-          placeholder={field.placeholder ?? (kind === 'money' ? '0.00' : undefined)}
+          placeholder={
+            field.placeholder ??
+            (kind === 'money' ? '0.00' : kind === 'pairs' ? 'Talla: M, Color: Rojo' : undefined)
+          }
           list={listId}
           autoComplete="off"
         />

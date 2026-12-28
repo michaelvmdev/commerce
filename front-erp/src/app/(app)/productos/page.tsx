@@ -1,4 +1,8 @@
 import type { Metadata } from 'next';
+import Link from 'next/link';
+import { ActionButton } from '@/components/action/action-button';
+import { PageHeader } from '@/components/page-header';
+import { type Reference, newProductFields } from '@/features/products/forms';
 import { notFound } from 'next/navigation';
 import { Button } from '@commerce/ui/components/button';
 import { Input } from '@commerce/ui/components/input';
@@ -26,17 +30,36 @@ export default async function ProductsPage({
   const q = param(params, 'q')?.slice(0, 100);
   const status = oneOf(param(params, 'status'), STATUSES);
   const page = pageParam(params);
-  const result = await apiFetch<ProductPageResponseDto>(
-    'erp',
-    withQuery('/products', { q, status, page, pageSize: PAGE_SIZE }),
-  );
+  const canWrite = hasPermission(user.permissions, 'erp:products.write');
+  const [result, categories, brands] = await Promise.all([
+    apiFetch<ProductPageResponseDto>('erp', withQuery('/products', { q, status, page, pageSize: PAGE_SIZE })),
+    canWrite ? apiFetch<Reference[]>('erp', '/product-categories') : Promise.resolve([]),
+    canWrite ? apiFetch<Reference[]>('erp', '/brands') : Promise.resolve([]),
+  ]);
 
   return (
     <div className="grid gap-4">
-      <div>
-        <h1 className="text-2xl font-semibold">Productos</h1>
-        <p className="text-muted-foreground">Maestro del ERP: SKU, variantes y precio de lista con IGV.</p>
-      </div>
+      <PageHeader
+        title="Productos"
+        description="Maestro del ERP: SKU, variantes y precio de lista con IGV."
+        actions={
+          <>
+            <Button asChild variant="outline" size="sm">
+              <Link href="/productos/categorias">Categorías y marcas</Link>
+            </Button>
+            {canWrite && (
+              <ActionButton
+                label="Nuevo producto"
+                description="Se crea activo; el precio se fija después en cada variante."
+                request={{ api: 'erp', path: '/products' }}
+                fields={newProductFields(categories, brands)}
+                success="Producto creado"
+                redirect="/productos/{id}"
+              />
+            )}
+          </>
+        }
+      />
       <form className="flex flex-wrap gap-2" role="search">
         <Input name="q" defaultValue={q} placeholder="Nombre, SKU o código de barras" className="max-w-xs" />
         <select

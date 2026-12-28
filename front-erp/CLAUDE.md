@@ -2,7 +2,7 @@
 
 Aplicación **Next.js (App Router) + React + TypeScript + Tailwind CSS + shadcn/ui** para el personal interno. Es el **único panel de administración** de la plataforma: su **BFF** llama a `back-erp` o a `back-ecommerce` según la sección (doc 17 §3.1). Un solo login de personal, emitido por el `iam` del ERP; el mismo token sirve para ambos backs (permisos `erp:` / `ecommerce:`). Stack, despliegue en Vercel y requisitos de Perú en `../CLAUDE.md` (se carga automáticamente).
 
-**Estado (2026-12-26):** base lista: BFF con la sesión en cookies, login con 2FA, cambio de contraseña y activación del 2FA como pasos pendientes, marco con menú por permisos, **inicio** con los avisos de los dos sistemas (ADR 0005), **aprobaciones** (bandejas, detalle, aprobar, rechazar y retirar), **productos** (listado con búsqueda y detalle de variantes) y el **Libro de Reclamaciones** (hojas de la tienda con respuesta, cierre y reenvíos; gestión interna del ERP con responsable e historial). Decisiones en `docs/adr/0006-front-erp-bff-con-sesion-en-cookies-y-vitest.md`. Las demás secciones están por construir.
+**Estado (2026-12-26):** base lista: BFF con la sesión en cookies, login con 2FA, cambio de contraseña y activación del 2FA como pasos pendientes, marco con menú por permisos, **inicio** con los avisos de los dos sistemas (ADR 0005), **aprobaciones** (bandejas, detalle, aprobar, rechazar y retirar), **productos** del ERP (alta con variantes, edición, estados, precio con historial, categorías y marcas), el **catálogo de la tienda** (fichas con textos, SEO, categorías, imágenes y publicación con lo que falta; categorías y marcas de la tienda) y el **Libro de Reclamaciones** (hojas de la tienda con respuesta, cierre y reenvíos; gestión interna del ERP con responsable e historial). Decisiones en `docs/adr/0006-front-erp-bff-con-sesion-en-cookies-y-vitest.md`. Las demás secciones están por construir.
 
 ## Datos de ejecución
 
@@ -39,7 +39,7 @@ Aplicación **Next.js (App Router) + React + TypeScript + Tailwind CSS + shadcn/
 
 ## Estructura
 
-- `src/app/`: `login/`, `(account)/cuenta/{contrasena,2fa}` (sin menú) y `(app)/` (con menú: `/`, `aprobaciones/`, `productos/`, `reclamos/` —hojas de la tienda— y `reclamos/gestion/` —casos del ERP—), más `api/{erp,store}/[...path]`.
+- `src/app/`: `login/`, `(account)/cuenta/{contrasena,2fa}` (sin menú) y `(app)/` (con menú: `/`, `aprobaciones/`, `productos/` —con `categorias/` y `[id]/variantes/[variantId]` para el historial de precios—, `tienda/{catalogo,categorias}`, `reclamos/` —hojas de la tienda— y `reclamos/gestion/` —casos del ERP—), más `api/{erp,store}/[...path]`.
 - `src/features/<sección>/`: etiquetas (`labels.ts` con `LabelMap`), tipos de las respuestas y componentes propios de cada sección.
 - `src/components/`, piezas comunes de las pantallas:
   - `PageHeader` y `Section`, `DetailList`, `StatusBadge`, `DownloadLink`;
@@ -47,9 +47,10 @@ Aplicación **Next.js (App Router) + React + TypeScript + Tailwind CSS + shadcn/
   - `FilterChips`, `QueryForm` y `LinkTabs`: filtros por la URL (formularios GET) y bandejas;
   - `Pagination`.
 - **Acciones** (`src/components/action/`): `ActionButton` y `ActionForm` se declaran desde un Server Component con datos serializables (`request` + `fields`):
-  - `fields.ts` define cada campo (`text`, `textarea`, `money` en soles → céntimos, `datetime` de Lima → ISO, `select`, `checkbox`, `list`, `json`, `lines` con filas, `file` → multipart) y su validación con Zod;
+  - `fields.ts` define cada campo (`text`, `textarea`, `money` en soles → céntimos, `datetime` de Lima → ISO, `select`, `multiselect`, `checkbox`, `list`, `pairs` «Talla: M, Color: Rojo» → objeto, `json`, `lines` con filas, `file` → multipart) y su validación con Zod;
   - los errores `errors[].field` del backend se marcan en su campo y los mensajes de class-validator se traducen;
   - `confirm` pide confirmar lo que no se deshace; `idempotent` manda `Idempotency-Key`; `redirect` admite `{campo}` de la respuesta.
+- Las imágenes de la tienda (`/api/v1/files/<id>` en disco local) se muestran por el BFF con `storeMediaUrl` (`src/lib/media.ts`).
 - `src/lib/page.ts` (`Page<T>`, `listQuery` para los filtros de una lista), `src/lib/labels.ts`, y en el servidor `requirePermission` (404 sin permiso) y `loadOrNotFound`/`loadOr` (`src/lib/server/{guard,load}.ts`).
 - `src/lib/`: `navigation.ts` (secciones y permisos: sumar aquí cada pantalla nueva), `permissions.ts`, `format.ts` y `search-params.ts`; `src/lib/server/` es solo del servidor.
 - Componentes base de `@commerce/ui` (`packages/ui`, shadcn sobre `radix-ui`). Tailwind 4 los escanea con `@source` en `src/app/globals.css`.

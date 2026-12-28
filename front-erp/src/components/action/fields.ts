@@ -18,6 +18,8 @@ export type FieldKind =
   | 'select'
   | 'checkbox'
   | 'list'
+  | 'pairs'
+  | 'multiselect'
   | 'json'
   | 'lines'
   | 'file';
@@ -56,7 +58,7 @@ export interface FieldSpec {
   readonly wide?: boolean;
 }
 
-export type FormValue = string | boolean | File | null | FormRow[];
+export type FormValue = string | boolean | File | null | string[] | FormRow[];
 export type FormRow = Record<string, FormValue>;
 export type FormValues = Record<string, FormValue>;
 
@@ -69,6 +71,22 @@ const MONEY = /^-?\d+(\.\d{1,2})?$/;
 export const keyOf = (index: number): string => `f${index}`;
 
 const kindOf = (field: FieldSpec): FieldKind => field.kind ?? 'text';
+
+/** «Talla: M, Color: Rojo» → `{ Talla: 'M', Color: 'Rojo' }`; `null` si una parte no tiene «:». */
+export function pairsOf(text: string): Record<string, string> | null {
+  const result: Record<string, string> = {};
+  for (const part of text
+    .split(/[,\n]/)
+    .map((item) => item.trim())
+    .filter((item) => item !== '')) {
+    const index = part.indexOf(':');
+    const name = part.slice(0, index).trim();
+    const value = part.slice(index + 1).trim();
+    if (index <= 0 || name === '' || value === '') return null;
+    result[name] = value;
+  }
+  return result;
+}
 
 function pad(value: number): string {
   return String(value).padStart(2, '0');
@@ -93,7 +111,13 @@ function initialOf(field: FieldSpec, value: unknown): FormValue {
     const missing = Math.max(0, (field.minItems ?? (field.required ? 1 : 0)) - initial.length);
     return [...initial, ...Array.from({ length: missing }, () => rowOf(subfields, {}))];
   }
+  if (kind === 'multiselect') return Array.isArray(value) ? value.map(String) : [];
   if (value === null || value === undefined) return '';
+  if (kind === 'pairs' && typeof value === 'object' && !Array.isArray(value)) {
+    return Object.entries(value as Record<string, unknown>)
+      .map(([name, item]) => `${name}: ${String(item)}`)
+      .join(', ');
+  }
   if (kind === 'money' && typeof value === 'number') return (value / 100).toFixed(2);
   if (kind === 'datetime' && typeof value === 'string') return limaLocal(value);
   if (kind === 'list' && Array.isArray(value)) return value.join('\n');
@@ -152,6 +176,7 @@ function textSchema(field: FieldSpec): z.ZodType<FormValue> {
       if (field.min !== undefined && number < field.min) fail(`Mínimo ${field.min}`);
       if (field.max !== undefined && number > field.max) fail(`Máximo ${field.max}`);
     }
+    if (kind === 'pairs' && pairsOf(value) === null) fail('Usa «nombre: valor», separados por comas');
     if (kind === 'json') {
       try {
         JSON.parse(value);
@@ -172,6 +197,14 @@ function fieldSchema(field: FieldSpec): z.ZodType<FormValue> {
         message: 'Elige un archivo',
       },
     );
+  }
+  if (kind === 'multiselect') {
+    return z
+      .array(z.string())
+      .refine(
+        (values) => !field.required || values.length > 0,
+        'Elige al menos una opción',
+      ) as unknown as z.ZodType<FormValue>;
   }
   if (kind === 'lines') {
     const min = field.minItems ?? (field.required ? 1 : 0);
@@ -197,8 +230,9 @@ function convert(field: FieldSpec, raw: FormValue): unknown {
   const kind = kindOf(field);
   if (kind === 'checkbox') return raw === true;
   if (kind === 'file') return raw instanceof File ? raw : undefined;
+  if (kind === 'multiselect') return Array.isArray(raw) ? raw.filter((item) => typeof item === 'string') : [];
   if (kind === 'lines') {
-    const rows = Array.isArray(raw) ? raw : [];
+    const rows = Array.isArray(raw) ? (raw as FormRow[]) : [];
     return rows.map((row) => bodyOf(field.fields ?? [], row));
   }
   const value = typeof raw === 'string' ? raw.trim() : '';
@@ -219,6 +253,8 @@ function convert(field: FieldSpec, raw: FormValue): unknown {
         .filter((item) => item !== '');
     case 'json':
       return JSON.parse(value) as unknown;
+    case 'pairs':
+      return pairsOf(value) ?? {};
     default:
       return value;
   }
