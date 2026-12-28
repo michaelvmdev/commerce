@@ -86,6 +86,7 @@ export const NAVIGATION: readonly NavGroup[] = [
       },
       { href: '/ventas', label: 'Pedidos de venta', icon: 'orders', permission: 'erp:sales.read' },
       { href: '/despachos', label: 'Despachos', icon: 'shipping', permission: 'erp:shipping.write' },
+      { href: '/facturacion', label: 'Comprobantes', icon: 'billing', permission: 'erp:billing.read' },
       {
         href: '/ventas/clientes',
         label: 'Clientes de venta directa',
