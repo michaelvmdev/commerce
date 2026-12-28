@@ -76,6 +76,36 @@ export const NAVIGATION: readonly NavGroup[] = [
     ],
   },
   {
+    label: 'Inventario',
+    items: [
+      { href: '/inventario', label: 'Stock', icon: 'inventory', permission: 'erp:inventory.read' },
+      {
+        href: '/inventario/documentos',
+        label: 'Documentos',
+        icon: 'inventory',
+        permission: 'erp:inventory.read',
+      },
+      {
+        href: '/inventario/movimientos',
+        label: 'Kardex',
+        icon: 'inventory',
+        permission: 'erp:inventory.read',
+      },
+      {
+        href: '/inventario/reservas',
+        label: 'Reservas',
+        icon: 'inventory',
+        permission: 'erp:inventory.read',
+      },
+      {
+        href: '/inventario/almacenes',
+        label: 'Almacenes',
+        icon: 'inventory',
+        permission: 'erp:inventory.read',
+      },
+    ],
+  },
+  {
     label: 'Ventas',
     items: [
       {
