@@ -8,8 +8,9 @@
  * y el front con `ERP_API_URL=http://localhost:4010/erp/api/v1` y
  * `ECOMMERCE_API_URL=http://localhost:4010/store/api/v1`.
  *
- * Cuentas (contraseña `clave-de-prueba-1`): `ana@empresa.pe` (con 2FA, código `123456`) y
- * `nuevo@empresa.pe` (contraseña temporal: debe cambiarla y activar el 2FA).
+ * Cuentas (contraseña `clave-de-prueba-1`): `ana@empresa.pe` (con 2FA, código `123456`),
+ * `nuevo@empresa.pe` (contraseña temporal: debe cambiarla y activar el 2FA) y `todo@empresa.pe`
+ * (sin 2FA y con todos los permisos, para recorrer cada sección con listas vacías de `FIXTURES`).
  */
 import { randomUUID } from 'node:crypto';
 import { type IncomingMessage, type ServerResponse, createServer } from 'node:http';
@@ -56,6 +57,80 @@ const users: User[] = [
     pending: ['password_change', 'totp_enrollment'],
   },
 ];
+
+/** Todos los permisos que usa el backoffice: el recorrido por las secciones los necesita. */
+const EVERY_PERMISSION = [
+  'ecommerce:catalog.publish',
+  'ecommerce:catalog.write',
+  'ecommerce:complaints.manage',
+  'ecommerce:content.write',
+  'ecommerce:customers.data_requests',
+  'ecommerce:customers.read',
+  'ecommerce:feedback.manage',
+  'ecommerce:legal.publish',
+  'ecommerce:loyalty.manage',
+  'ecommerce:marketing.write',
+  'ecommerce:notifications.manage',
+  'ecommerce:orders.manage',
+  'ecommerce:orders.read',
+  'ecommerce:payments.refund',
+  'ecommerce:promotions.write',
+  'ecommerce:returns.manage',
+  'ecommerce:reviews.moderate',
+  'ecommerce:shipping_rates.write',
+  'ecommerce:support.manage',
+  'erp:accounting.close_period',
+  'erp:accounting.configure',
+  'erp:accounting.post',
+  'erp:accounting.read',
+  'erp:approvals.decide',
+  'erp:billing.issue',
+  'erp:billing.read',
+  'erp:complaints.manage',
+  'erp:customs.manage',
+  'erp:customs.pay',
+  'erp:customs.read',
+  'erp:inventory.adjust',
+  'erp:inventory.move',
+  'erp:inventory.read',
+  'erp:marketplaces.manage',
+  'erp:marketplaces.read',
+  'erp:payables.read',
+  'erp:payables.write',
+  'erp:periods.reopen',
+  'erp:pos.manage',
+  'erp:pos.read',
+  'erp:pos.sell',
+  'erp:prices.write',
+  'erp:products.read',
+  'erp:products.write',
+  'erp:purchasing.read',
+  'erp:purchasing.write',
+  'erp:receivables.collect',
+  'erp:receivables.read',
+  'erp:reports.read',
+  'erp:returns.inspect',
+  'erp:sales.read',
+  'erp:sales.write',
+  'erp:settings.manage',
+  'erp:shipping.write',
+  'erp:suppliers.write',
+  'erp:treasury.prepare_payments',
+  'erp:treasury.read',
+  'erp:treasury.reconcile',
+  'erp:users.manage',
+];
+
+users.push({
+  id: '0193f3a8-0000-7000-8000-00000000a003',
+  email: 'todo@empresa.pe',
+  fullName: 'Rosa Todo Mendoza',
+  roles: ['admin'],
+  permissions: EVERY_PERMISSION,
+  password: PASSWORD,
+  totpEnabled: false,
+  pending: [],
+});
 
 const refreshTokens = new Map<string, { userId: string; csrf: string }>();
 const accessTokens = new Map<string, { userId: string; exp: number }>();
@@ -386,10 +461,12 @@ async function erp(
       ? problem(response, 404, 'products.not_found', 'No existe')
       : json(response, 200, product);
   }
-  return problem(response, 404, 'not_found', `Sin ruta falsa para ${method} ${path}`);
+  const fixture = fixtureOf('erp', method, path, url);
+  if (fixture !== undefined) return json(response, 200, fixture);
+  return missing(response, 'erp', method, path);
 }
 
-function store(request: IncomingMessage, response: ServerResponse, path: string): void {
+function store(request: IncomingMessage, response: ServerResponse, path: string, url: URL): void {
   if (authenticated(request) === null)
     return problem(response, 401, 'auth.unauthenticated', 'Sesión requerida');
   if (request.method === 'GET' && path === '/backoffice/staff-alerts') {
@@ -412,7 +489,165 @@ function store(request: IncomingMessage, response: ServerResponse, path: string)
       ],
     });
   }
-  return problem(response, 404, 'not_found', `Sin ruta falsa para ${request.method} ${path}`);
+  const fixture = fixtureOf('store', request.method ?? 'GET', path, url);
+  if (fixture !== undefined) return json(response, 200, fixture);
+  return missing(response, 'store', request.method ?? 'GET', path);
+}
+
+// --- Listas vacías de cada sección -----------------------------------------------------------
+
+type Fixture = (url: URL) => unknown;
+const empty: Fixture = (url) => page([], url);
+const none: Fixture = () => [];
+
+/**
+ * Respuestas de lectura con la forma real y sin datos, para recorrer cada sección del menú con
+ * `todo@empresa.pe`. La primera expresión que calza con `GET <ruta>` gana.
+ */
+const salesFigures = {
+  orders: 0,
+  units: 0,
+  giftUnits: 0,
+  returnedUnits: 0,
+  listCents: 0,
+  discountCents: 0,
+  totalCents: 0,
+  igvCents: 0,
+  shippedNetCents: 0,
+  costCents: 0,
+  unitsPendingCost: 0,
+  netCents: 0,
+  marginCents: 0,
+  marginPercent: null,
+  discountPercent: null,
+};
+const aging = { current: 0, d1_30: 0, d31_60: 0, d61_90: 0, over_90: 0, totalCents: 0 };
+const today = () => new Date().toISOString().slice(0, 10);
+
+const FIXTURES: Record<'erp' | 'store', [RegExp, Fixture][]> = {
+  erp: [
+    [
+      /^\/(inventory\/warehouses|treasury\/bank-accounts|roles|product-categories|brands|approvals\/policies)$/,
+      none,
+    ],
+    [/^\/(pos\/registers|marketplaces\/accounts|payables\/aging|accounting\/periods)$/, none],
+    [
+      /^\/settings\/company$/,
+      () => ({
+        ruc: '20123456789',
+        legalName: 'Empresa de Prueba S.A.C.',
+        tradeName: null,
+        fiscalAddress: 'Av. Lima 123',
+        email: null,
+        phone: null,
+        website: null,
+      }),
+    ],
+    [
+      /^\/reports\/sales$/,
+      (url) => ({
+        from: url.searchParams.get('from') ?? today(),
+        to: url.searchParams.get('to') ?? today(),
+        groupBy: url.searchParams.get('groupBy') ?? 'day',
+        rows: [],
+        totals: {
+          ...salesFigures,
+          shippingCents: 0,
+          orderTotalCents: 0,
+          averageOrderCents: null,
+          unitsPerOrder: null,
+        },
+      }),
+    ],
+    [/^\/reports\/dead-stock$/, (url) => ({ days: 90, cutoff: today(), valueCents: 0, ...page([], url) })],
+    [
+      /^\/reports\/inventory-valuation$/,
+      () => ({
+        date: null,
+        groupBy: 'category',
+        rows: [],
+        total: { key: 'total', label: 'Total', skus: 0, units: 0, valueCents: 0 },
+      }),
+    ],
+    [
+      /^\/reports\/igv$/,
+      () => ({
+        period: today().slice(0, 7),
+        from: today(),
+        to: today(),
+        sales: [],
+        purchases: [],
+        settlement: {
+          salesTaxableCents: 0,
+          debitCents: 0,
+          purchasesTaxableCents: 0,
+          creditCents: 0,
+          igvPayableCents: 0,
+          creditBalanceCents: 0,
+        },
+        importPerceptionsCents: 0,
+        pendingSunat: 0,
+      }),
+    ],
+    [
+      /^\/reports\/losses$/,
+      () => ({
+        year: new Date().getFullYear(),
+        rows: [],
+        totalValueCents: 0,
+        desmedroLimitCents: null,
+        desmedroValueCents: 0,
+        notaryRequired: null,
+      }),
+    ],
+    [/^\/receivables\/b2b-aging$/, () => ({ date: today(), customers: [], totals: aging })],
+    [
+      /^\/accounting\/trial-balance$/,
+      (url) => ({
+        period: url.searchParams.get('period') ?? today().slice(0, 7),
+        rows: [],
+        totals: { debitCents: 0, creditCents: 0 },
+      }),
+    ],
+    // Listas paginadas de cada sección.
+    [/^\/(purchasing\/(orders|suppliers|receipts)|payables(\/invoices|\/detractions)?)$/, empty],
+    [
+      /^\/(treasury\/(installments|statements|payments|batches)|sales\/(customers|shipments|quotes|orders))$/,
+      empty,
+    ],
+    [/^\/(returns|complaints|customs\/files|billing\/invoices|users)$/, empty],
+    [/^\/receivables(\/(settlements|receipts|closings|b2b))?$/, empty],
+    [/^\/inventory\/(stock|reservations|movements|documents)$/, empty],
+    [/^\/accounting\/(manual-entries|entries|accounts)$/, empty],
+  ],
+  store: [
+    [
+      /^\/backoffice\/(catalog\/(categories|brands)|shipping\/(methods|zones)|content\/legal-documents)$/,
+      none,
+    ],
+    [/^\/backoffice\/(notifications\/templates|marketing\/flows|feedback\/surveys)$/, none],
+    [
+      /^\/backoffice\/marketing\/settings$/,
+      () => ({ weeklyCap: 3, version: 0, updatedAt: new Date().toISOString() }),
+    ],
+    [
+      /^\/backoffice\/(segments|promotions|support\/tickets|reviews|returns|payment-reconciliations|orders)$/,
+      empty,
+    ],
+    [/^\/backoffice\/(disputes|data-requests|complaints|catalog\/products)$/, empty],
+  ],
+};
+
+function fixtureOf(api: 'erp' | 'store', method: string, path: string, url: URL): unknown {
+  if (method !== 'GET') return undefined;
+  const entry = FIXTURES[api].find(([pattern]) => pattern.test(path));
+  return entry?.[1](url);
+}
+
+/** Ruta sin respuesta falsa: 404 y una línea en la consola para saber qué falta. */
+function missing(response: ServerResponse, api: string, method: string, path: string): void {
+  console.error(`[fake] sin ruta: ${api} ${method} ${path}`);
+  problem(response, 404, 'not_found', `Sin ruta falsa para ${method} ${path}`);
 }
 
 createServer((request, response) => {
@@ -421,7 +656,9 @@ createServer((request, response) => {
   if (match === null) return problem(response, 404, 'not_found', 'Ruta desconocida');
   const [, system, path = '/'] = match;
   const handle =
-    system === 'erp' ? erp(request, response, path, url) : Promise.resolve(store(request, response, path));
+    system === 'erp'
+      ? erp(request, response, path, url)
+      : Promise.resolve(store(request, response, path, url));
   handle.catch((error: unknown) => problem(response, 500, 'fake.error', String(error)));
 }).listen(PORT, () => {
   console.log(`Backend falso en http://localhost:${PORT} (erp y store)`);

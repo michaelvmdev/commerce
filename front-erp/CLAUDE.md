@@ -107,6 +107,6 @@ Aplicación **Next.js (App Router) + React + TypeScript + Tailwind CSS + shadcn/
 
 ## Comandos
 
-- `pnpm --filter front-erp dev` (3003, con los backends locales) · `pnpm --filter front-erp dev:fake`: en el 3013, con los backends falsos de `e2e/fake-backend.ts`, sin Docker ni base de datos. Cuentas de prueba en el encabezado de ese archivo.
+- `pnpm --filter front-erp dev` (3003, con los backends locales) · `pnpm --filter front-erp dev:fake`: en el 3013, con los backends falsos de `e2e/fake-backend.ts`, sin Docker ni base de datos. Cuentas de prueba en el encabezado de ese archivo; `todo@empresa.pe` tiene todos los permisos y `e2e/sections.spec.ts` recorre con ella cada entrada del menú con las listas vacías de `FIXTURES` (una sección nueva que lee otra ruta necesita su respuesta ahí: el backend falso escribe `[fake] sin ruta: …` en la consola).
 - `test` / `test:cov` (**Vitest**, ADR 0006; umbral 80 %; los componentes llevan `// @vitest-environment jsdom` y MSW) · `e2e` (Playwright contra los backends falsos; requiere `pnpm exec playwright install chromium`; en el CI corre en su propio job `e2e-front-erp`).
 - `lint` · `typecheck` (`next typegen && tsc --noEmit`) · `build` · `api:generate`.
