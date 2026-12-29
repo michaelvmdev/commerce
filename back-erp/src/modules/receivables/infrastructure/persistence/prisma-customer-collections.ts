@@ -224,9 +224,10 @@ export class PrismaCustomerCollections implements CustomerCollections {
     open: readonly OpenInstallment[],
   ): Promise<void> {
     if (allocations.length === 0) return;
-    // Primero el cliente (identificado, aún sin aplicar): el trigger de las aplicaciones lo exige.
-    await tx.customerReceipt.update({
-      where: { id: receipt.id },
+    // Primero el cliente (identificado, aún sin aplicar): el trigger de las aplicaciones lo exige. Solo
+    // si estaba por identificar: uno aplicado en parte ya tiene cliente y no vuelve a `identified`.
+    await tx.customerReceipt.updateMany({
+      where: { id: receipt.id, status: 'unidentified' },
       data: { customerId: receipt.customerId, status: 'identified' },
     });
     const byId = new Map(open.map((installment) => [installment.installmentId, installment]));

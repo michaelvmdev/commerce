@@ -7398,12 +7398,27 @@ describe('ERP API (e2e con PostgreSQL real)', () => {
       }).expect(201);
       expect(first.body.status).toBe('identified');
       const installmentId = (await receivableOf()).installments[0].id as string;
+      const firstPart = await http()
+        .post(`/api/v1/receivables/receipts/${first.body.id}/apply`)
+        .set(sales())
+        .send({ version: 0, allocations: [{ installmentId, amountCents: 4_000 }] })
+        .expect(200);
+      expect(firstPart.body).toMatchObject({ status: 'partially_applied', availableCents: 6_000 });
+      // Un cobro aplicado en parte se vuelve a aplicar (a la cuota más antigua) sin volver a `identified`.
+      const firstView = await http()
+        .get(`/api/v1/receivables/receipts/${first.body.id}`)
+        .set(sales())
+        .expect(200);
       const partial = await http()
         .post(`/api/v1/receivables/receipts/${first.body.id}/apply`)
         .set(sales())
-        .send({ version: 0, allocations: [{ installmentId, amountCents: 10_000 }] })
+        .send({ version: firstView.body.version })
         .expect(200);
-      expect(partial.body).toMatchObject({ status: 'applied', creditReleased: false });
+      expect(partial.body).toMatchObject({
+        status: 'applied',
+        creditReleased: false,
+        allocations: [{ installmentId, amountCents: 6_000 }],
+      });
       expect((await customerOf()).status).toBe('credit_hold');
       const stillOverdue = await http()
         .get('/api/v1/receivables/b2b?overdue=true&q=Andina')
@@ -7450,7 +7465,8 @@ describe('ERP API (e2e con PostgreSQL real)', () => {
       const detail = await receivableOf();
       expect(detail).toMatchObject({ status: 'paid', balanceCents: 0, paidCents: 23_600 });
       expect(detail.installments[0].applications).toEqual([
-        expect.objectContaining({ receiptNumber: first.body.number, amountCents: 10_000 }),
+        expect.objectContaining({ receiptNumber: first.body.number, amountCents: 4_000 }),
+        expect.objectContaining({ receiptNumber: first.body.number, amountCents: 6_000 }),
         expect.objectContaining({ receiptNumber: registered.body.number, amountCents: 13_600 }),
       ]);
       expect(detail.actions).toHaveLength(2);

@@ -13,29 +13,29 @@ API REST en **NestJS + TypeScript** que da servicio a `front-erp` (a través de 
 
 ## Bounded contexts / módulos previstos (alcance inicial)
 
-| Módulo       | Responsabilidad                                                        |
-|--------------|------------------------------------------------------------------------|
-| `iam`        | **Proveedor de identidad único del personal** (ERP y e-commerce): usuarios, roles y permisos (`erp:` / `ecommerce:`), JWT firmados con **clave asimétrica** y publicados como **JWKS**, refresh token, **2FA (TOTP)** |
-| `settings`   | Empresa (RUC, régimen, flags tributarios), series por canal y establecimiento, **parámetros tributarios y políticas con vigencia** (IGV, UIT, umbrales, tasas, días de devolución…); emite `SettingsChanged` |
-| `approvals`  | Motor común de aprobaciones (OC, pagos, cuentas bancarias, descuentos, crédito, asientos manuales, ajustes de inventario, promociones del e-commerce). Nadie aprueba lo que creó |
-| `files`      | Adjuntos (XML/PDF/CDR, actas, informes, extractos) en Vercel Blob con clasificación (pública/privada/fiscal) y retención |
-| `imports`    | Carga inicial y masiva por CSV/Excel con simulación y registro por fila (productos, stock inicial valorizado, proveedores, clientes, saldos de apertura) |
-| `products`   | Maestro de productos: SKU, costo, precio de venta (con IGV), categorías |
-| `inventory`  | Stock por almacén, movimientos (entrada, salida, ajuste, reserva)      |
-| `purchasing` | Proveedores (con RUC), órdenes de compra con aprobación, recepción → entrada de stock, conformidad de servicios |
-| `payables`   | Facturas de proveedor (XML, match de 3 vías), cuentas por pagar con cuotas, detracciones, percepciones, anticipos |
-| `treasury`   | Cuentas bancarias, lotes de pago con control dual, conciliación bancaria, tipos de cambio |
-| `sales`      | Pedidos de todos los canales (e-commerce y B2B), clientes de facturación/B2B, cotizaciones, crédito, preparación/envío |
-| `receivables`| Cuentas por cobrar (cliente, Culqi, marketplace), cobros y su aplicación, anticipos, retenciones recibidas, gestión de cobranza, castigos |
-| `shipping`   | Envío **físico**: couriers, despachos, guías, tracking (la cotización vive en el e-commerce) |
-| `returns`    | Recepción e inspección de devoluciones, destino del stock |
-| `billing`    | **Facturación electrónica SUNAT**: boletas, facturas y notas de crédito vía PSE/OSE (puerto `ElectronicInvoicing`), series y correlativos |
-| `accounting` | Asientos automáticos (reglas de contabilización), PCGE, periodos y cierres, activos fijos, diferencia de cambio |
-| `complaints` | Gestión de reclamos del Libro de Reclamaciones: asignación, respuesta, control de plazo |
-| `reports`    | Lectura: ventas, stock bajo, valorización de inventario, IGV del período, antigüedad de saldos |
-| `marketplaces` | Cuentas de vendedor, publicaciones (stock y precio), pedidos de marketplaces → pedido de venta, comprobante y cuenta por cobrar (doc 18) |
-| `pos`        | Punto de venta de la tienda física: cajas, turnos con arqueo, ventas, anulaciones y devoluciones (doc 19) |
-| `customs`    | Importaciones: expediente, DAM, gastos y liquidación del costo de importación (doc 20) |
+| Módulo         | Responsabilidad                                                                                                                                                                                                       |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `iam`          | **Proveedor de identidad único del personal** (ERP y e-commerce): usuarios, roles y permisos (`erp:` / `ecommerce:`), JWT firmados con **clave asimétrica** y publicados como **JWKS**, refresh token, **2FA (TOTP)** |
+| `settings`     | Empresa (RUC, régimen, flags tributarios), series por canal y establecimiento, **parámetros tributarios y políticas con vigencia** (IGV, UIT, umbrales, tasas, días de devolución…); emite `SettingsChanged`          |
+| `approvals`    | Motor común de aprobaciones (OC, pagos, cuentas bancarias, descuentos, crédito, asientos manuales, ajustes de inventario, promociones del e-commerce). Nadie aprueba lo que creó                                      |
+| `files`        | Adjuntos (XML/PDF/CDR, actas, informes, extractos) en Vercel Blob con clasificación (pública/privada/fiscal) y retención                                                                                              |
+| `imports`      | Carga inicial y masiva por CSV/Excel con simulación y registro por fila (productos, stock inicial valorizado, proveedores, clientes, saldos de apertura)                                                              |
+| `products`     | Maestro de productos: SKU, costo, precio de venta (con IGV), categorías                                                                                                                                               |
+| `inventory`    | Stock por almacén, movimientos (entrada, salida, ajuste, reserva)                                                                                                                                                     |
+| `purchasing`   | Proveedores (con RUC), órdenes de compra con aprobación, recepción → entrada de stock, conformidad de servicios                                                                                                       |
+| `payables`     | Facturas de proveedor (XML, match de 3 vías), cuentas por pagar con cuotas, detracciones, percepciones, anticipos                                                                                                     |
+| `treasury`     | Cuentas bancarias, lotes de pago con control dual, conciliación bancaria, tipos de cambio                                                                                                                             |
+| `sales`        | Pedidos de todos los canales (e-commerce y B2B), clientes de facturación/B2B, cotizaciones, crédito, preparación/envío                                                                                                |
+| `receivables`  | Cuentas por cobrar (cliente, Culqi, marketplace), cobros y su aplicación, anticipos, retenciones recibidas, gestión de cobranza, castigos                                                                             |
+| `shipping`     | Envío **físico**: couriers, despachos, guías, tracking (la cotización vive en el e-commerce)                                                                                                                          |
+| `returns`      | Recepción e inspección de devoluciones, destino del stock                                                                                                                                                             |
+| `billing`      | **Facturación electrónica SUNAT**: boletas, facturas y notas de crédito vía PSE/OSE (puerto `ElectronicInvoicing`), series y correlativos                                                                             |
+| `accounting`   | Asientos automáticos (reglas de contabilización), PCGE, periodos y cierres, activos fijos, diferencia de cambio                                                                                                       |
+| `complaints`   | Gestión de reclamos del Libro de Reclamaciones: asignación, respuesta, control de plazo                                                                                                                               |
+| `reports`      | Lectura: ventas, stock bajo, valorización de inventario, IGV del período, antigüedad de saldos                                                                                                                        |
+| `marketplaces` | Cuentas de vendedor, publicaciones (stock y precio), pedidos de marketplaces → pedido de venta, comprobante y cuenta por cobrar (doc 18)                                                                              |
+| `pos`          | Punto de venta de la tienda física: cajas, turnos con arqueo, ventas, anulaciones y devoluciones (doc 19)                                                                                                             |
+| `customs`      | Importaciones: expediente, DAM, gastos y liquidación del costo de importación (doc 20)                                                                                                                                |
 
 Contabilidad: teoría en `../docs/domain/16-contabilidad.md` (módulo `accounting`). Decisiones tomadas (§15): **fase A** asientos automáticos desde los módulos + exportación al contador, **fase B** mayor, estados financieros y libros electrónicos; PCGE 2019 como semilla; **reglas de contabilización como configuración** editable por el contador; reconocimiento de ingresos al emitir o a la entrega (configurable); cuenta por cobrar propia para Culqi; PEN funcional con revaluación mensual SBS; correcciones **solo por extorno**; cierre mensual con bloqueo de periodo; planilla fuera del ERP (se importa el asiento); régimen tributario y norma contable a definir con el contador antes de la fase A.
 
@@ -50,6 +50,7 @@ Teoría de compras, facturas de proveedor, cuentas por pagar y pagos en `../docs
 Teoría completa de inventario y almacenes en `../docs/domain/13-inventario-y-almacenes.md`. Decisiones tomadas (§18): costo **promedio ponderado móvil** a nivel empresa, stock negativo prohibido, almacén + ubicación (`GENERAL` por defecto) desde el inicio, reserva de red al pagar (**API síncrona** `POST /reservations` llamada por el e-commerce antes de cobrar, idempotente por pedido) y asignación a almacén al confirmar, kits virtuales, conteos cíclicos ABC ciegos, campos del kardex SUNAT desde el primer movimiento.
 
 Invariantes importantes:
+
 - El stock disponible nunca es negativo; todo cambio de stock queda como `StockMovement` (auditable, nunca se edita ni borra).
 - Un comprobante emitido nunca se modifica ni se borra; se corrige con nota de crédito.
 - Correlativos de comprobantes sin huecos ni duplicados por serie.
@@ -182,7 +183,7 @@ Invariantes importantes:
 - **Gestiones** `POST /receivables/b2b/:id/collection-actions` (`{action: call|email|whatsapp|visit|letter|note, contactName? (≤ 160), result (3–1 000), promiseDate?, promiseAmountCents?}`): la promesa va completa, con fecha entre hoy y 180 días y monto hasta el saldo (422 `receivables.invalid_promise`); inmutables.
 - **Secuencia de cobranza** (`planDunning`, `RunDunningCommand`; **Vercel Cron** diario 08:00 de Lima `GET /api/v1/internal/receivables/dunning`, `Bearer $CRON_SECRET`): pasos de la política `DEFAULT` (`dunning_steps`); por cada cuenta con cuota impaga, el **último tramo** alcanzado por correo que no se hizo (único por cuenta y tramo): correo al cliente (clave `dunning:<cuenta>:<tramo>`) y gestión sin autor (`dunning_step_id`); sin correo se registra igual. Retiene (`credit_hold`) a los clientes con deuda en un tramo que bloquea y libera a los retenidos que ya no la tienen. Responde `{date, actions, emailed, withoutEmail, failed, held, released}`.
 - **Consultas** (`erp:receivables.read`): `GET /receivables/b2b` (`q` factura, pedido, razón social o RUC; `status` incluido `overdue`; `customerId`; `overdue=true`), `GET /receivables/b2b/:id` (cuotas con sus cobros y gestiones), `GET /receivables/b2b-aging` (por cliente: por vencer, 1–30, 31–60, 61–90, > 90), `GET /receivables/receipts` (`q` número, operación o cliente; `status`; `customerId`), `GET /receivables/receipts/:id`. Escritura con `erp:receivables.collect` (semilla: `sales`, `treasury`, `admin`). `CollectionsController` se registra antes que `ReceivablesController` (por `receivables/:id`).
-- **BD**: cuenta del cliente con cliente, factura y vencimiento; cobro con número `COB-`, PEN, medio, operación salvo efectivo, estado coherente con lo aplicado y el cliente; trigger: sin borrado, monto/número/fecha/medio/operación fijos, cliente una sola vez, lo aplicado no baja; aplicaciones solo de inserción, únicas por cobro y cuota y del mismo cliente; gestiones con promesa completa, de un tramo o de una persona, solo de inserción; pasos con desfase −30…365 y una política por defecto.
+- **BD**: cuenta del cliente con cliente, factura y vencimiento; cobro con número `COB-`, PEN, medio, operación salvo efectivo, estado coherente con lo aplicado y el cliente; trigger: sin borrado, monto/número/fecha/medio/operación fijos, cliente una sola vez, lo aplicado no baja; aplicaciones solo de inserción y del mismo cliente (un cobro puede aplicarse varias veces a una cuota; migración `20270109000000_receipt_reapplication`); gestiones con promesa completa, de un tramo o de una persona, solo de inserción; pasos con desfase −30…365 y una política por defecto.
 - Avisos `receivables.customer_overdue` (warning) y `receivables.unidentified_receipts` (info), con `erp:receivables.collect`.
 - Pendiente: asiento contable del cobro (banco contra 1212) y conciliación con la línea del extracto, comprobante de retención (hoy 1212 conserva lo retenido), USD, anticipos, anular un cobro, varias cuotas y acuerdos de pago, secuencia por cliente, `disputed` y castigos.
 
@@ -215,24 +216,24 @@ Invariantes importantes:
 
 - ADR 0005, doc 17 §3.14. Un aviso es una **consulta sobre el estado actual** (no se guardan avisos): `ERP_ALERT_RULES` (`alerts/domain/staff-alerts.ts`) da código, gravedad (`critical`/`warning`/`info`), permiso con que se atiende, alcance (`shared` o `personal`) y título; `PrismaAlertSource` tiene **una consulta SQL por regla** (el tipo exige todas) que devuelve los casos con id, etiqueta y fecha; el aviso trae la cantidad, la fecha más antigua y hasta 5 ejemplos. Contrato común (`StaffAlert`, orden, filtro por permisos) en `packages/contracts/src/staff-alerts.ts`.
 
-  | Código | Gravedad | Permiso |
-  |---|---|---|
-  | `approvals.to_decide` (personal: las que le tocan por sus roles) | warning | `erp:approvals.decide` |
-  | `complaints.overdue` / `due_soon` (≤ 3 días) / `unassigned` | critical / warning / info | `erp:complaints.manage` |
-  | `sales.awaiting_stock` (aprobado sin almacén hace 10 min) | critical | `erp:sales.write` |
-  | `sales.to_dispatch` · `shipments.late` | info · warning | `erp:shipping.write` |
-  | `billing.rejected` · `billing.not_accepted` | critical | `erp:billing.issue` |
-  | `returns.awaiting_inspection` | info | `erp:returns.inspect` |
-  | `receivables.settlement_exceptions` · `closing_exceptions` | warning | `erp:treasury.reconcile` |
-  | `receivables.customer_overdue` · `unidentified_receipts` | warning · info | `erp:receivables.collect` |
-  | `inventory.low_stock` | info | `erp:inventory.read` |
-  | `payables.detractions_overdue` · `detractions_due_soon` (≤ 3 días) | critical · warning | `erp:payables.read` |
-  | `payables.conformity_deadline` (negociable con excepción, vence en ≤ 2 días) | warning | `erp:payables.write` |
-  | `treasury.batches_to_execute` (lotes aprobados o en ejecución) | info | `erp:treasury.prepare_payments` |
-  | `treasury.unreconciled_lines` (líneas del extracto sin conciliar) | warning | `erp:treasury.reconcile` |
-  | `accounting.posting_issues` (documentos que no se pudieron contabilizar) | warning | `erp:accounting.post` |
-  | `customs.pending_liquidation` (expediente con todo recibido y gastos sin liquidar) | warning | `erp:customs.manage` |
-  | `integration.outbox_parked` · `integration.store_report_missing` | critical | `erp:settings.manage` |
+  | Código                                                                             | Gravedad                  | Permiso                         |
+  | ---------------------------------------------------------------------------------- | ------------------------- | ------------------------------- |
+  | `approvals.to_decide` (personal: las que le tocan por sus roles)                   | warning                   | `erp:approvals.decide`          |
+  | `complaints.overdue` / `due_soon` (≤ 3 días) / `unassigned`                        | critical / warning / info | `erp:complaints.manage`         |
+  | `sales.awaiting_stock` (aprobado sin almacén hace 10 min)                          | critical                  | `erp:sales.write`               |
+  | `sales.to_dispatch` · `shipments.late`                                             | info · warning            | `erp:shipping.write`            |
+  | `billing.rejected` · `billing.not_accepted`                                        | critical                  | `erp:billing.issue`             |
+  | `returns.awaiting_inspection`                                                      | info                      | `erp:returns.inspect`           |
+  | `receivables.settlement_exceptions` · `closing_exceptions`                         | warning                   | `erp:treasury.reconcile`        |
+  | `receivables.customer_overdue` · `unidentified_receipts`                           | warning · info            | `erp:receivables.collect`       |
+  | `inventory.low_stock`                                                              | info                      | `erp:inventory.read`            |
+  | `payables.detractions_overdue` · `detractions_due_soon` (≤ 3 días)                 | critical · warning        | `erp:payables.read`             |
+  | `payables.conformity_deadline` (negociable con excepción, vence en ≤ 2 días)       | warning                   | `erp:payables.write`            |
+  | `treasury.batches_to_execute` (lotes aprobados o en ejecución)                     | info                      | `erp:treasury.prepare_payments` |
+  | `treasury.unreconciled_lines` (líneas del extracto sin conciliar)                  | warning                   | `erp:treasury.reconcile`        |
+  | `accounting.posting_issues` (documentos que no se pudieron contabilizar)           | warning                   | `erp:accounting.post`           |
+  | `customs.pending_liquidation` (expediente con todo recibido y gastos sin liquidar) | warning                   | `erp:customs.manage`            |
+  | `integration.outbox_parked` · `integration.store_report_missing`                   | critical                  | `erp:settings.manage`           |
 
 - **Bandeja**: `GET /api/v1/staff-alerts` (cualquier personal; solo las reglas de sus permisos `erp:`), más graves primero y, a igual gravedad, lo más antiguo. Los avisos de la tienda se piden a `GET /api/v1/backoffice/staff-alerts` de back-ecommerce (el BFF une las dos).
 - **Foto de la tienda**: `StaffAlertsReported@1` (consumidor `StaffAlertReportEvents`, último en `IntegrationModule`) guarda en `staff_alert_reports` la foto de los avisos de la tienda si su `version` (ms) es mayor. Vale **26 h**; si no hay o está vieja, el resumen la reemplaza por el aviso crítico `integration.store_report_missing`.
@@ -302,16 +303,16 @@ Invariantes importantes:
 - Doc 16 (decisiones §15), **fase A** (y fase B al final de la sección). Dominio puro en `accounting/domain/posting.ts` (eventos, reglas, determinación y armado del asiento) y `domain/ledger.ts` (plan de cuentas, validación de reglas, periodos, CUO, extornos). Migración `20270101000000_accounting_postings`; semilla `04_accounting.sql` (⚠️ subcuentas, determinaciones y reglas a validar con el contador).
 - **Eventos** (`POSTING_EVENTS`, `GET /accounting/event-types`) con sus dimensiones y montos, y las fuentes (`PrismaPostingSources`, solo lectura de las tablas de cada módulo, por lotes de 200 con cursor y hasta 2 000 por tipo y corrida):
 
-  | Origen (`source_type`) | Evento | Cuándo está listo |
-  |---|---|---|
-  | `invoice` | `sales_invoice.issued` / `sales_credit_note.issued` | aceptado u observado por SUNAT (o anulado); canal, categoría y tipo de ítem por línea; USD al tipo SUNAT |
-  | `inventory_document` | `inventory.document` | contabilizado (sin cambios de estado, reubicaciones ni transferencias); costo de entradas y salidas |
-  | `supplier_invoice` | `supplier_invoice.registered` | no borrador ni anulada, aprobada si lo requería; fecha = la mayor entre emisión e inicio del periodo tributario; IGV solo con crédito fiscal; cuenta de la categoría de gasto y destino del centro de costo |
-  | `supplier_payment` | `supplier_payment.sent` | hecho o confirmado; cuenta por pagar al tipo de cada factura y diferencia de cambio |
-  | `detraction` | `detraction.deposited` | depositada y conciliada con el banco |
-  | `psp_settlement` | `psp_settlement.deposited` | depositada y enlazada a la línea del banco; neto, comisión, IGV de la comisión y contracargos |
-  | `bank_statement_line` | `bank.concepts` | conciliada con conceptos sin documento (comisión, ITF, intereses, transferencias, otros) |
-  | `customs_declaration` | `customs_declaration.paid` | DAM pagada y conciliada con el banco; derechos y tasas, IGV + IPM, percepción y total (tercero SUNAT — Aduanas, comprobante 50) |
+  | Origen (`source_type`) | Evento                                              | Cuándo está listo                                                                                                                                                                                           |
+  | ---------------------- | --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+  | `invoice`              | `sales_invoice.issued` / `sales_credit_note.issued` | aceptado u observado por SUNAT (o anulado); canal, categoría y tipo de ítem por línea; USD al tipo SUNAT                                                                                                    |
+  | `inventory_document`   | `inventory.document`                                | contabilizado (sin cambios de estado, reubicaciones ni transferencias); costo de entradas y salidas                                                                                                         |
+  | `supplier_invoice`     | `supplier_invoice.registered`                       | no borrador ni anulada, aprobada si lo requería; fecha = la mayor entre emisión e inicio del periodo tributario; IGV solo con crédito fiscal; cuenta de la categoría de gasto y destino del centro de costo |
+  | `supplier_payment`     | `supplier_payment.sent`                             | hecho o confirmado; cuenta por pagar al tipo de cada factura y diferencia de cambio                                                                                                                         |
+  | `detraction`           | `detraction.deposited`                              | depositada y conciliada con el banco                                                                                                                                                                        |
+  | `psp_settlement`       | `psp_settlement.deposited`                          | depositada y enlazada a la línea del banco; neto, comisión, IGV de la comisión y contracargos                                                                                                               |
+  | `bank_statement_line`  | `bank.concepts`                                     | conciliada con conceptos sin documento (comisión, ITF, intereses, transferencias, otros)                                                                                                                    |
+  | `customs_declaration`  | `customs_declaration.paid`                          | DAM pagada y conciliada con el banco; derechos y tasas, IGV + IPM, percepción y total (tercero SUNAT — Aduanas, comprobante 50)                                                                             |
 
   La revaloración de `customs` llega como `inventory.document` con `documentType = cost_revaluation` y los montos `revaluedCents` (a 2011), `costOfSalesCents` (a 6911) y `revaluationCents` (6111); regla `inventory-cost-revaluation`.
 
@@ -401,6 +402,7 @@ Módulo `iam` implementado (decisiones en `../docs/adr/0002-iam-jwt-es256-jose-g
 ## Comandos
 
 Base de datos (desde esta carpeta):
+
 - `pnpm db:validate` · `pnpm db:format` · `pnpm db:generate` (cliente en `src/generated/prisma`)
 - `pnpm db:migrate` (crea migración; requiere Docker) · `pnpm db:deploy` · `pnpm db:seed`
 - `pnpm db:verify` — aplica migraciones y semillas en PostgreSQL WASM (PGlite) y prueba las reglas de integridad, **sin Docker**
@@ -409,6 +411,7 @@ Base de datos (desde esta carpeta):
 - Asientos: crear en `draft` → insertar líneas → `status = 'posted'` (el trigger valida partida doble y periodo abierto)
 
 Aplicación (desde esta carpeta, o `pnpm --filter ./<app> <script>` desde la raíz):
+
 - `pnpm start:dev` (puerto 3002, Swagger en `/api/docs`, JSON en `/api/docs-json`) · `pnpm build` (`nest build` → `dist/`) · `pnpm start`
 - `pnpm openapi:export` (después de `pnpm build`): escribe el Swagger en `../front-erp/openapi/erp.json` sin base de datos (Nest en modo `preview`, entorno de relleno en `src/cli/openapi-env.ts`), para los clientes orval del backoffice. Reexportar al cambiar un endpoint del backoffice; un parámetro de ruta necesita `@ApiProperty` en su DTO o orval falla.
 - `pnpm typecheck` · `pnpm lint` (`eslint src test prisma`)
