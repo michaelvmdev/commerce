@@ -297,6 +297,23 @@ export const NAVIGATION: readonly NavGroup[] = [
     ],
   },
   {
+    label: 'Tienda',
+    items: [
+      {
+        href: '/tienda/envios',
+        label: 'Envíos',
+        icon: 'shipping',
+        permission: 'ecommerce:shipping_rates.write',
+      },
+      {
+        href: '/tienda/promociones',
+        label: 'Promociones',
+        icon: 'promotions',
+        permission: 'ecommerce:promotions.write',
+      },
+    ],
+  },
+  {
     label: 'Atención',
     items: [
       {
