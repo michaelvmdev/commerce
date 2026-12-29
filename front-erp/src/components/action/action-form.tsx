@@ -431,7 +431,7 @@ function Field({ field, name, register, control, errors, compact }: FieldProps) 
       {label}
       {kind === 'money' && !compact ? (
         <div className="flex items-center gap-2">
-          <span className="text-sm text-muted-foreground">S/</span>
+          <span className="text-sm text-muted-foreground">{field.currency === 'USD' ? 'US$' : 'S/'}</span>
           {input}
         </div>
       ) : (

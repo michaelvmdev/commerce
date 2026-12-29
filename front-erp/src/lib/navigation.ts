@@ -122,6 +122,12 @@ export const NAVIGATION: readonly NavGroup[] = [
         permission: 'erp:purchasing.read',
       },
       {
+        href: '/importaciones',
+        label: 'Importaciones',
+        icon: 'customs',
+        permission: 'erp:customs.read',
+      },
+      {
         href: '/cuentas-por-pagar',
         label: 'Facturas de proveedor',
         icon: 'payables',

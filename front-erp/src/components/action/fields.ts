@@ -60,6 +60,8 @@ export interface FieldSpec {
   readonly readOnly?: boolean;
   readonly accept?: string;
   readonly wide?: boolean;
+  /** Moneda que se muestra junto a un `money` (los céntimos se mandan igual); por defecto soles. */
+  readonly currency?: 'PEN' | 'USD';
   /** `list` de enteros (p. ej. las opciones de canje en puntos): se valida y se envía cada uno como número. */
   readonly listOf?: 'integer';
 }
