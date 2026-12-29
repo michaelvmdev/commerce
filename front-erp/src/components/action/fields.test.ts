@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   revealedValue,
+  routeOf,
   type FieldSpec,
   bodyOf,
   emptyRow,
@@ -306,5 +307,19 @@ describe('revealedValue', () => {
     expect(revealedValue(reveal, undefined)).toBeNull();
     expect(revealedValue(reveal, { temporaryPassword: '' })).toBeNull();
     expect(revealedValue(reveal, { temporaryPassword: 42 })).toBeNull();
+  });
+});
+
+describe('routeOf', () => {
+  it('pone los campos de ruta en la URL y los quita del cuerpo', () => {
+    expect(routeOf('/x/{scope}', ['scope'], { scope: 'a b', meanRating: 4 })).toEqual({
+      path: '/x/a%20b',
+      rest: { meanRating: 4 },
+    });
+  });
+
+  it('deja la ruta y el cuerpo igual sin campos de ruta', () => {
+    const body = { a: 1 };
+    expect(routeOf('/x', [], body)).toEqual({ path: '/x', rest: body });
   });
 });

@@ -317,6 +317,18 @@ export const NAVIGATION: readonly NavGroup[] = [
         icon: 'content',
         permission: 'ecommerce:content.write',
       },
+      {
+        href: '/tienda/resenas',
+        label: 'Reseñas y preguntas',
+        icon: 'reviews',
+        permission: 'ecommerce:reviews.moderate',
+      },
+      {
+        href: '/tienda/encuestas',
+        label: 'Encuestas',
+        icon: 'surveys',
+        permission: 'ecommerce:feedback.manage',
+      },
     ],
   },
   {

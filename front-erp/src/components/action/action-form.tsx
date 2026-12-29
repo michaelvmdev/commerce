@@ -40,6 +40,7 @@ import {
   bodyOf,
   emptyRow,
   redirectTarget,
+  routeOf,
   revealedValue,
   formDataOf,
   formPathOf,
@@ -61,6 +62,8 @@ export interface ActionRequest {
   readonly idempotent?: boolean;
   /** Acciones sin cuerpo (el backend no espera JSON). */
   readonly noBody?: boolean;
+  /** Campos que van en la ruta como `{campo}` (p. ej. la categoría elegida) y no en el cuerpo. */
+  readonly pathFields?: readonly string[];
 }
 
 export interface ActionFormProps {
@@ -106,15 +109,16 @@ export async function sendAction(
 ) {
   const headers: Record<string, string> = { accept: 'application/json' };
   if (request.idempotent) headers['idempotency-key'] = key;
+  const { path, rest } = routeOf(request.path, request.pathFields ?? [], body);
   let payload: BodyInit | undefined;
   if (!request.noBody) {
-    if (files) payload = formDataOf(body);
+    if (files) payload = formDataOf(rest);
     else {
       headers['content-type'] = 'application/json';
-      payload = JSON.stringify(body);
+      payload = JSON.stringify(rest);
     }
   }
-  return bffFetch<unknown>(`/api/${request.api}${request.path}`, {
+  return bffFetch<unknown>(`/api/${request.api}${path}`, {
     method: request.method ?? 'POST',
     headers,
     body: payload,

@@ -341,6 +341,18 @@ export function fillTemplate(template: string, data: unknown): string | null {
   return complete ? filled : null;
 }
 
+/** Pone en la ruta los `pathFields` (`/x/{scope}`) y los quita del cuerpo. */
+export function routeOf(
+  template: string,
+  pathFields: readonly string[],
+  body: Record<string, unknown>,
+): { readonly path: string; readonly rest: Record<string, unknown> } {
+  if (pathFields.length === 0) return { path: template, rest: body };
+  const rest = { ...body };
+  for (const name of pathFields) delete rest[name];
+  return { path: fillTemplate(template, body) ?? template, rest };
+}
+
 /** Lleva a la página del `redirect` o, sin él (o si la respuesta no trae sus datos), recarga. */
 /** Dato de la respuesta que se muestra una sola vez al terminar (ver `RevealDialog`). */
 export interface RevealSpec {
