@@ -1,0 +1,4 @@
+@import '@commerce/ui/styles.css';
+
+/* Tailwind solo mira esta app: también las clases de los componentes de packages/ui. */
+@source '../../../packages/ui/src';

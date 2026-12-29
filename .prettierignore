@@ -11,6 +11,7 @@ pnpm-lock.yaml
 **/test-results/
 # Swagger exportado por los backends (pnpm openapi:export): se versiona tal cual.
 front-erp/openapi/
+front-ecommerce/openapi/
 **/prisma/migrations/
 # La documentación se escribe a mano (tablas alineadas en español): no reformatear.
 *.md

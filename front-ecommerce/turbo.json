@@ -1,0 +1,25 @@
+{
+  "$schema": "https://turbo.build/schema.json",
+  "extends": ["//"],
+  "tasks": {
+    "api:generate": {
+      "inputs": ["openapi/**", "orval.config.ts"],
+      "outputs": ["src/generated/**"]
+    },
+    "build": {
+      "dependsOn": ["^build", "api:generate"],
+      "env": ["API_URL", "BFF_PROXY_SECRET", "SITE_URL"],
+      "outputs": [".next/**", "!.next/cache/**"]
+    },
+    "typecheck": {
+      "dependsOn": ["^build", "api:generate"]
+    },
+    "test": {
+      "dependsOn": ["api:generate"]
+    },
+    "test:cov": {
+      "dependsOn": ["api:generate"],
+      "outputs": ["coverage/**"]
+    }
+  }
+}
