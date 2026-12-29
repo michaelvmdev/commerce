@@ -329,6 +329,16 @@ export const NAVIGATION: readonly NavGroup[] = [
         icon: 'surveys',
         permission: 'ecommerce:feedback.manage',
       },
+      {
+        href: '/tienda/clientes',
+        label: 'Clientes',
+        icon: 'customers',
+        permission: [
+          'ecommerce:customers.data_requests',
+          'ecommerce:customers.read',
+          'ecommerce:loyalty.manage',
+        ],
+      },
     ],
   },
   {

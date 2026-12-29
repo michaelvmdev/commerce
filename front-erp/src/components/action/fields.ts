@@ -60,6 +60,8 @@ export interface FieldSpec {
   readonly readOnly?: boolean;
   readonly accept?: string;
   readonly wide?: boolean;
+  /** `list` de enteros (p. ej. las opciones de canje en puntos): se valida y se envía cada uno como número. */
+  readonly listOf?: 'integer';
 }
 
 export type FormValue = string | boolean | File | null | string[] | FormRow[];
@@ -129,6 +131,13 @@ function initialOf(field: FieldSpec, value: unknown): FormValue {
   return String(value);
 }
 
+function listItems(value: string): string[] {
+  return value
+    .split(/[\n,]/)
+    .map((item) => item.trim())
+    .filter((item) => item !== '');
+}
+
 function rowOf(fields: readonly FieldSpec[], row: Record<string, unknown>): FormRow {
   return Object.fromEntries(
     fields.map((field, index) => [keyOf(index), initialOf(field, row[field.name] ?? field.defaultValue)]),
@@ -179,6 +188,13 @@ function textSchema(field: FieldSpec): z.ZodType<FormValue> {
       const number = Number(value);
       if (field.min !== undefined && number < field.min) fail(`Mínimo ${field.min}`);
       if (field.max !== undefined && number > field.max) fail(`Máximo ${field.max}`);
+    }
+    if (
+      kind === 'list' &&
+      field.listOf === 'integer' &&
+      !listItems(value).every((item) => INTEGER.test(item))
+    ) {
+      fail('Solo números enteros');
     }
     if (kind === 'pairs' && pairsOf(value) === null) fail('Usa «nombre: valor», separados por comas');
     if (kind === 'json') {
@@ -252,10 +268,9 @@ function convert(field: FieldSpec, raw: FormValue): unknown {
     case 'datetime':
       return new Date(`${value}:00${LIMA_OFFSET}`).toISOString();
     case 'list':
-      return value
-        .split(/[\n,]/)
-        .map((item) => item.trim())
-        .filter((item) => item !== '');
+      return field.listOf === 'integer'
+        ? listItems(value).map((item) => Number.parseInt(item, 10))
+        : listItems(value);
     case 'json':
       return JSON.parse(value) as unknown;
     case 'pairs':
@@ -370,6 +385,7 @@ export function revealedValue(reveal: RevealSpec | undefined, response: unknown)
     if (typeof node !== 'object' || node === null) return null;
     node = (node as Record<string, unknown>)[part];
   }
+  if (typeof node === 'number') return String(node);
   return typeof node === 'string' && node !== '' ? node : null;
 }
 

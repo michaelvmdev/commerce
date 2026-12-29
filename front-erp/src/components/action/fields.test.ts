@@ -302,11 +302,15 @@ describe('revealedValue', () => {
     expect(revealedValue({ ...reveal, field: 'secret.value' }, { secret: { value: 'x' } })).toBe('x');
   });
 
-  it('no muestra nada si falta, está vacío o no es texto', () => {
+  it('muestra también un número (p. ej. el conteo de una vista previa)', () => {
+    expect(revealedValue({ ...reveal, field: 'count' }, { count: 0 })).toBe('0');
+  });
+
+  it('no muestra nada si falta, está vacío o no es texto ni número', () => {
     expect(revealedValue(undefined, { temporaryPassword: 'abc' })).toBeNull();
     expect(revealedValue(reveal, undefined)).toBeNull();
     expect(revealedValue(reveal, { temporaryPassword: '' })).toBeNull();
-    expect(revealedValue(reveal, { temporaryPassword: 42 })).toBeNull();
+    expect(revealedValue(reveal, { temporaryPassword: true })).toBeNull();
   });
 });
 
@@ -321,5 +325,24 @@ describe('routeOf', () => {
   it('deja la ruta y el cuerpo igual sin campos de ruta', () => {
     const body = { a: 1 };
     expect(routeOf('/x', [], body)).toEqual({ path: '/x', rest: body });
+  });
+});
+
+describe('list de enteros', () => {
+  const field: FieldSpec = {
+    name: 'points',
+    label: 'Puntos',
+    kind: 'list',
+    listOf: 'integer',
+    required: true,
+  };
+
+  it('envía cada elemento como número', () => {
+    expect(bodyOf([field], { f0: '500, 1000\n2000' })).toEqual({ points: [500, 1000, 2000] });
+  });
+
+  it('rechaza lo que no es entero', () => {
+    expect(schemaFor([field]).safeParse({ f0: '500, mil' }).success).toBe(false);
+    expect(schemaFor([field]).safeParse({ f0: '500, 1000' }).success).toBe(true);
   });
 });
