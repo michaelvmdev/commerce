@@ -39,3 +39,18 @@ export function isValidDocument(type: DocumentType, number: string): boolean {
       return isValidRuc(number);
   }
 }
+
+const LOWERCASE_WORDS = new Set(['de', 'del', 'la', 'las', 'los', 'el', 'y']);
+
+/** «MADRE DE DIOS» → «Madre de Dios» (los nombres del Ubigeo vienen en mayúsculas). */
+export function placeName(name: string): string {
+  return name
+    .toLocaleLowerCase('es-PE')
+    .split(/(\s+|-|\()/)
+    .map((word, index) =>
+      index > 0 && LOWERCASE_WORDS.has(word)
+        ? word
+        : word.replace(/^\p{L}/u, (letter) => letter.toLocaleUpperCase('es-PE')),
+    )
+    .join('');
+}

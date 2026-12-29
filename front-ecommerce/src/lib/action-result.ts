@@ -29,7 +29,11 @@ export function ok<T>(data: T): ActionResult<T> {
   return { ok: true, data };
 }
 
-export function failure(problem: ProblemDetails): ActionResult<never> {
+/** `session: false` para el login, donde un 401 es «credenciales incorrectas» y no una sesión vencida. */
+export function failure(
+  problem: ProblemDetails,
+  { session = true }: { session?: boolean } = {},
+): ActionResult<never> {
   const detail =
     typeof problem.detail === 'string' && problem.detail.trim() !== '' ? problem.detail : undefined;
   const details =
@@ -40,7 +44,7 @@ export function failure(problem: ProblemDetails): ActionResult<never> {
     ok: false,
     message: detail ?? FALLBACK[problem.status] ?? 'Ocurrió un error. Intenta de nuevo.',
     ...(problem.code === undefined ? {} : { code: problem.code }),
-    ...(problem.status === 401 ? { loginRequired: true } : {}),
+    ...(problem.status === 401 && session ? { loginRequired: true } : {}),
     ...(details === undefined ? {} : { details }),
   };
 }

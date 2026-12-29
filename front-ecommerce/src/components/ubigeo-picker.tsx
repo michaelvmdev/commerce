@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { placeName } from '@/lib/peru';
 
 interface Area {
   readonly code: string;
@@ -12,9 +13,6 @@ async function areas(path: string): Promise<Area[]> {
   if (!response.ok) throw new Error('ubigeo');
   return (await response.json()) as Area[];
 }
-
-const title = (name: string) =>
-  name.toLocaleLowerCase('es-PE').replace(/(^|[\s(-])\p{L}/gu, (letter) => letter.toLocaleUpperCase('es-PE'));
 
 /**
  * Departamento → provincia → distrito (Ubigeo INEI). Llama a `onChange` con el código del distrito
@@ -62,7 +60,7 @@ export function UbigeoPicker({
     ];
     return names.every((name) => name !== undefined)
       ? names
-          .map((name) => title(name ?? ''))
+          .map((name) => placeName(name ?? ''))
           .reverse()
           .join(', ')
       : null;
@@ -92,7 +90,7 @@ export function UbigeoPicker({
           <option value="">Elige</option>
           {departments.map((item) => (
             <option key={item.code} value={item.code}>
-              {title(item.name)}
+              {placeName(item.name)}
             </option>
           ))}
         </select>
@@ -113,7 +111,7 @@ export function UbigeoPicker({
           <option value="">Elige</option>
           {provinces.map((item) => (
             <option key={item.code} value={item.code}>
-              {title(item.name)}
+              {placeName(item.name)}
             </option>
           ))}
         </select>
@@ -133,7 +131,7 @@ export function UbigeoPicker({
           <option value="">Elige</option>
           {districts.map((item) => (
             <option key={item.code} value={item.code}>
-              {title(item.name)}
+              {placeName(item.name)}
             </option>
           ))}
         </select>

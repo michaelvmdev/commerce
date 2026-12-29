@@ -8,10 +8,8 @@ import { type ActionResult } from '@/lib/action-result';
 import { formatMoney } from '@/lib/format';
 import { type CartResponseDto } from '@/generated/store/model';
 import { chooseShipping } from '../actions';
+import { placeName } from '@/lib/peru';
 import { deliveryLabel } from '../presentation';
-
-const title = (name: string) =>
-  name.toLocaleLowerCase('es-PE').replace(/(^|\s)\p{L}/gu, (letter) => letter.toLocaleUpperCase('es-PE'));
 
 /** Distrito de entrega y método de envío con precio y fecha estimada. */
 export function ShippingSelector({
@@ -37,8 +35,8 @@ export function ShippingSelector({
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-sm">
           <p className="flex items-center gap-1">
             <MapPin className="size-4" aria-hidden />
-            {title(shipping.ubigeo.district)}, {title(shipping.ubigeo.province)},{' '}
-            {title(shipping.ubigeo.department)}
+            {placeName(shipping.ubigeo.district)}, {placeName(shipping.ubigeo.province)},{' '}
+            {placeName(shipping.ubigeo.department)}
           </p>
           <Button variant="link" size="sm" onClick={() => setEditing(true)}>
             Cambiar distrito

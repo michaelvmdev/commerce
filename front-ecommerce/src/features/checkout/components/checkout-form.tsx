@@ -4,14 +4,14 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useState, useTransition } from 'react';
-import { type FieldError, type UseFormRegisterReturn, useForm } from 'react-hook-form';
+import { useForm } from 'react-hook-form';
 import { toast } from 'sonner';
 import { Button } from '@commerce/ui/components/button';
-import { Input } from '@commerce/ui/components/input';
 import { Textarea } from '@commerce/ui/components/textarea';
+import { Field } from '@/components/form-field';
 import { notifyCartChanged } from '@/features/layout/use-session';
 import { formatMoney } from '@/lib/format';
-import { DOCUMENT_LABELS } from '@/lib/peru';
+import { DOCUMENT_LABELS, placeName } from '@/lib/peru';
 import {
   type AddressResponseDto,
   type CartResponseDto,
@@ -19,45 +19,6 @@ import {
 } from '@/generated/store/model';
 import { placeOrder } from '../actions';
 import { type CheckoutForm, checkoutSchema } from '../schema';
-
-const title = (name: string) =>
-  name.toLocaleLowerCase('es-PE').replace(/(^|\s)\p{L}/gu, (letter) => letter.toLocaleUpperCase('es-PE'));
-
-function Field({
-  label,
-  id,
-  error,
-  hint,
-  registration,
-  ...props
-}: {
-  readonly label: string;
-  readonly id: string;
-  readonly error?: FieldError;
-  readonly hint?: string;
-  readonly registration: UseFormRegisterReturn;
-} & Omit<React.ComponentProps<'input'>, 'id'>) {
-  return (
-    <div className="space-y-1">
-      <label htmlFor={id} className="text-sm font-medium">
-        {label}
-      </label>
-      <Input
-        id={id}
-        aria-invalid={error !== undefined}
-        aria-describedby={error ? `${id}-error` : undefined}
-        {...registration}
-        {...props}
-      />
-      {hint && !error && <p className="text-xs text-muted-foreground">{hint}</p>}
-      {error && (
-        <p id={`${id}-error`} className="text-xs text-destructive">
-          {error.message}
-        </p>
-      )}
-    </div>
-  );
-}
 
 export function CheckoutFormView({
   cart,
@@ -189,7 +150,7 @@ export function CheckoutFormView({
             <p className="text-sm">
               Distrito:{' '}
               <strong>
-                {title(ubigeo.district)}, {title(ubigeo.province)}, {title(ubigeo.department)}
+                {placeName(ubigeo.district)}, {placeName(ubigeo.province)}, {placeName(ubigeo.department)}
               </strong>{' '}
               <Link href="/carrito" className="underline">
                 Cambiar

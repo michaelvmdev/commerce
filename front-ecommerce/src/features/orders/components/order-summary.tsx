@@ -1,11 +1,8 @@
 import Image from 'next/image';
 import { formatDate, formatMoney } from '@/lib/format';
 import { mediaUrl } from '@/lib/media';
-import { DOCUMENT_LABELS, type DocumentType } from '@/lib/peru';
+import { DOCUMENT_LABELS, type DocumentType, placeName } from '@/lib/peru';
 import { type OrderResponseDto } from '@/generated/store/model';
-
-const title = (name: string) =>
-  name.toLocaleLowerCase('es-PE').replace(/(^|\s)\p{L}/gu, (letter) => letter.toLocaleUpperCase('es-PE'));
 
 /** Líneas, totales, entrega y comprobante de un pedido (snapshot del checkout). */
 export function OrderSummary({ order }: { readonly order: OrderResponseDto }) {
@@ -76,7 +73,7 @@ export function OrderSummary({ order }: { readonly order: OrderResponseDto }) {
             {address.addressLine2 ? `, ${address.addressLine2}` : ''}
           </p>
           <p>
-            {title(address.district)}, {title(address.province)}, {title(address.department)}
+            {placeName(address.district)}, {placeName(address.province)}, {placeName(address.department)}
           </p>
           {address.reference && <p className="text-muted-foreground">Ref.: {address.reference}</p>}
           <p className="text-muted-foreground">{address.phone}</p>
