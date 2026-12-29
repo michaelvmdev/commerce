@@ -110,6 +110,9 @@ export default async function OrderPage({ params }: { readonly params: Promise<{
               </Link>
             </section>
           )}
+          <Link href={`/ayuda?pedido=${order.id}`} className="block text-sm underline">
+            ¿Necesitas ayuda con este pedido?
+          </Link>
         </aside>
       </div>
     </div>

@@ -74,10 +74,7 @@ export default async function AccountOrderPage({ params }: { readonly params: Pr
               Devolver productos
             </Link>
           )}
-          <Link
-            href={`/cuenta/consultas/nueva?pedido=${order.id}`}
-            className="rounded-md border px-3 py-2 text-sm"
-          >
+          <Link href={`/ayuda?pedido=${order.id}`} className="rounded-md border px-3 py-2 text-sm">
             Ayuda con este pedido
           </Link>
         </div>
