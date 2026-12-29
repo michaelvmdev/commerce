@@ -311,6 +311,12 @@ export const NAVIGATION: readonly NavGroup[] = [
         icon: 'promotions',
         permission: 'ecommerce:promotions.write',
       },
+      {
+        href: '/tienda/contenido',
+        label: 'Contenido',
+        icon: 'content',
+        permission: 'ecommerce:content.write',
+      },
     ],
   },
   {
