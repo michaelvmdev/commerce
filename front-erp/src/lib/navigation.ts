@@ -339,6 +339,12 @@ export const NAVIGATION: readonly NavGroup[] = [
           'ecommerce:loyalty.manage',
         ],
       },
+      {
+        href: '/tienda/marketing',
+        label: 'Marketing y correos',
+        icon: 'marketing',
+        permission: ['ecommerce:marketing.write', 'ecommerce:notifications.manage'],
+      },
     ],
   },
   {
