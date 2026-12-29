@@ -48,6 +48,10 @@ jobs:
         run: pnpm db:verify
 
       - name: Build
+        # La tienda prerenderiza el marco (metadatos con SITE_URL): sin backend, se arma vacío.
+        env:
+          API_URL: http://127.0.0.1:9/api/v1
+          SITE_URL: http://localhost:3000
         run: pnpm build
 
   e2e-front-erp:
@@ -86,4 +90,42 @@ jobs:
           path: |
             front-erp/playwright-report/
             front-erp/test-results/
+          retention-days: 7
+
+  e2e-front-ecommerce:
+    name: E2E de la tienda (Playwright)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      TURBO_TELEMETRY_DISABLED: 1
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - name: Instalar dependencias
+        run: pnpm install --frozen-lockfile
+
+      - name: Generar los clientes orval
+        run: pnpm turbo run api:generate --filter=front-ecommerce
+
+      - name: Instalar Chromium de Playwright
+        run: pnpm --filter front-ecommerce exec playwright install --with-deps chromium
+
+      - name: E2E contra el backend falso
+        run: pnpm --filter front-ecommerce e2e
+
+      - name: Subir el reporte si falla
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report-front-ecommerce
+          path: |
+            front-ecommerce/playwright-report/
+            front-ecommerce/test-results/
           retention-days: 7

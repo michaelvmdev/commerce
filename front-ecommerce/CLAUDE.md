@@ -1,41 +1,49 @@
 # front-ecommerce — Tienda online
 
-Aplicación **Next.js (App Router) + React + TypeScript + Tailwind CSS + shadcn/ui** para clientes finales en Perú. Consume `back-ecommerce` a través de su **BFF**. Stack, despliegue en Vercel y requisitos de Perú en `../CLAUDE.md` (se carga automáticamente).
+Aplicación **Next.js 16 (App Router) + React 19 + TypeScript + Tailwind CSS 4 + shadcn/ui** (`@commerce/ui`) para clientes finales en Perú. Habla solo con `back-ecommerce` a través de su **BFF** (ADR 0007). Stack, despliegue en Vercel y requisitos de Perú en `../CLAUDE.md` (se carga automáticamente).
 
-**Estado:** sin código. No generar el proyecto hasta que el usuario lo pida.
+**Estado (2026-12-29):** tienda completa sobre lo que expone `back-ecommerce`: catálogo, búsqueda, ficha con reseñas y preguntas, carrito, checkout, pago con Culqi (3DS), pedidos, cuenta del cliente, devoluciones, puntos, privacidad ARCO, contenido y textos legales, Libro de Reclamaciones, atención al cliente, encuestas y baja de correos.
 
-## Datos de ejecución (previstos)
+## Datos de ejecución
 
-- Puerto local: `3000` · producción en **Vercel**
-- API (solo en el servidor, para el BFF): `API_URL=http://localhost:3001/api/v1`
-- Locale `es-PE`, moneda `S/`, zona horaria `America/Lima`
+- Puerto local `3000` (`pnpm --filter front-ecommerce dev`) · producción en **Vercel**.
+- Variables (ver `.env.example`): `API_URL` (con `/api/v1`, solo en el servidor), `SITE_URL`, `BFF_PROXY_SECRET`; opcionales `CULQI_SCRIPT_URL` y `CULQI_3DS_SCRIPT_URL` (scripts falsos en el e2e).
+- `next build` necesita `API_URL` y `SITE_URL` aunque el backend no responda (el CI usa valores de relleno).
+- Locale `es-PE`, moneda `S/`, zona horaria `America/Lima`.
 
-## Páginas previstas
+## Arquitectura (ADR 0007)
 
-- Home, catálogo con filtros, detalle de producto
-- Carrito (con mensajes de progreso de promociones), checkout (dirección con Ubigeo, boleta o factura con DNI/RUC, pago), confirmación
-- **Seguimiento de pedido** también para invitados (número de pedido + email)
-- Registro, login, recuperar contraseña
-- Mi cuenta: perfil, direcciones, pedidos, comprobantes, **solicitar devolución/cambio**, lista de deseos, **centro de preferencias** (consentimientos y comunicaciones), exportar/eliminar mis datos (ARCO)
-- Reseñas y preguntas en la ficha de producto; encuestas NPS por enlace (fase de crecimiento)
-- Puntos, gift cards y referidos (fase de crecimiento)
-- Términos y condiciones de cada promoción (versionados)
-- **Libro de Reclamaciones** (enlace visible en el pie de todas las páginas)
-- Términos y condiciones, política de privacidad, cambios y devoluciones
+- **Lecturas** en Server Components: `publicGet` (caché de datos con etiquetas, sin sesión) para catálogo y contenido; `shopFetch`/`shopCall` (`lib/server/shop.ts`) con `auth: 'none' | 'optional' | 'required'`, token del carrito e `Idempotency-Key`.
+- **Escrituras** en Server Actions (`features/*/actions.ts`) que validan con Zod y devuelven `ActionResult` (`lib/action-result.ts`). Un archivo `'use server'` solo exporta funciones async: etiquetas y constantes en `labels.ts`/`schema.ts`.
+- **Sesión** en cookies propias `sf_access`, `sf_refresh`, `sf_csrf`; carrito de invitado en `sf_cart`; pedidos de invitado en `sf_orders`. **Solo `proxy.ts` renueva** (`lib/server/refresh.ts`) y protege `/cuenta/*`.
+- Route handlers: `api/session` (encabezado: cliente y carrito), `api/ubigeos/[...path]` (selector), `api/baja` (baja en un clic, RFC 8058, reenviada desde `POST /baja`), `media/[id]` (imágenes locales) y `feeds/*`.
+- **orval** genera solo los modelos (`src/generated/store/model`, desde `openapi/ecommerce.json`; actualizar con `pnpm --filter back-ecommerce openapi:export` y `pnpm --filter front-ecommerce api:generate`). No escribir tipos de API a mano salvo modelos mal generados (comentado en el código).
+- **Culqi**: `features/payments/culqi.ts` carga Culqi Checkout y 3DS con la llave pública del backend; la tarjeta nunca pasa por nuestro código.
+- Estructura por **features** en `src/features/` (`catalog`, `cart`, `checkout`, `orders`, `payments`, `account`, `returns`, `loyalty`, `reviews`, `content`, `complaints`, `support`, `feedback`, `marketing`, `feeds`, `layout`).
+
+## Rutas
+
+- Catálogo: `/`, `/productos` (búsqueda, filtros, orden), `/categorias/[slug]`, `/productos/[slug]` (+ `/resenas`, `/preguntas`).
+- Compra: `/carrito`, `/checkout`, `/pedido/[id]` (pago, estado y seguimiento; invitado por `sf_orders`).
+- Cuenta: `/ingresar`, `/registro`, `/recuperar-contrasena`, `/cuenta/restablecer-contrasena`, `/cuenta/verificar-correo`, y `/cuenta` con `pedidos` (detalle y `devolucion`), `direcciones`, `contrasena`, `preferencias`, `avisos`, `puntos`, `resenas`, `preguntas`, `consultas`, `privacidad` (descarga y eliminación ARCO).
+- Contenido y servicio: `/legal/[code]` (+ `/version/[n]`), `/paginas/[slug]`, `/libro-de-reclamaciones` (+ `/consulta`), `/ayuda` (+ `/ayuda/consultas/[token]` para invitados), `/encuesta?token=`, `/baja?token=`.
+- SEO: `sitemap.ts`, `robots.ts`, metadata por página y JSON-LD (producto, migas, FAQ).
+
+## Pendiente (huecos del backend)
+
+- **Seguimiento de pedido de invitado por número + correo** (no hay endpoint; hoy el invitado ve sus pedidos por la cookie `sf_orders` y los enlaces de los correos).
+- Listado público de promociones y sus términos versionados.
+- Lista de deseos, gift cards y referidos.
 
 ## Lineamientos
 
 - **Server Components por defecto**; `"use client"` solo donde haya interactividad.
-- **BFF**: el navegador habla solo con los route handlers de Next; estos llaman al back y manejan las cookies `httpOnly` (sin tokens en `localStorage`).
-- Precios mostrados **con IGV incluido**.
-- Pago con **Culqi Checkout**: la tarjeta se tokeniza en el navegador con la llave pública; solo el token viaja al back. Nunca manejar datos de tarjeta en nuestro código.
-- Catálogo con **ISR/caché** y buen **SEO** (metadata, sitemap, JSON-LD de producto).
-- Consentimientos de datos personales (Ley 29733) explícitos y separados (marketing aparte).
-- Estructura por **features** (`src/features/catalog`, `cart`, `checkout`, `account`, `returns`, `reviews`, `complaints`…); componentes base desde `packages/ui`.
-- Tipos y cliente HTTP **generados con orval** desde el Swagger; no escribir tipos de API a mano.
-- Carrito de invitado persistido en cliente y fusionado con el del servidor al iniciar sesión.
-- Accesibilidad (WCAG AA) y diseño mobile-first (gran parte del tráfico en Perú es móvil).
+- Precios **con IGV incluido**; consentimientos de la Ley 29733 explícitos y separados (marketing aparte).
+- Formularios con React Hook Form + Zod; mensajes y textos en español de Perú.
+- Accesibilidad (WCAG AA) y mobile-first.
 
 ## Comandos
 
-_Se completarán al generar el proyecto (con pnpm: `dev`, `test`, `test:cov`, `e2e`, `lint`, `build`)._
+- `pnpm --filter front-ecommerce dev` · `build` · `lint` (`eslint src e2e`) · `typecheck` · `test` · `test:cov` (Vitest; ≥ 80 % en `src/lib`, `src/proxy.ts` y `src/features/**/*.ts`).
+- `pnpm --filter front-ecommerce dev:fake` → tienda en `http://localhost:3011` contra el **backend falso** (`e2e/fake-backend.ts`, puerto 4020: catálogo, carrito, checkout, pago con Culqi falso —3DS si el correo contiene `3ds`—, cuenta de prueba `rosa@cliente.pe`, reclamos y consultas; estado en memoria).
+- `pnpm --filter front-ecommerce e2e` — Playwright (Chromium) contra el backend falso en `http://localhost:3010`.
