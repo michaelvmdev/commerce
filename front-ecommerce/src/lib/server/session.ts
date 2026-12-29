@@ -68,6 +68,11 @@ export function writeCartToken(jar: CookieJar, token: string, secure: boolean): 
   jar.set(CART_COOKIE, token, options(secure, { maxAge: CART_MAX_AGE_S }));
 }
 
+/** El carrito de invitado pasó a pedido (o se fusionó con el de la cuenta): el siguiente es nuevo. */
+export function forgetCartToken(jar: CookieJar): void {
+  jar.delete(CART_COOKIE);
+}
+
 export interface StoredSession {
   readonly accessToken: string | null;
   readonly refreshToken: string | null;

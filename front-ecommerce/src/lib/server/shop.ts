@@ -5,6 +5,7 @@ import { ApiError, type ProblemDetails, problemOf } from '../api/problem';
 import { clientInfoOf, upstreamClientHeaders } from './client-info';
 import { serverEnv } from './env';
 import { readSession } from './session';
+import { type ProfileResponseDto } from '@/generated/store/model';
 
 /**
  * Llamadas a back-ecommerce desde el servidor (Server Components y Server Actions):
@@ -146,13 +147,7 @@ export async function shopCall<T>(path: string, init: ShopInit = {}): Promise<Sh
   return { ok: true, value: await bodyOf<T>(response) };
 }
 
-export interface CurrentCustomer {
-  readonly id: string;
-  readonly email: string;
-  readonly emailVerified: boolean;
-  readonly firstName: string;
-  readonly lastName: string;
-}
+export type CurrentCustomer = ProfileResponseDto;
 
 /** El cliente de la sesión, una vez por petición; null sin sesión o si venció. */
 export const currentCustomer = cache(async (): Promise<CurrentCustomer | null> => {
