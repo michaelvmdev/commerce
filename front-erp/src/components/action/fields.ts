@@ -321,13 +321,28 @@ export function formPathOf(fields: readonly FieldSpec[], serverPath: string): st
   return null;
 }
 
-/** Sustituye `{campo}` con los datos de la respuesta (p. ej. `/compras/{id}`). */
-export function fillTemplate(template: string, data: unknown): string {
-  return template.replace(/\{(\w+)\}/g, (match, key: string) => {
-    const value =
-      typeof data === 'object' && data !== null ? (data as Record<string, unknown>)[key] : undefined;
-    return typeof value === 'string' || typeof value === 'number' ? encodeURIComponent(String(value)) : match;
+/**
+ * Sustituye `{campo}` (o `{a.b}`) con los datos de la respuesta (p. ej. `/compras/{id}`). Si falta
+ * algún dato devuelve `null`: quien redirige recarga la página en lugar de ir a una URL rota.
+ */
+export function fillTemplate(template: string, data: unknown): string | null {
+  let complete = true;
+  const filled = template.replace(/\{([\w.]+)\}/g, (match, path: string) => {
+    let value: unknown = data;
+    for (const key of path.split('.')) {
+      value =
+        typeof value === 'object' && value !== null ? (value as Record<string, unknown>)[key] : undefined;
+    }
+    if (typeof value === 'string' || typeof value === 'number') return encodeURIComponent(String(value));
+    complete = false;
+    return match;
   });
+  return complete ? filled : null;
+}
+
+/** Lleva a la página del `redirect` o, sin él (o si la respuesta no trae sus datos), recarga. */
+export function redirectTarget(redirect: string | undefined, response: unknown): string | null {
+  return redirect === undefined ? null : fillTemplate(redirect, response);
 }
 
 const VALIDATION_MESSAGES: readonly [RegExp, (match: RegExpMatchArray) => string][] = [

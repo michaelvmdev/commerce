@@ -37,7 +37,7 @@ import {
   type FormValues,
   bodyOf,
   emptyRow,
-  fillTemplate,
+  redirectTarget,
   formDataOf,
   formPathOf,
   hasFiles,
@@ -147,7 +147,8 @@ export function ActionForm({
       );
       toast.success(success);
       onDone?.();
-      if (redirect !== undefined) router.push(fillTemplate(redirect, response));
+      const target = redirectTarget(redirect, response);
+      if (target !== null) router.push(target);
       else router.refresh();
     } catch (failure) {
       const fieldErrors =

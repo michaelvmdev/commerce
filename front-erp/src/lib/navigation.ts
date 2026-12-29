@@ -106,6 +106,42 @@ export const NAVIGATION: readonly NavGroup[] = [
     ],
   },
   {
+    label: 'Compras',
+    items: [
+      { href: '/compras', label: 'Órdenes de compra', icon: 'purchasing', permission: 'erp:purchasing.read' },
+      {
+        href: '/compras/recepciones',
+        label: 'Recepciones',
+        icon: 'purchasing',
+        permission: 'erp:purchasing.read',
+      },
+      {
+        href: '/compras/proveedores',
+        label: 'Proveedores',
+        icon: 'purchasing',
+        permission: 'erp:purchasing.read',
+      },
+      {
+        href: '/cuentas-por-pagar',
+        label: 'Facturas de proveedor',
+        icon: 'payables',
+        permission: 'erp:payables.read',
+      },
+      {
+        href: '/cuentas-por-pagar/saldos',
+        label: 'Cuentas por pagar',
+        icon: 'payables',
+        permission: 'erp:payables.read',
+      },
+      {
+        href: '/cuentas-por-pagar/detracciones',
+        label: 'Detracciones',
+        icon: 'payables',
+        permission: 'erp:payables.read',
+      },
+    ],
+  },
+  {
     label: 'Ventas',
     items: [
       {

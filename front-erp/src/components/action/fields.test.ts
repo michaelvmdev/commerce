@@ -4,6 +4,7 @@ import {
   bodyOf,
   emptyRow,
   fillTemplate,
+  redirectTarget,
   formDataOf,
   formPathOf,
   hasFiles,
@@ -213,8 +214,17 @@ describe('formPathOf', () => {
 describe('fillTemplate', () => {
   it('rellena con la respuesta y deja lo que falta', () => {
     expect(fillTemplate('/compras/{id}?n={number}', { id: 'a b', number: 7 })).toBe('/compras/a%20b?n=7');
-    expect(fillTemplate('/x/{id}', null)).toBe('/x/{id}');
-    expect(fillTemplate('/x/{id}', { id: { nested: true } })).toBe('/x/{id}');
+    expect(fillTemplate('/x/{id}', null)).toBeNull();
+    expect(fillTemplate('/x/{id}', { id: { nested: true } })).toBeNull();
+    expect(fillTemplate('/compras/recepciones/{receipt.id}', { receipt: { id: 'r1' } })).toBe(
+      '/compras/recepciones/r1',
+    );
+  });
+
+  it('redirects only with a complete target', () => {
+    expect(redirectTarget(undefined, { id: 'a' })).toBeNull();
+    expect(redirectTarget('/x/{id}', {})).toBeNull();
+    expect(redirectTarget('/x/{id}', { id: 'a' })).toBe('/x/a');
   });
 });
 

@@ -57,3 +57,24 @@ export function formatPercent(value: number | null | undefined): string {
   if (value === null || value === undefined) return '—';
   return `${new Intl.NumberFormat(LOCALE, { maximumFractionDigits: 2 }).format(value)} %`;
 }
+
+const limaDate = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'America/Lima',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
+/** Fecha de hoy en Lima, `AAAA-MM-DD` (para comparar con las fechas del backend). */
+export function limaToday(now: Date = new Date()): string {
+  return limaDate.format(now);
+}
+
+/** «15.500000» → «15.50»: quita los ceros finales sin bajar de `minDecimals` decimales. */
+export function trimDecimal(value: string | null | undefined, minDecimals = 2): string {
+  if (value === null || value === undefined || value === '') return '—';
+  const match = /^(-?\d+)(?:\.(\d*))?$/.exec(value);
+  if (match === null) return value;
+  const decimals = (match[2] ?? '').replace(/0+$/, '').padEnd(minDecimals, '0');
+  return decimals.length === 0 ? (match[1] ?? value) : `${match[1]}.${decimals}`;
+}

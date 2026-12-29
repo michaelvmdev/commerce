@@ -23,7 +23,7 @@ import {
 } from '@commerce/ui/components/dialog';
 import { cn } from '@commerce/ui/lib/utils';
 import { ActionForm, type ActionFormProps, actionError, sendAction } from './action-form';
-import { fillTemplate } from './fields';
+import { redirectTarget } from './fields';
 
 export type ActionButtonProps = Omit<ActionFormProps, 'onDone' | 'onCancel' | 'submitLabel'> & {
   /** Texto del botón (y del envío, salvo `submitLabel`). */
@@ -61,7 +61,8 @@ export function ActionButton({
     try {
       const response = await sendAction(form.request, { ...form.request.body }, false, key);
       toast.success(form.success);
-      if (form.redirect !== undefined) router.push(fillTemplate(form.redirect, response));
+      const target = redirectTarget(form.redirect, response);
+      if (target !== null) router.push(target);
       else router.refresh();
     } catch (failure) {
       toast.error(actionError(failure));
