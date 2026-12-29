@@ -65,3 +65,21 @@ export class GetEffectiveSettingHandler implements IQueryHandler<
         );
   }
 }
+
+/** Todas las versiones de un parámetro (pasadas, vigente y futuras), por fecha de inicio. */
+export class ListSettingVersionsQuery {
+  constructor(
+    readonly kind: SettingKind,
+    readonly key: string,
+  ) {}
+}
+
+@QueryHandler(ListSettingVersionsQuery)
+export class ListSettingVersionsHandler implements IQueryHandler<ListSettingVersionsQuery, Setting[]> {
+  constructor(@Inject(SETTINGS_REPOSITORY) private readonly repository: SettingsRepository) {}
+
+  async execute({ kind, key }: ListSettingVersionsQuery): Promise<Setting[]> {
+    const versions = await this.repository.findAll({ kind, key });
+    return [...versions].sort((a, b) => a.validFrom.localeCompare(b.validFrom));
+  }
+}

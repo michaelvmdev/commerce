@@ -186,3 +186,97 @@ export class AssignRolesHandler implements ICommandHandler<AssignRolesCommand, R
     return ok(undefined);
   }
 }
+
+// ─── Suspender, reactivar y restablecer la contraseña ───────────────────────────
+
+export class SuspendStaffUserCommand {
+  constructor(
+    readonly actorId: string,
+    readonly userId: string,
+  ) {}
+}
+
+/** Suspende la cuenta y cierra sus sesiones (el JWT vigente caduca en minutos). */
+@CommandHandler(SuspendStaffUserCommand)
+export class SuspendStaffUserHandler implements ICommandHandler<
+  SuspendStaffUserCommand,
+  Result<void, DomainError>
+> {
+  constructor(
+    @Inject(STAFF_USER_REPOSITORY) private readonly users: StaffUserRepository,
+    @Inject(REFRESH_TOKEN_REPOSITORY) private readonly refreshTokens: RefreshTokenRepository,
+    @Inject(CLOCK) private readonly clock: Clock,
+  ) {}
+
+  async execute(cmd: SuspendStaffUserCommand): Promise<Result<void, DomainError>> {
+    const user = await this.users.findById(cmd.userId);
+    if (user === null) return err(DomainError.notFound('iam.user_not_found', 'El usuario no existe'));
+    const suspended = user.suspend(cmd.actorId);
+    if (!suspended.ok) return suspended;
+    await this.users.save(user);
+    await this.refreshTokens.revokeAllForUser(user.id, 'account_disabled', this.clock.now());
+    return ok(undefined);
+  }
+}
+
+export class ReactivateStaffUserCommand {
+  constructor(
+    readonly actorId: string,
+    readonly userId: string,
+  ) {}
+}
+
+@CommandHandler(ReactivateStaffUserCommand)
+export class ReactivateStaffUserHandler implements ICommandHandler<
+  ReactivateStaffUserCommand,
+  Result<void, DomainError>
+> {
+  constructor(@Inject(STAFF_USER_REPOSITORY) private readonly users: StaffUserRepository) {}
+
+  async execute(cmd: ReactivateStaffUserCommand): Promise<Result<void, DomainError>> {
+    const user = await this.users.findById(cmd.userId);
+    if (user === null) return err(DomainError.notFound('iam.user_not_found', 'El usuario no existe'));
+    const reactivated = user.reactivate(cmd.actorId);
+    if (!reactivated.ok) return reactivated;
+    await this.users.save(user);
+    return ok(undefined);
+  }
+}
+
+export class ResetStaffPasswordCommand {
+  constructor(
+    readonly actorId: string,
+    readonly userId: string,
+  ) {}
+}
+
+/** Resultado del restablecimiento: la contraseña temporal se muestra UNA sola vez. */
+export interface ResetStaffPassword {
+  readonly temporaryPassword: string;
+}
+
+/** Nueva contraseña temporal; cierra sus sesiones y quita el bloqueo por intentos. */
+@CommandHandler(ResetStaffPasswordCommand)
+export class ResetStaffPasswordHandler implements ICommandHandler<
+  ResetStaffPasswordCommand,
+  Result<ResetStaffPassword, DomainError>
+> {
+  constructor(
+    @Inject(STAFF_USER_REPOSITORY) private readonly users: StaffUserRepository,
+    @Inject(REFRESH_TOKEN_REPOSITORY) private readonly refreshTokens: RefreshTokenRepository,
+    @Inject(PASSWORD_HASHER) private readonly hasher: PasswordHasher,
+    @Inject(SECURE_RANDOM) private readonly random: SecureRandom,
+    @Inject(CLOCK) private readonly clock: Clock,
+  ) {}
+
+  async execute(cmd: ResetStaffPasswordCommand): Promise<Result<ResetStaffPassword, DomainError>> {
+    const user = await this.users.findById(cmd.userId);
+    if (user === null) return err(DomainError.notFound('iam.user_not_found', 'El usuario no existe'));
+    const temporaryPassword = this.random.temporaryPassword();
+    const reset = user.resetPassword(await this.hasher.hash(temporaryPassword), cmd.actorId);
+    if (!reset.ok) return reset;
+    await this.users.save(user);
+    await this.refreshTokens.revokeAllForUser(user.id, 'password_changed', this.clock.now());
+    return ok({ temporaryPassword });
+  }
+}

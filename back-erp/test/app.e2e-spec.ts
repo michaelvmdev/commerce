@@ -347,6 +347,67 @@ describe('ERP API (e2e con PostgreSQL real)', () => {
       });
     });
 
+    it('el admin consulta el personal, lo suspende, lo reactiva y restablece su contraseña', async () => {
+      const auth = { Authorization: `Bearer ${adminToken}` };
+      const created = await http()
+        .post('/api/v1/users')
+        .set(auth)
+        .send({ email: 'rosa@empresa.pe', fullName: 'Rosa Mamani', roles: ['warehouse'] })
+        .expect(201);
+      const id: string = created.body.id;
+
+      const roles = await http().get('/api/v1/roles').set(auth).expect(200);
+      const warehouseRole = roles.body.find((role: { code: string }) => role.code === 'warehouse');
+      expect(warehouseRole).toMatchObject({ isSystem: true, userCount: 1 });
+      expect(warehouseRole.permissions).toContainEqual({
+        code: 'erp:inventory.read',
+        description: expect.any(String),
+      });
+
+      const list = await http().get('/api/v1/users?q=MAMANI&role=warehouse').set(auth).expect(200);
+      expect(list.body).toMatchObject({
+        total: 1,
+        page: 1,
+        items: [{ id, status: 'invited', roles: ['warehouse'] }],
+      });
+      expect((await http().get('/api/v1/users?status=suspended').set(auth).expect(200)).body.total).toBe(0);
+
+      const login = () =>
+        http()
+          .post('/api/v1/auth/login')
+          .send({ email: 'rosa@empresa.pe', password: created.body.temporaryPassword });
+      await login().expect(200);
+      const detail = await http().get(`/api/v1/users/${id}`).set(auth).expect(200);
+      expect(detail.body).toMatchObject({ activeSessions: 1, mustChangePassword: true, totpEnabled: false });
+      expect(detail.body.permissions).toContain('erp:inventory.read');
+      expect(detail.body.recentLogins[0]).toMatchObject({ succeeded: true });
+
+      await http().post(`/api/v1/users/${id}/suspend`).set(auth).expect(204);
+      expect((await login().expect(401)).body.code).toBe('iam.account_disabled');
+      expect((await http().get(`/api/v1/users/${id}`).set(auth).expect(200)).body).toMatchObject({
+        status: 'suspended',
+        activeSessions: 0,
+      });
+      const again = await http().post(`/api/v1/users/${id}/suspend`).set(auth).expect(409);
+      expect(again.body.code).toBe('iam.account_already_disabled');
+      const self = await http().post(`/api/v1/users/${admin.id}/suspend`).set(auth).expect(403);
+      expect(self.body.code).toBe('iam.cannot_change_own_account');
+
+      await http().post(`/api/v1/users/${id}/reactivate`).set(auth).expect(204);
+      await login().expect(200);
+      const reset = await http().post(`/api/v1/users/${id}/password-reset`).set(auth).expect(200);
+      expect(reset.headers['cache-control']).toBe('no-store');
+      await login().expect(401);
+      await http()
+        .post('/api/v1/auth/login')
+        .send({ email: 'rosa@empresa.pe', password: reset.body.temporaryPassword })
+        .expect(200);
+      await http().get('/api/v1/users/0193a1b2-c3d4-7e5f-8a6b-999999999999').set(auth).expect(404);
+
+      // Queda suspendida para no cambiar a los destinatarios del resumen de avisos.
+      await http().post(`/api/v1/users/${id}/suspend`).set(auth).expect(204);
+    });
+
     it('cerrar sesión revoca el refresh token y borra las cookies', async () => {
       const res = await http().post('/api/v1/auth/logout').set(sessionHeaders(session)).expect(204);
       expect(cookiesOf(res).erp_refresh!.attributes).toContain('expires=thu, 01 jan 1970');
@@ -469,6 +530,13 @@ describe('ERP API (e2e con PostgreSQL real)', () => {
         });
         const again = await http().post(RETURNS).set(admin()).send(version).expect(409);
         expect(again.body.code).toBe('settings.version_exists');
+        const history = await http().get(RETURNS).set(sales()).expect(200);
+        expect(
+          history.body.map((v: { value: unknown; validFrom: string }) => [v.value, v.validFrom]),
+        ).toEqual([
+          [30, '2026-01-01'],
+          [15, future],
+        ]);
 
         const events = await settingsEvents();
         expect(events).toHaveLength(before + 1);

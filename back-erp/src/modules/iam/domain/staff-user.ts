@@ -201,6 +201,56 @@ export class StaffUser extends AggregateRoot {
     return ok(undefined);
   }
 
+  /** Suspende la cuenta: no puede entrar hasta que la reactiven. Nadie se suspende a sí mismo. */
+  suspend(actorId: string): Result<void, DomainError> {
+    if (actorId === this.id) {
+      return err(
+        DomainError.forbidden('iam.cannot_change_own_account', 'No puedes suspender tu propia cuenta'),
+      );
+    }
+    if (this.props.status === 'suspended' || this.props.status === 'deactivated') {
+      return err(DomainError.conflict('iam.account_already_disabled', 'La cuenta ya está deshabilitada'));
+    }
+    this.props.status = 'suspended';
+    return ok(undefined);
+  }
+
+  /** Reactiva una cuenta suspendida: vuelve a `invited` si nunca cambió su contraseña temporal. */
+  reactivate(actorId: string): Result<void, DomainError> {
+    if (actorId === this.id) {
+      return err(
+        DomainError.forbidden('iam.cannot_change_own_account', 'No puedes reactivar tu propia cuenta'),
+      );
+    }
+    if (this.props.status !== 'suspended') {
+      return err(DomainError.conflict('iam.account_not_suspended', 'La cuenta no está suspendida'));
+    }
+    this.props.status = this.props.mustChangePassword ? 'invited' : 'active';
+    this.props.failedAttempts = 0;
+    this.props.lockedUntil = null;
+    return ok(undefined);
+  }
+
+  /**
+   * Restablece la contraseña con una temporal (olvido o bloqueo): debe cambiarla al entrar y
+   * se quita el bloqueo por intentos. La propia se cambia con `changePassword`.
+   */
+  resetPassword(temporaryPasswordHash: string, actorId: string): Result<void, DomainError> {
+    if (actorId === this.id) {
+      return err(
+        DomainError.forbidden('iam.cannot_change_own_account', 'Cambia tu contraseña desde tu cuenta'),
+      );
+    }
+    if (this.props.status === 'suspended' || this.props.status === 'deactivated') {
+      return err(DomainError.conflict('iam.account_disabled', 'La cuenta está deshabilitada'));
+    }
+    this.props.passwordHash = temporaryPasswordHash;
+    this.props.mustChangePassword = true;
+    this.props.failedAttempts = 0;
+    this.props.lockedUntil = null;
+    return ok(undefined);
+  }
+
   /** Reemplaza los roles. Nadie cambia sus propios roles (evita autoescalar o quedarse sin admin). */
   assignRoles(roleCodes: readonly string[], actorId: string): Result<void, DomainError> {
     if (actorId === this.id) {

@@ -37,6 +37,7 @@ import { type CompanyProfile } from '../../domain/company';
 import {
   GetEffectiveSettingQuery,
   GetEffectiveSettingsQuery,
+  ListSettingVersionsQuery,
   type EffectiveSettings,
 } from '../../application/queries';
 import { valueOf, type Setting, type SettingKind } from '../../domain/setting';
@@ -245,6 +246,15 @@ export class SettingsController {
       new GetEffectiveSettingsQuery(query.date),
     );
     return { date: result.date, settings: result.settings.map((s) => SettingResponseDto.from(s)) };
+  }
+
+  @Get(':kind/:key/versions')
+  @ApiOkResponse({ type: [SettingResponseDto], description: 'Historial: pasadas, vigente y futuras' })
+  async versions(@Param() params: SettingParamsDto): Promise<SettingResponseDto[]> {
+    const versions = await this.queryBus.execute<ListSettingVersionsQuery, Setting[]>(
+      new ListSettingVersionsQuery(params.kind, params.key),
+    );
+    return versions.map((s) => SettingResponseDto.from(s));
   }
 
   @Get(':kind/:key')

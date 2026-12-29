@@ -172,6 +172,38 @@ describe('StaffUser', () => {
     expect(user.pendingSteps).toEqual([]);
   });
 
+  it('suspende y reactiva, pero nadie su propia cuenta', () => {
+    const user = newUser();
+    expect(errorCode(user.suspend(USER_ID))).toBe('iam.cannot_change_own_account');
+    expect(errorCode(user.reactivate(ADMIN_ID))).toBe('iam.account_not_suspended');
+    unwrap(user.suspend(ADMIN_ID));
+    expect(user.status).toBe('suspended');
+    expect(errorCode(user.suspend(ADMIN_ID))).toBe('iam.account_already_disabled');
+    expect(errorCode(user.ensureCanAuthenticate(NOW))).toBe('iam.account_disabled');
+    expect(errorCode(user.resetPassword('otra', ADMIN_ID))).toBe('iam.account_disabled');
+    expect(errorCode(user.reactivate(USER_ID))).toBe('iam.cannot_change_own_account');
+    unwrap(user.reactivate(ADMIN_ID));
+    expect(user.status).toBe('invited');
+
+    user.changePassword('propia');
+    unwrap(user.suspend(ADMIN_ID));
+    unwrap(user.reactivate(ADMIN_ID));
+    expect(user.status).toBe('active');
+  });
+
+  it('restablece la contraseña con una temporal y quita el bloqueo', () => {
+    const user = newUser();
+    user.changePassword('propia');
+    for (let i = 0; i < 5; i++) user.registerFailedLogin(NOW);
+    expect(errorCode(user.ensureCanAuthenticate(NOW))).toBe('iam.account_locked');
+    expect(errorCode(user.resetPassword('temporal-2', USER_ID))).toBe('iam.cannot_change_own_account');
+    unwrap(user.resetPassword('temporal-2', ADMIN_ID));
+    expect(user.ensureCanAuthenticate(NOW).ok).toBe(true);
+    expect(user.passwordHash).toBe('temporal-2');
+    expect(user.pendingSteps).toEqual(['password_change']);
+    expect(user.status).toBe('active');
+  });
+
   it('se reconstruye sin compartir referencias con la persistencia', () => {
     const props = newUser().snapshot();
     const restored = StaffUser.restore(USER_ID, props);

@@ -23,6 +23,9 @@ import {
   AssignRolesHandler,
   BootstrapAdminHandler,
   CreateStaffUserHandler,
+  ReactivateStaffUserHandler,
+  ResetStaffPasswordHandler,
+  SuspendStaffUserHandler,
 } from '../../src/modules/iam/application/user-administration';
 import { type EmailAddress } from '../../src/modules/iam/domain/email-address';
 import { type Role } from '../../src/modules/iam/domain/permissions';
@@ -223,6 +226,9 @@ export function createIamTestbed(now = new Date('2026-12-13T15:00:00Z')) {
     createUser: new CreateStaffUserHandler(users, roles, hasher, random, ids, clock),
     bootstrapAdmin: new BootstrapAdminHandler(users, roles, hasher, random, ids, clock),
     assignRoles: new AssignRolesHandler(users, roles, refreshTokens, clock),
+    suspendUser: new SuspendStaffUserHandler(users, refreshTokens, clock),
+    reactivateUser: new ReactivateStaffUserHandler(users),
+    resetPassword: new ResetStaffPasswordHandler(users, refreshTokens, hasher, random, clock),
   };
 }
 

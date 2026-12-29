@@ -26,7 +26,16 @@ import {
   AssignRolesHandler,
   BootstrapAdminHandler,
   CreateStaffUserHandler,
+  ReactivateStaffUserHandler,
+  ResetStaffPasswordHandler,
+  SuspendStaffUserHandler,
 } from './application/user-administration';
+import {
+  GetStaffUserHandler,
+  IAM_READ_MODEL,
+  ListRolesHandler,
+  ListStaffUsersHandler,
+} from './application/user-queries';
 import {
   LOGIN_ATTEMPT_LOG,
   REFRESH_TOKEN_REPOSITORY,
@@ -35,7 +44,8 @@ import {
 } from './domain/repositories';
 import { DEFAULT_LOCKOUT_POLICY } from './domain/staff-user';
 import { AuthController, JwksController } from './infrastructure/http/auth.controller';
-import { UsersController } from './infrastructure/http/users.controller';
+import { RolesController, UsersController } from './infrastructure/http/users.controller';
+import { PrismaIamReadModel } from './infrastructure/persistence/prisma-iam-read-model';
 import {
   PrismaLoginAttemptLog,
   PrismaRefreshTokenRepository,
@@ -54,7 +64,7 @@ import { RfcTotpService } from './infrastructure/security/totp';
  */
 @Module({
   imports: [CqrsModule],
-  controllers: [AuthController, JwksController, UsersController],
+  controllers: [AuthController, JwksController, UsersController, RolesController],
   providers: [
     // Casos de uso
     SessionService,
@@ -68,7 +78,14 @@ import { RfcTotpService } from './infrastructure/security/totp';
     CreateStaffUserHandler,
     BootstrapAdminHandler,
     AssignRolesHandler,
+    SuspendStaffUserHandler,
+    ReactivateStaffUserHandler,
+    ResetStaffPasswordHandler,
+    ListStaffUsersHandler,
+    GetStaffUserHandler,
+    ListRolesHandler,
     // Persistencia
+    { provide: IAM_READ_MODEL, useClass: PrismaIamReadModel },
     { provide: STAFF_USER_REPOSITORY, useClass: PrismaStaffUserRepository },
     { provide: ROLE_REPOSITORY, useClass: PrismaRoleRepository },
     { provide: REFRESH_TOKEN_REPOSITORY, useClass: PrismaRefreshTokenRepository },
