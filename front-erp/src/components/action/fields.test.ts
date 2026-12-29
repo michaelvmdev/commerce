@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  revealedValue,
   type FieldSpec,
   bodyOf,
   emptyRow,
@@ -289,5 +290,21 @@ describe('pares y selección múltiple', () => {
       'Usa «nombre: valor», separados por comas',
       'Elige al menos una opción',
     ]);
+  });
+});
+
+describe('revealedValue', () => {
+  const reveal = { field: 'temporaryPassword', title: 'Contraseña temporal', description: 'Una sola vez.' };
+
+  it('toma el texto de la respuesta, también por una ruta con puntos', () => {
+    expect(revealedValue(reveal, { id: 'u1', temporaryPassword: 'abc-123' })).toBe('abc-123');
+    expect(revealedValue({ ...reveal, field: 'secret.value' }, { secret: { value: 'x' } })).toBe('x');
+  });
+
+  it('no muestra nada si falta, está vacío o no es texto', () => {
+    expect(revealedValue(undefined, { temporaryPassword: 'abc' })).toBeNull();
+    expect(revealedValue(reveal, undefined)).toBeNull();
+    expect(revealedValue(reveal, { temporaryPassword: '' })).toBeNull();
+    expect(revealedValue(reveal, { temporaryPassword: 42 })).toBeNull();
   });
 });

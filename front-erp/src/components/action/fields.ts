@@ -342,6 +342,25 @@ export function fillTemplate(template: string, data: unknown): string | null {
 }
 
 /** Lleva a la página del `redirect` o, sin él (o si la respuesta no trae sus datos), recarga. */
+/** Dato de la respuesta que se muestra una sola vez al terminar (ver `RevealDialog`). */
+export interface RevealSpec {
+  /** Campo de la respuesta, con puntos si está anidado (`temporaryPassword`). */
+  readonly field: string;
+  readonly title: string;
+  readonly description: string;
+}
+
+/** El valor a mostrar, o `null` si no se pidió o la respuesta no lo trae como texto. */
+export function revealedValue(reveal: RevealSpec | undefined, response: unknown): string | null {
+  if (reveal === undefined) return null;
+  let node: unknown = response;
+  for (const part of reveal.field.split('.')) {
+    if (typeof node !== 'object' || node === null) return null;
+    node = (node as Record<string, unknown>)[part];
+  }
+  return typeof node === 'string' && node !== '' ? node : null;
+}
+
 export function redirectTarget(redirect: string | undefined, response: unknown): string | null {
   return redirect === undefined ? null : fillTemplate(redirect, response);
 }

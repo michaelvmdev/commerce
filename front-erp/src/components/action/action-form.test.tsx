@@ -9,7 +9,8 @@ import { renderWithQuery } from '@/test/render';
 import { ActionForm } from './action-form';
 
 const refresh = vi.fn();
-vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh, push: vi.fn() }) }));
+const push = vi.fn();
+vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh, push }) }));
 vi.mock('sonner', () => ({ toast: { success: vi.fn() } }));
 
 const bodies: unknown[] = [];
@@ -18,6 +19,7 @@ const server = setupServer(
     bodies.push(await request.json());
     return HttpResponse.json({ id: 'r1' });
   }),
+  http.post('*/api/erp/users', () => HttpResponse.json({ id: 'u9', temporaryPassword: 'tmp-Secret-1' })),
 );
 beforeAll(() => server.listen({ onUnhandledFrame: 'error' }));
 afterEach(() => server.resetHandlers());
@@ -59,5 +61,30 @@ describe('ActionForm with fixed rows', () => {
         { itemId: 'i2', condition: 'resellable', accepted: true, destination: 'stock' },
       ],
     });
+  });
+});
+
+describe('ActionForm with a revealed value', () => {
+  it('shows the one-time value and navigates only after closing the dialog', async () => {
+    const user = userEvent.setup();
+    renderWithQuery(
+      <ActionForm
+        request={{ api: 'erp', path: '/users' }}
+        fields={[{ name: 'email', label: 'Correo', required: true }]}
+        submitLabel="Crear"
+        redirect="/configuracion/usuarios/{id}"
+        success="Usuario creado"
+        reveal={{ field: 'temporaryPassword', title: 'Contraseña temporal', description: 'Una sola vez.' }}
+      />,
+    );
+    await user.type(screen.getByLabelText(/^Correo/), 'rosa@empresa.test');
+    await user.click(screen.getByRole('button', { name: 'Crear' }));
+
+    const dialog = await screen.findByRole('dialog', { name: 'Contraseña temporal' });
+    expect(dialog).toHaveTextContent('tmp-Secret-1');
+    expect(push).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('button', { name: 'Listo' }));
+    await waitFor(() => expect(push).toHaveBeenCalledWith('/configuracion/usuarios/u9'));
   });
 });

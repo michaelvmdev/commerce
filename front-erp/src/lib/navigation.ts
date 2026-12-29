@@ -313,6 +313,29 @@ export const NAVIGATION: readonly NavGroup[] = [
       },
     ],
   },
+  {
+    label: 'Configuración',
+    items: [
+      {
+        href: '/configuracion',
+        label: 'Empresa y parámetros',
+        icon: 'settings',
+        permission: 'erp:settings.manage',
+      },
+      {
+        href: '/configuracion/aprobaciones',
+        label: 'Políticas de aprobación',
+        icon: 'approvals',
+        permission: 'erp:settings.manage',
+      },
+      {
+        href: '/configuracion/usuarios',
+        label: 'Usuarios y roles',
+        icon: 'users',
+        permission: 'erp:users.manage',
+      },
+    ],
+  },
 ];
 
 export function navigationFor(permissions: readonly string[]): NavGroup[] {

@@ -17,7 +17,7 @@ export const STATUS_VARIANTS: Record<ApprovalStatus, 'warning' | 'success' | 'de
 };
 
 /** Tipos de documento que hoy piden aprobación (módulos del ERP y promociones de la tienda). */
-const DOCUMENT_TYPES: Record<string, string> = {
+export const DOCUMENT_TYPES: Record<string, string> = {
   purchase_order: 'Orden de compra',
   supplier_bank_account: 'Cuenta bancaria de proveedor',
   supplier_invoice: 'Factura de proveedor',
@@ -28,6 +28,7 @@ const DOCUMENT_TYPES: Record<string, string> = {
   sales_discount: 'Descuento en cotización',
   sales_order_credit: 'Pedido retenido por crédito',
   ecommerce_promotion: 'Promoción de la tienda',
+  write_off: 'Castigo de deuda',
 };
 
 export function documentTypeLabel(type: string): string {

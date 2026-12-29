@@ -23,9 +23,13 @@ import {
 } from '@commerce/ui/components/dialog';
 import { cn } from '@commerce/ui/lib/utils';
 import { ActionForm, type ActionFormProps, actionError, sendAction } from './action-form';
-import { redirectTarget } from './fields';
+import { redirectTarget, revealedValue } from './fields';
+import { type Revealed, RevealDialog } from './reveal-dialog';
 
-export type ActionButtonProps = Omit<ActionFormProps, 'onDone' | 'onCancel' | 'submitLabel'> & {
+export type ActionButtonProps = Omit<
+  ActionFormProps,
+  'onDone' | 'onCancel' | 'onRevealed' | 'submitLabel'
+> & {
   /** Texto del botón (y del envío, salvo `submitLabel`). */
   readonly label: string;
   readonly submitLabel?: string;
@@ -53,8 +57,12 @@ export function ActionButton({
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [revealed, setRevealed] = useState<Revealed | null>(null);
   const [key] = useState(() => crypto.randomUUID());
   const destructive = form.destructive ?? variant === 'destructive';
+  const revealDialog = form.reveal && (
+    <RevealDialog reveal={form.reveal} revealed={revealed} onClose={() => setRevealed(null)} />
+  );
 
   const runDirect = async () => {
     setBusy(true);
@@ -62,8 +70,13 @@ export function ActionButton({
       const response = await sendAction(form.request, { ...form.request.body }, false, key);
       toast.success(form.success);
       const target = redirectTarget(form.redirect, response);
-      if (target !== null) router.push(target);
-      else router.refresh();
+      const go = () => {
+        if (target !== null) router.push(target);
+        else router.refresh();
+      };
+      const value = revealedValue(form.reveal, response);
+      if (value !== null) setRevealed({ value, go });
+      else go();
     } catch (failure) {
       toast.error(actionError(failure));
     } finally {
@@ -74,9 +87,12 @@ export function ActionButton({
   if (!form.fields || form.fields.length === 0) {
     if (!form.confirm) {
       return (
-        <Button variant={variant} size={size} disabled={disabled || busy} onClick={() => void runDirect()}>
-          {label}
-        </Button>
+        <>
+          <Button variant={variant} size={size} disabled={disabled || busy} onClick={() => void runDirect()}>
+            {label}
+          </Button>
+          {revealDialog}
+        </>
       );
     }
     return (
@@ -101,6 +117,7 @@ export function ActionButton({
             </AlertDialogFooter>
           </AlertDialogContent>
         </AlertDialog>
+        {revealDialog}
       </>
     );
   }
@@ -123,10 +140,12 @@ export function ActionButton({
               submitLabel={submitLabel ?? label}
               onDone={() => setOpen(false)}
               onCancel={() => setOpen(false)}
+              onRevealed={setRevealed}
             />
           )}
         </DialogContent>
       </Dialog>
+      {revealDialog}
     </>
   );
 }

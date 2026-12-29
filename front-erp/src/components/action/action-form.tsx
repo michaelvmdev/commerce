@@ -32,12 +32,15 @@ import { Label } from '@commerce/ui/components/label';
 import { Textarea } from '@commerce/ui/components/textarea';
 import { bffFetch } from '@/lib/api/bff-fetch';
 import { ApiError, messageOf } from '@/lib/api/problem';
+import { type Revealed, RevealDialog } from './reveal-dialog';
 import {
   type FieldSpec,
   type FormValues,
+  type RevealSpec,
   bodyOf,
   emptyRow,
   redirectTarget,
+  revealedValue,
   formDataOf,
   formPathOf,
   hasFiles,
@@ -71,8 +74,12 @@ export interface ActionFormProps {
   /** Pide confirmar antes de enviar (acciones que no se deshacen). */
   readonly confirm?: { readonly title: string; readonly description: string };
   readonly destructive?: boolean;
+  /** Muestra un dato de la respuesta una sola vez antes de recargar o ir a `redirect`. */
+  readonly reveal?: RevealSpec;
   readonly onDone?: () => void;
   readonly onCancel?: () => void;
+  /** Quien contiene el formulario muestra el dato (el formulario se cierra con `onDone`). */
+  readonly onRevealed?: (revealed: Revealed) => void;
 }
 
 interface ServerFieldError {
@@ -123,10 +130,13 @@ export function ActionForm({
   redirect,
   confirm,
   destructive,
+  reveal,
   onDone,
   onCancel,
+  onRevealed,
 }: ActionFormProps) {
   const router = useRouter();
+  const [revealed, setRevealed] = useState<Revealed | null>(null);
   const [idempotencyKey] = useState(() => crypto.randomUUID());
   const [error, setError] = useState<string | null>(null);
   const [details, setDetails] = useState<readonly string[]>([]);
@@ -146,10 +156,16 @@ export function ActionForm({
         idempotencyKey,
       );
       toast.success(success);
-      onDone?.();
       const target = redirectTarget(redirect, response);
-      if (target !== null) router.push(target);
-      else router.refresh();
+      const go = () => {
+        if (target !== null) router.push(target);
+        else router.refresh();
+      };
+      const value = revealedValue(reveal, response);
+      if (value !== null && onRevealed) onRevealed({ value, go });
+      else if (value !== null) setRevealed({ value, go });
+      onDone?.();
+      if (value === null) go();
     } catch (failure) {
       const fieldErrors =
         failure instanceof ApiError ? (failure.problem.errors as ServerFieldError[] | undefined) : undefined;
@@ -237,6 +253,7 @@ export function ActionForm({
           </AlertDialogContent>
         </AlertDialog>
       )}
+      {reveal && <RevealDialog reveal={reveal} revealed={revealed} onClose={() => setRevealed(null)} />}
     </form>
   );
 }
