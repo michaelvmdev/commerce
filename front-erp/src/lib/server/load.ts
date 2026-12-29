@@ -21,3 +21,19 @@ export async function loadOr<T>(load: () => Promise<T>, fallback: T): Promise<T>
     return fallback;
   }
 }
+
+/**
+ * Consulta con filtros que escribe la persona (reportes): un 422 vuelve como mensaje para mostrarlo en la
+ * página en lugar de la de error.
+ */
+export async function loadOrProblem<T>(
+  load: () => Promise<T>,
+): Promise<{ readonly ok: true; readonly value: T } | { readonly ok: false; readonly message: string }> {
+  try {
+    return { ok: true, value: await load() };
+  } catch (error) {
+    unstable_rethrow(error);
+    if (error instanceof ApiError && error.status === 422) return { ok: false, message: error.message };
+    throw error;
+  }
+}

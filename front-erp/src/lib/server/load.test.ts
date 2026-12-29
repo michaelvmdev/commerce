@@ -12,7 +12,7 @@ vi.mock('next/navigation', () => ({
   },
 }));
 
-const { loadOr, loadOrNotFound } = await import('./load');
+const { loadOr, loadOrNotFound, loadOrProblem } = await import('./load');
 const { requirePermission } = await import('./guard');
 
 describe('loadOrNotFound', () => {
@@ -38,6 +38,16 @@ describe('loadOr', () => {
     await expect(loadOr(() => Promise.reject(new Error('NEXT_REDIRECT')), 'x')).rejects.toThrow(
       'NEXT_REDIRECT',
     );
+  });
+});
+
+describe('loadOrProblem', () => {
+  it('devuelve el dato o el mensaje de un 422 y propaga lo demás', async () => {
+    await expect(loadOrProblem(async () => 1)).resolves.toEqual({ ok: true, value: 1 });
+    await expect(
+      loadOrProblem(() => Promise.reject(new ApiError({ status: 422, detail: 'Rango inválido' }))),
+    ).resolves.toEqual({ ok: false, message: 'Rango inválido' });
+    await expect(loadOrProblem(() => Promise.reject(new ApiError({ status: 500 })))).rejects.toThrow();
   });
 });
 

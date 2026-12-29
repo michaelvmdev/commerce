@@ -202,6 +202,56 @@ export const NAVIGATION: readonly NavGroup[] = [
     ],
   },
   {
+    label: 'Contabilidad',
+    items: [
+      { href: '/contabilidad', label: 'Asientos', icon: 'accounting', permission: 'erp:accounting.read' },
+      {
+        href: '/contabilidad/manuales',
+        label: 'Asientos manuales',
+        icon: 'accounting',
+        permission: 'erp:accounting.read',
+      },
+      {
+        href: '/contabilidad/periodos',
+        label: 'Periodos y cierre',
+        icon: 'accounting',
+        permission: 'erp:accounting.read',
+      },
+      {
+        href: '/contabilidad/balance',
+        label: 'Libros y estados',
+        icon: 'accounting',
+        permission: 'erp:accounting.read',
+      },
+      {
+        href: '/contabilidad/plan',
+        label: 'Plan de cuentas y reglas',
+        icon: 'accounting',
+        permission: 'erp:accounting.read',
+      },
+    ],
+  },
+  {
+    label: 'Reportes',
+    items: [
+      { href: '/reportes', label: 'Ventas y margen', icon: 'reports', permission: 'erp:reports.read' },
+      {
+        href: '/reportes/valorizacion',
+        label: 'Valorización',
+        icon: 'reports',
+        permission: 'erp:reports.read',
+      },
+      {
+        href: '/reportes/sin-movimiento',
+        label: 'Sin movimiento',
+        icon: 'reports',
+        permission: 'erp:reports.read',
+      },
+      { href: '/reportes/igv', label: 'IGV del periodo', icon: 'reports', permission: 'erp:reports.read' },
+      { href: '/reportes/mermas', label: 'Mermas', icon: 'reports', permission: 'erp:reports.read' },
+    ],
+  },
+  {
     label: 'Ventas',
     items: [
       {
