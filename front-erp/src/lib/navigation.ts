@@ -267,6 +267,12 @@ export const NAVIGATION: readonly NavGroup[] = [
         icon: 'marketplaces',
         permission: 'erp:marketplaces.read',
       },
+      {
+        href: '/pos',
+        label: 'Punto de venta',
+        icon: 'pos',
+        permission: 'erp:pos.read',
+      },
       { href: '/despachos', label: 'Despachos', icon: 'shipping', permission: 'erp:shipping.write' },
       { href: '/facturacion', label: 'Comprobantes', icon: 'billing', permission: 'erp:billing.read' },
       {
