@@ -2,55 +2,23 @@
 
 import { ShoppingBag, UserRound } from 'lucide-react';
 import Link from 'next/link';
-import { useEffect, useState } from 'react';
-
-export const CART_CHANGED_EVENT = 'shop:cart-changed';
-
-/** Avisa al encabezado que el carrito o la sesión cambiaron (tras una acción del cliente). */
-export function notifyCartChanged(): void {
-  window.dispatchEvent(new Event(CART_CHANGED_EVENT));
-}
-
-interface Summary {
-  readonly signedIn: boolean;
-  readonly firstName: string | null;
-  readonly cartCount: number;
-}
+import { useSession } from './use-session';
 
 export function SessionBadge() {
-  const [summary, setSummary] = useState<Summary | null>(null);
-
-  useEffect(() => {
-    let active = true;
-    const load = () => {
-      fetch('/api/session', { cache: 'no-store' })
-        .then((response) => (response.ok ? (response.json() as Promise<Summary>) : null))
-        .then((value) => {
-          if (active && value !== null) setSummary(value);
-        })
-        .catch(() => undefined);
-    };
-    load();
-    window.addEventListener(CART_CHANGED_EVENT, load);
-    window.addEventListener('focus', load);
-    return () => {
-      active = false;
-      window.removeEventListener(CART_CHANGED_EVENT, load);
-      window.removeEventListener('focus', load);
-    };
-  }, []);
-
+  const summary = useSession();
   const count = summary?.cartCount ?? 0;
+  const signedIn = summary?.signedIn === true;
   return (
     <div className="flex items-center gap-1">
       <Link
-        href={summary?.signedIn === true ? '/cuenta' : '/ingresar'}
+        href={signedIn ? '/cuenta' : '/ingresar'}
         className="flex items-center gap-1 rounded-md px-2 py-2 text-sm hover:bg-accent"
       >
         <UserRound className="size-5" aria-hidden />
-        <span className="hidden sm:inline">
-          {summary?.signedIn === true ? `Hola, ${summary.firstName ?? ''}` : 'Ingresar'}
+        <span className={signedIn ? 'hidden sm:inline' : 'sr-only sm:not-sr-only'}>
+          {signedIn ? `Hola, ${summary.firstName ?? ''}` : 'Ingresar'}
         </span>
+        {signedIn && <span className="sr-only sm:hidden">Mi cuenta</span>}
       </Link>
       <Link
         href="/carrito"
