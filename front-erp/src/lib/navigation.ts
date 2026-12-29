@@ -380,6 +380,12 @@ export const NAVIGATION: readonly NavGroup[] = [
         icon: 'complaints',
         permission: 'erp:complaints.manage',
       },
+      {
+        href: '/tienda/atencion',
+        label: 'Atención al cliente',
+        icon: 'support',
+        permission: 'ecommerce:support.manage',
+      },
     ],
   },
   {
