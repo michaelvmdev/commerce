@@ -142,6 +142,66 @@ export const NAVIGATION: readonly NavGroup[] = [
     ],
   },
   {
+    label: 'Tesorería',
+    items: [
+      { href: '/tesoreria', label: 'Lotes de pago', icon: 'treasury', permission: 'erp:treasury.read' },
+      {
+        href: '/tesoreria/cuotas',
+        label: 'Cuotas por pagar',
+        icon: 'treasury',
+        permission: 'erp:treasury.read',
+      },
+      {
+        href: '/tesoreria/pagos',
+        label: 'Pagos a proveedores',
+        icon: 'treasury',
+        permission: 'erp:treasury.read',
+      },
+      {
+        href: '/tesoreria/extractos',
+        label: 'Conciliación bancaria',
+        icon: 'treasury',
+        permission: 'erp:treasury.read',
+      },
+      {
+        href: '/tesoreria/cuentas',
+        label: 'Cuentas bancarias',
+        icon: 'treasury',
+        permission: 'erp:treasury.read',
+      },
+    ],
+  },
+  {
+    label: 'Cobranzas',
+    items: [
+      { href: '/cobranzas', label: 'Cartera B2B', icon: 'receivables', permission: 'erp:receivables.read' },
+      {
+        href: '/cobranzas/cobros',
+        label: 'Cobros de clientes',
+        icon: 'receivables',
+        permission: 'erp:receivables.read',
+      },
+      {
+        href: '/cobranzas/culqi',
+        label: 'Cobros con tarjeta',
+        icon: 'receivables',
+        permission: 'erp:receivables.read',
+      },
+      {
+        href: '/cobranzas/liquidaciones',
+        label: 'Liquidaciones',
+        icon: 'receivables',
+        permission: 'erp:receivables.read',
+      },
+      {
+        href: '/cobranzas/cierres',
+        label: 'Cierre diario',
+        icon: 'receivables',
+        permission: 'erp:receivables.read',
+      },
+    ],
+  },
+  {
     label: 'Ventas',
     items: [
       {

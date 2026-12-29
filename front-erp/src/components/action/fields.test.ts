@@ -180,6 +180,20 @@ describe('bodyOf', () => {
     expect(hasFiles([LINES])).toBe(false);
   });
 
+  it('omite o anula una lista de líneas vacía según emptyAs', () => {
+    const rows: FieldSpec['fields'] = [{ name: 'amount', label: 'Monto', kind: 'integer' }];
+    const omit: FieldSpec[] = [
+      { name: 'lines', label: 'Líneas', kind: 'lines', emptyAs: 'omit', fields: rows },
+    ];
+    expect(bodyOf(omit, { f0: [] })).toEqual({});
+    const nulled: FieldSpec[] = [
+      { name: 'lines', label: 'Líneas', kind: 'lines', emptyAs: 'null', fields: rows },
+    ];
+    expect(bodyOf(nulled, { f0: [] })).toEqual({ lines: null });
+    const kept: FieldSpec[] = [{ name: 'lines', label: 'Líneas', kind: 'lines', fields: rows }];
+    expect(bodyOf(kept, { f0: [] })).toEqual({ lines: [] });
+  });
+
   it('sobrescribe un valor que no es objeto al anidar', () => {
     expect(bodyOf([{ name: 'a.b', label: 'B' }], { f0: 'x' }, { a: 1 })).toEqual({ a: { b: 'x' } });
   });

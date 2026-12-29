@@ -237,6 +237,7 @@ function convert(field: FieldSpec, raw: FormValue): unknown {
   if (kind === 'multiselect') return Array.isArray(raw) ? raw.filter((item) => typeof item === 'string') : [];
   if (kind === 'lines') {
     const rows = Array.isArray(raw) ? (raw as FormRow[]) : [];
+    if (rows.length === 0 && field.emptyAs !== undefined) return field.emptyAs === 'null' ? null : undefined;
     return rows.map((row) => bodyOf(field.fields ?? [], row));
   }
   const value = typeof raw === 'string' ? raw.trim() : '';
