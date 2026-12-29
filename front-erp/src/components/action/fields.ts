@@ -338,6 +338,52 @@ export function formPathOf(fields: readonly FieldSpec[], serverPath: string): st
 }
 
 /**
+ * Errores de un Problem Details por campo: `errors[{field, messages}]` (class-validator) o
+ * `details.issues[{field, message}]` (validaciones de dominio, con rutas como `lines[0].quantity`).
+ */
+export function serverFieldErrors(problem: unknown): { field: string; messages: string[] }[] {
+  if (typeof problem !== 'object' || problem === null) return [];
+  const record = problem as { errors?: unknown; details?: { issues?: unknown } };
+  const out: { field: string; messages: string[] }[] = [];
+  if (Array.isArray(record.errors)) {
+    for (const item of record.errors as { field?: unknown; messages?: unknown }[]) {
+      if (typeof item.field === 'string' && Array.isArray(item.messages)) {
+        out.push({
+          field: item.field,
+          messages: item.messages.filter((m): m is string => typeof m === 'string'),
+        });
+      }
+    }
+  }
+  const issues = record.details?.issues;
+  if (Array.isArray(issues)) {
+    for (const item of issues as { field?: unknown; message?: unknown }[]) {
+      if (typeof item.field === 'string' && typeof item.message === 'string') {
+        out.push({ field: item.field.replace(/\[(\d+)\]/g, '.$1'), messages: [item.message] });
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Como `formPathOf`, pero si la ruta no calza prueba con el primer tramo de los campos anidados
+ * (`buyer.email` → `order.buyer.email`): el backend valida a veces un objeto del cuerpo por dentro.
+ */
+export function formPathOfServer(fields: readonly FieldSpec[], serverPath: string): string | null {
+  const direct = formPathOf(fields, serverPath);
+  if (direct !== null) return direct;
+  const prefixes = new Set(
+    fields.map((field) => field.name.split('.')[0]).filter((_, i) => fields[i]?.name.includes('.')),
+  );
+  for (const prefix of prefixes) {
+    const path = formPathOf(fields, `${prefix}.${serverPath}`);
+    if (path !== null) return path;
+  }
+  return null;
+}
+
+/**
  * Sustituye `{campo}` (o `{a.b}`) con los datos de la respuesta (p. ej. `/compras/{id}`). Si falta
  * algún dato devuelve `null`: quien redirige recarga la página en lugar de ir a una URL rota.
  */

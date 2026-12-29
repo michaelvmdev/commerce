@@ -43,7 +43,8 @@ import {
   routeOf,
   revealedValue,
   formDataOf,
-  formPathOf,
+  formPathOfServer,
+  serverFieldErrors,
   hasFiles,
   initialValues,
   keyOf,
@@ -83,11 +84,6 @@ export interface ActionFormProps {
   readonly onCancel?: () => void;
   /** Quien contiene el formulario muestra el dato (el formulario se cierra con `onDone`). */
   readonly onRevealed?: (revealed: Revealed) => void;
-}
-
-interface ServerFieldError {
-  readonly field: string;
-  readonly messages: readonly string[];
 }
 
 /** Mensaje de un error de la API; los conflictos de versión piden recargar. */
@@ -171,11 +167,10 @@ export function ActionForm({
       onDone?.();
       if (value === null) go();
     } catch (failure) {
-      const fieldErrors =
-        failure instanceof ApiError ? (failure.problem.errors as ServerFieldError[] | undefined) : undefined;
+      const fieldErrors = failure instanceof ApiError ? serverFieldErrors(failure.problem) : [];
       const loose: string[] = [];
-      for (const item of fieldErrors ?? []) {
-        const path = formPathOf(fields, item.field);
+      for (const item of fieldErrors) {
+        const path = formPathOfServer(fields, item.field);
         if (path === null) loose.push(`${item.field}: ${item.messages.map(translateValidation).join(', ')}`);
         else
           form.setError(path, { type: 'server', message: item.messages.map(translateValidation).join(', ') });

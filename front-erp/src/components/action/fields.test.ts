@@ -9,6 +9,8 @@ import {
   redirectTarget,
   formDataOf,
   formPathOf,
+  formPathOfServer,
+  serverFieldErrors,
   hasFiles,
   initialValues,
   limaLocal,
@@ -344,5 +346,42 @@ describe('list de enteros', () => {
   it('rechaza lo que no es entero', () => {
     expect(schemaFor([field]).safeParse({ f0: '500, mil' }).success).toBe(false);
     expect(schemaFor([field]).safeParse({ f0: '500, 1000' }).success).toBe(true);
+  });
+});
+
+describe('serverFieldErrors', () => {
+  it('reads class-validator errors and domain issues with bracket paths', () => {
+    expect(
+      serverFieldErrors({
+        errors: [{ field: 'name', messages: ['name should not be empty'] }],
+        details: { issues: [{ field: 'lines[0].quantity', message: 'La cantidad es un entero' }] },
+      }),
+    ).toEqual([
+      { field: 'name', messages: ['name should not be empty'] },
+      { field: 'lines.0.quantity', messages: ['La cantidad es un entero'] },
+    ]);
+    expect(serverFieldErrors(null)).toEqual([]);
+  });
+});
+
+describe('formPathOfServer', () => {
+  const fields: FieldSpec[] = [
+    { name: 'order.buyer.email', label: 'Correo' },
+    {
+      name: 'order.lines',
+      label: 'Líneas',
+      kind: 'lines',
+      fields: [
+        { name: 'sku', label: 'SKU' },
+        { name: 'quantity', label: 'Cantidad', kind: 'integer' },
+      ],
+    },
+  ];
+
+  it('maps a path relative to the nested object', () => {
+    expect(formPathOfServer(fields, 'buyer.email')).toBe('f0');
+    expect(formPathOfServer(fields, 'lines.0.quantity')).toBe('f1.0.f1');
+    expect(formPathOfServer(fields, 'order.lines.1.sku')).toBe('f1.1.f0');
+    expect(formPathOfServer(fields, 'shipTo.phone')).toBeNull();
   });
 });
