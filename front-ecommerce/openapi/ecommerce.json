@@ -4693,10 +4693,85 @@
         ]
       }
     },
+    "/api/v1/store/orders/lookup": {
+      "post": {
+        "description": "Entrega el enlace firmado del pedido (`accessToken`, para la cabecera `X-Order-Token`). Un número que no existe y un correo que no coincide responden igual (404). Si el pedido ya está en una cuenta, 409 `orders.lookup_account_order`: se ve iniciando sesión.",
+        "operationId": "StoreOrdersController_lookup",
+        "parameters": [
+          {
+            "name": "X-Order-Token",
+            "in": "header",
+            "description": "Enlace firmado del pedido de invitado",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Cart-Token",
+            "in": "header",
+            "description": "Token del carrito de invitado",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LookupGuestOrderRequestDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GuestOrderAccessResponseDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "El token del cliente no es válido"
+          },
+          "404": {
+            "description": "No existe o el correo no coincide (`orders.lookup_not_found`)"
+          },
+          "409": {
+            "description": "El pedido está en una cuenta (`orders.lookup_account_order`)"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Seguimiento de un pedido de invitado con su número y el correo del pedido",
+        "tags": [
+          "store-orders"
+        ]
+      }
+    },
     "/api/v1/store/orders": {
       "get": {
         "operationId": "StoreOrdersController_list",
         "parameters": [
+          {
+            "name": "X-Order-Token",
+            "in": "header",
+            "description": "Enlace firmado del pedido de invitado",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
           {
             "name": "X-Cart-Token",
             "in": "header",
@@ -4804,6 +4879,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "x-order-token",
+            "in": "header",
+            "description": "Enlace firmado del pedido de invitado",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -4852,6 +4936,15 @@
             "name": "x-cart-token",
             "in": "header",
             "description": "Token del carrito de invitado",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "x-order-token",
+            "in": "header",
+            "description": "Enlace firmado del pedido de invitado",
             "required": true,
             "schema": {
               "type": "string"
@@ -4911,6 +5004,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "x-order-token",
+            "in": "header",
+            "description": "Enlace firmado del pedido de invitado",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -4962,6 +5064,15 @@
             "name": "x-cart-token",
             "in": "header",
             "description": "Token del carrito de invitado",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "x-order-token",
+            "in": "header",
+            "description": "Enlace firmado del pedido de invitado",
             "required": true,
             "schema": {
               "type": "string"
@@ -5893,6 +6004,15 @@
             "name": "x-cart-token",
             "in": "header",
             "description": "Token del carrito de invitado",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "x-order-token",
+            "in": "header",
+            "description": "Enlace firmado del pedido de invitado",
             "required": true,
             "schema": {
               "type": "string"
@@ -7092,6 +7212,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "x-order-token",
+            "in": "header",
+            "description": "Enlace firmado del pedido de invitado",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -7140,6 +7269,15 @@
             "name": "x-cart-token",
             "in": "header",
             "description": "Token del carrito de invitado",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "x-order-token",
+            "in": "header",
+            "description": "Enlace firmado del pedido de invitado",
             "required": true,
             "schema": {
               "type": "string"
@@ -7194,6 +7332,15 @@
             "name": "x-cart-token",
             "in": "header",
             "description": "Token del carrito de invitado",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "x-order-token",
+            "in": "header",
+            "description": "Enlace firmado del pedido de invitado",
             "required": true,
             "schema": {
               "type": "string"
@@ -7274,6 +7421,15 @@
             "name": "x-cart-token",
             "in": "header",
             "description": "Token del carrito de invitado",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "x-order-token",
+            "in": "header",
+            "description": "Enlace firmado del pedido de invitado",
             "required": true,
             "schema": {
               "type": "string"
@@ -16819,6 +16975,42 @@
           "cancelReason",
           "timeline",
           "version"
+        ]
+      },
+      "LookupGuestOrderRequestDto": {
+        "type": "object",
+        "properties": {
+          "number": {
+            "type": "string",
+            "example": "10023",
+            "description": "Número del pedido, con o sin #"
+          },
+          "email": {
+            "type": "string",
+            "example": "ana@example.com",
+            "description": "El correo con que se hizo el pedido"
+          }
+        },
+        "required": [
+          "number",
+          "email"
+        ]
+      },
+      "GuestOrderAccessResponseDto": {
+        "type": "object",
+        "properties": {
+          "orderId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "accessToken": {
+            "type": "string",
+            "description": "Enlace firmado del pedido: va en `X-Order-Token`"
+          }
+        },
+        "required": [
+          "orderId",
+          "accessToken"
         ]
       },
       "OrderSummaryDto": {

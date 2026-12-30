@@ -7,8 +7,11 @@ import {
   CSRF_COOKIE,
   REFRESH_COOKIE,
   clearSession,
+  guestOrdersWith,
   needsRefresh,
+  ORDER_ACCESS_TOKEN,
   readSession,
+  writeGuestOrders,
   writeSession,
 } from './lib/server/session';
 
@@ -19,7 +22,8 @@ import {
  * La tienda es pública: sin sesión solo `/cuenta/*` lleva al login.
  *
  * Además reenvía la **baja en un clic** (RFC 8058): Gmail y Yahoo hacen `POST /baja?token=…`, la
- * misma URL que la página de baja; el POST va a `/api/baja`.
+ * misma URL que la página de baja; el POST va a `/api/baja`. Y guarda el enlace firmado del pedido
+ * de un invitado que llega por correo (`/pedido/<id>?acceso=…`) antes de mostrar la página.
  */
 const PUBLIC_ACCOUNT_PATHS = new Set(['/cuenta/verificar-correo', '/cuenta/restablecer-contrasena']);
 
@@ -40,11 +44,47 @@ function toLogin(request: NextRequest): NextResponse {
   return response;
 }
 
+const ORDER_PAGE = /^\/pedido\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+
+/**
+ * Enlace al pedido de un invitado desde un correo: `/pedido/<id>?acceso=<enlace firmado>`. Devuelve
+ * el pedido y el enlace (null si no tiene forma válida) o undefined si no es esa URL.
+ */
+export function guestOrderLink(
+  pathname: string,
+  search: URLSearchParams,
+): { readonly orderId: string; readonly accessToken: string | null } | undefined {
+  const match = ORDER_PAGE.exec(pathname);
+  const token = search.get('acceso');
+  if (match === null || token === null) return undefined;
+  return { orderId: match[1]!.toLowerCase(), accessToken: ORDER_ACCESS_TOKEN.test(token) ? token : null };
+}
+
+/** Guarda el enlace en `sf_orders` y lo quita de la URL (no queda en el historial ni en el Referer). */
+function rememberOrderLink(request: NextRequest, link: { orderId: string; accessToken: string | null }) {
+  const clean = new URL(request.nextUrl.pathname, request.url);
+  request.nextUrl.searchParams.forEach((value, key) => {
+    if (key !== 'acceso') clean.searchParams.append(key, value);
+  });
+  const response = NextResponse.redirect(clean);
+  response.headers.set('Referrer-Policy', 'no-referrer');
+  if (link.accessToken !== null) {
+    writeGuestOrders(
+      response.cookies,
+      guestOrdersWith(request.cookies, { orderId: link.orderId, accessToken: link.accessToken }),
+      secureCookies(),
+    );
+  }
+  return response;
+}
+
 export async function proxy(request: NextRequest): Promise<NextResponse> {
   const { pathname } = request.nextUrl;
   if (pathname === '/baja' && request.method === 'POST') {
     return NextResponse.rewrite(new URL(`/api/baja${request.nextUrl.search}`, request.url));
   }
+  const link = guestOrderLink(pathname, request.nextUrl.searchParams);
+  if (link !== undefined && !isPrefetch(request)) return rememberOrderLink(request, link);
 
   const stored = readSession(request.cookies);
   const guarded = isProtected(pathname);

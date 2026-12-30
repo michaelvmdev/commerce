@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { type Page, expect, test } from '@playwright/test';
 
 async function chooseMiraflores(page: Page) {
@@ -111,4 +112,59 @@ test('cliente: ingresa con carrito de invitado, compra con su dirección guardad
   await expect(page).toHaveURL(/\/$/);
   await page.goto('/cuenta');
   await expect(page).toHaveURL(/\/ingresar\?next=%2Fcuenta$/);
+});
+
+test('invitado: sigue su pedido en otro navegador con el número y el correo, y desde el enlace del correo', async ({
+  page,
+  browser,
+}) => {
+  await addPoloToCart(page);
+  await page.goto('/carrito');
+  await chooseMiraflores(page);
+  await page.getByRole('button', { name: 'Calcular envío' }).click();
+  await page.getByRole('link', { name: 'Continuar con la compra' }).click();
+  await page.getByLabel('Correo electrónico').fill('carla@cliente.pe');
+  await page.getByLabel('Nombre y apellido').fill('Carla Díaz');
+  await page.getByLabel('Quién recibe').fill('Carla Díaz');
+  await page.getByLabel('Celular de quien recibe').fill('987654323');
+  await page.getByLabel('Dirección', { exact: true }).fill('Jr. Ucayali 230');
+  await page.getByLabel('Número de documento').fill('45678914');
+  await page.getByLabel('Nombre completo').fill('Carla Díaz');
+  await page.getByRole('checkbox', { name: /Acepto los términos/ }).check();
+  await page.getByRole('button', { name: 'Ir a pagar' }).click();
+  await expect(page).toHaveURL(/\/pedido\/[0-9a-f-]{36}$/);
+  const orderId = page.url().split('/').pop()!;
+  const number = (await page.getByText(/Pedido N\.º \d+/).textContent())!.replace(/\D/g, '');
+  await page.getByRole('button', { name: /^Pagar S\// }).click();
+  await expect(page.getByRole('heading', { name: /Gracias/ })).toBeVisible();
+
+  // Otro navegador, sin las cookies del checkout: el pedido no se abre…
+  const other = await browser.newContext();
+  const tracker = await other.newPage();
+  await tracker.goto(`/pedido/${orderId}`);
+  await expect(tracker.getByRole('heading', { name: 'No pudimos abrir este pedido' })).toBeVisible();
+  await tracker.getByRole('link', { name: 'Buscar mi pedido' }).click();
+
+  // …hasta buscarlo con el número y el correo.
+  await expect(tracker.getByRole('heading', { name: 'Seguimiento de pedido' })).toBeVisible();
+  await tracker.getByLabel('Número de pedido').fill(number);
+  await tracker.getByLabel('Correo con que hiciste el pedido').fill('otra@cliente.pe');
+  await tracker.getByRole('button', { name: 'Ver mi pedido' }).click();
+  await expect(tracker.getByText('No encontramos un pedido con ese número y correo')).toBeVisible();
+  await tracker.getByLabel('Correo con que hiciste el pedido').fill('Carla@Cliente.pe');
+  await tracker.getByRole('button', { name: 'Ver mi pedido' }).click();
+  await expect(tracker).toHaveURL(new RegExp(`/pedido/${orderId}$`));
+  await expect(tracker.getByText(`Pedido N.º ${number}`)).toBeVisible();
+  await expect(tracker.getByText(/Olva Courier · Guía OLV/)).toBeVisible();
+  await expect(tracker.getByRole('link', { name: 'Seguir el envío' })).toBeVisible();
+  await other.close();
+
+  // El enlace del correo (`?acceso=`) abre el pedido en un navegador nuevo y sale de la URL.
+  const fresh = await browser.newContext();
+  const fromEmail = await fresh.newPage();
+  const link = createHash('sha1').update(`fake-order-link:${orderId}`).digest('hex');
+  await fromEmail.goto(`/pedido/${orderId}?acceso=${link}`);
+  await expect(fromEmail).toHaveURL(new RegExp(`/pedido/${orderId}$`));
+  await expect(fromEmail.getByText(`Pedido N.º ${number}`)).toBeVisible();
+  await fresh.close();
 });

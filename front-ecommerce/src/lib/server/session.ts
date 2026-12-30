@@ -7,7 +7,8 @@
  *   cookies (`shop_refresh`, `shop_csrf`); el BFF los guarda y los devuelve al renovar o salir.
  * - `sf_cart`: token del carrito de invitado (cabecera `X-Cart-Token`).
  * - `sf_orders`: pedidos de invitado de este navegador con el token del carrito que los originó
- *   (así se pueden ver y pagar aunque después nazca otro carrito).
+ *   (así se pueden ver y pagar aunque después nazca otro carrito) o su enlace firmado (correo o
+ *   seguimiento por número y correo, ADR 0007).
  */
 export const ACCESS_COOKIE = 'sf_access';
 export const REFRESH_COOKIE = 'sf_refresh';
@@ -17,8 +18,9 @@ export const GUEST_ORDERS_COOKIE = 'sf_orders';
 
 /** El carrito de invitado vence a los 30 días sin actividad (back-ecommerce). */
 const CART_MAX_AGE_S = 30 * 24 * 60 * 60;
-/** Pedidos de invitado recordados en este navegador. */
+/** Pedidos de invitado recordados en este navegador, y por cuánto (hasta el plazo de devolución). */
 const MAX_GUEST_ORDERS = 10;
+const GUEST_ORDERS_MAX_AGE_S = 180 * 24 * 60 * 60;
 
 export interface CustomerSession {
   readonly accessToken: string;
@@ -99,13 +101,35 @@ export function hasSession(stored: StoredSession): boolean {
   return stored.accessToken !== null || (stored.refreshToken !== null && stored.csrfToken !== null);
 }
 
+/**
+ * Un pedido de invitado recordado en este navegador: con el token del carrito que lo originó (al
+ * hacer el checkout) y/o su enlace firmado (de un correo o del seguimiento por número y correo).
+ */
 export interface GuestOrder {
   readonly orderId: string;
-  readonly cartToken: string;
+  readonly cartToken?: string;
+  readonly accessToken?: string;
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const TOKEN = /^[A-Za-z0-9_-]{16,200}$/;
+/** Enlace firmado de back-ecommerce (`HmacOrderAccessLinks`). */
+export const ORDER_ACCESS_TOKEN = /^[0-9a-f]{40}$/;
+
+function guestOrderOf(item: unknown): GuestOrder | null {
+  if (typeof item !== 'object' || item === null) return null;
+  const { orderId, cartToken, accessToken } = item as Record<string, unknown>;
+  if (typeof orderId !== 'string' || !UUID.test(orderId)) return null;
+  const cart = typeof cartToken === 'string' && TOKEN.test(cartToken) ? cartToken : undefined;
+  const access =
+    typeof accessToken === 'string' && ORDER_ACCESS_TOKEN.test(accessToken) ? accessToken : undefined;
+  if (cart === undefined && access === undefined) return null;
+  return {
+    orderId,
+    ...(cart === undefined ? {} : { cartToken: cart }),
+    ...(access === undefined ? {} : { accessToken: access }),
+  };
+}
 
 export function readGuestOrders(jar: CookieReader): GuestOrder[] {
   const raw = valueOf(jar, GUEST_ORDERS_COOKIE);
@@ -113,29 +137,38 @@ export function readGuestOrders(jar: CookieReader): GuestOrder[] {
   try {
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (item): item is GuestOrder =>
-        typeof item === 'object' &&
-        item !== null &&
-        typeof (item as GuestOrder).orderId === 'string' &&
-        UUID.test((item as GuestOrder).orderId) &&
-        typeof (item as GuestOrder).cartToken === 'string' &&
-        TOKEN.test((item as GuestOrder).cartToken),
-    );
+    return parsed.map(guestOrderOf).filter((order): order is GuestOrder => order !== null);
   } catch {
     return [];
   }
 }
 
-/** Token con el que un invitado ve su pedido, si este navegador lo hizo. */
-export function guestOrderToken(jar: CookieReader, orderId: string): string | null {
-  return readGuestOrders(jar).find((order) => order.orderId === orderId)?.cartToken ?? null;
+/** Con qué ve un invitado su pedido desde este navegador; null si no lo tiene. */
+export function guestOrderCredentials(
+  jar: CookieReader,
+  orderId: string,
+): { readonly cartToken: string | null; readonly orderToken: string | null } | null {
+  const order = readGuestOrders(jar).find((item) => item.orderId === orderId);
+  return order === undefined
+    ? null
+    : { cartToken: order.cartToken ?? null, orderToken: order.accessToken ?? null };
+}
+
+/** Valor de `sf_orders` con este pedido primero (sumando lo que ya se sabía de él). */
+export function guestOrdersWith(jar: CookieReader, order: GuestOrder): string {
+  const current = readGuestOrders(jar);
+  const known = current.find((item) => item.orderId === order.orderId);
+  const merged: GuestOrder = { ...known, ...order };
+  const others = current.filter((item) => item.orderId !== order.orderId);
+  return JSON.stringify([merged, ...others].slice(0, MAX_GUEST_ORDERS));
 }
 
 export function rememberGuestOrder(jar: CookieJar & CookieReader, order: GuestOrder, secure: boolean): void {
-  const others = readGuestOrders(jar).filter((item) => item.orderId !== order.orderId);
-  const orders = [order, ...others].slice(0, MAX_GUEST_ORDERS);
-  jar.set(GUEST_ORDERS_COOKIE, JSON.stringify(orders), options(secure, { maxAge: CART_MAX_AGE_S }));
+  writeGuestOrders(jar, guestOrdersWith(jar, order), secure);
+}
+
+export function writeGuestOrders(jar: CookieJar, value: string, secure: boolean): void {
+  jar.set(GUEST_ORDERS_COOKIE, value, options(secure, { maxAge: GUEST_ORDERS_MAX_AGE_S }));
 }
 
 interface TokenClaims {

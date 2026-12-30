@@ -1,9 +1,17 @@
 'use server';
 
+import { cookies } from 'next/headers';
 import { z } from 'zod';
 import { type ActionResult, failure, invalid, ok } from '@/lib/action-result';
+import { secureCookies } from '@/lib/server/env';
+import { rememberGuestOrder } from '@/lib/server/session';
 import { shopCall } from '@/lib/server/shop';
-import { type OrderResponseDto, type PayOrderResponseDto } from '@/generated/store/model';
+import {
+  type GuestOrderAccessResponseDto,
+  type OrderResponseDto,
+  type PayOrderResponseDto,
+} from '@/generated/store/model';
+import { type OrderLookupForm, orderLookupSchema, orderNumberOf } from './lookup';
 import { orderAccess } from './orders';
 
 const payment = z.object({
@@ -37,7 +45,7 @@ export async function payOrder(
   const result = await shopCall<PayOrderResponseDto>(`/store/orders/${orderId}/payments`, {
     method: 'POST',
     body: parsed.data,
-    cartToken: access.cartToken,
+    ...access,
     idempotencyKey,
   });
   if (!result.ok) return failure(result.problem);
@@ -52,7 +60,35 @@ export async function cancelOrder(orderId: string, reason?: string): Promise<Act
   const result = await shopCall<OrderResponseDto>(`/store/orders/${orderId}/cancel`, {
     method: 'POST',
     body: trimmed ? { reason: trimmed } : {},
-    cartToken: access.cartToken,
+    ...access,
   });
   return result.ok ? ok(null) : failure(result.problem);
+}
+
+/**
+ * Seguimiento de un pedido hecho sin cuenta: con el número y el correo, el backend da su enlace
+ * firmado, que queda en `sf_orders` (así el pedido se abre en este navegador). Si el pedido ya está
+ * en una cuenta, se pide iniciar sesión.
+ */
+export async function lookupOrder(form: OrderLookupForm): Promise<ActionResult<{ orderId: string }>> {
+  const parsed = orderLookupSchema.safeParse(form);
+  if (!parsed.success) return invalid(parsed.error.issues[0]?.message ?? 'Revisa los datos.');
+  const result = await shopCall<GuestOrderAccessResponseDto>('/store/orders/lookup', {
+    method: 'POST',
+    auth: 'none',
+    cartToken: null,
+    body: { number: orderNumberOf(parsed.data.number), email: parsed.data.email },
+  });
+  if (!result.ok) {
+    const failed = failure(result.problem, { session: false });
+    return result.problem.code === 'orders.lookup_account_order' && !failed.ok
+      ? { ...failed, loginRequired: true }
+      : failed;
+  }
+  rememberGuestOrder(
+    await cookies(),
+    { orderId: result.value.orderId, accessToken: result.value.accessToken },
+    secureCookies(),
+  );
+  return ok({ orderId: result.value.orderId });
 }

@@ -13,12 +13,13 @@ vi.mock('next/navigation', () => ({
 vi.mock('@/lib/server/shop', () => ({ shopCall: vi.fn(), shopFetch: vi.fn(), publicGet: vi.fn() }));
 
 const { publicGet, shopCall, shopFetch } = await import('@/lib/server/shop');
-const { loadOrder, orderAccess } = await import('./orders');
-const { cancelOrder, payOrder } = await import('./actions');
+const { loadOrder, loadOrderTracking, orderAccess } = await import('./orders');
+const { cancelOrder, lookupOrder, payOrder } = await import('./actions');
 const { paymentSetup } = await import('@/features/payments/payments');
 
 const ID = order().id;
 const KEY = '01a2c04f-160c-716b-a628-4404f824ed00';
+const LINK = 'c0ffee'.repeat(6) + 'beef';
 
 beforeEach(() => {
   jar.values.clear();
@@ -31,9 +32,14 @@ describe('acceso al pedido', () => {
     expect(await orderAccess('x')).toBeNull();
     expect(await orderAccess(ID)).toBeNull();
     jar.values.set('sf_orders', JSON.stringify([{ orderId: ID, cartToken: 'guest-cart-token-0001' }]));
-    expect(await orderAccess(ID)).toEqual({ cartToken: 'guest-cart-token-0001' });
+    expect(await orderAccess(ID)).toEqual({ cartToken: 'guest-cart-token-0001', orderToken: null });
     jar.values.set('sf_access', 'jwt');
-    expect(await orderAccess(ID)).toEqual({ cartToken: null });
+    expect(await orderAccess(ID)).toEqual({ cartToken: null, orderToken: null });
+    // El enlace firmado viaja también con sesión (un pedido de invitado abierto desde el correo).
+    jar.values.set('sf_orders', JSON.stringify([{ orderId: ID, accessToken: LINK }]));
+    expect(await orderAccess(ID)).toEqual({ cartToken: null, orderToken: LINK });
+    jar.values.delete('sf_access');
+    expect(await orderAccess(ID)).toEqual({ cartToken: null, orderToken: LINK });
   });
 
   it('404 sin acceso o si el backend no lo encuentra', async () => {
@@ -41,7 +47,7 @@ describe('acceso al pedido', () => {
     jar.values.set('sf_access', 'jwt');
     vi.mocked(shopFetch).mockResolvedValueOnce(order());
     expect((await loadOrder(ID)).number).toBe(10002);
-    expect(shopFetch).toHaveBeenCalledWith(`/store/orders/${ID}`, { cartToken: null });
+    expect(shopFetch).toHaveBeenCalledWith(`/store/orders/${ID}`, { cartToken: null, orderToken: null });
     vi.mocked(shopFetch).mockRejectedValueOnce(new ApiError({ status: 404 }));
     await expect(loadOrder(ID)).rejects.toMatchObject({ location: '404' });
     vi.mocked(shopFetch).mockRejectedValueOnce(new ApiError({ status: 500 }));
@@ -67,6 +73,7 @@ describe('pagar y cancelar', () => {
       method: 'POST',
       body: { sourceId: 'tkn_test_abc123', deviceFingerprintId: 'dev' },
       cartToken: 'guest-cart-token-0001',
+      orderToken: null,
       idempotencyKey: KEY,
     });
     vi.mocked(shopCall).mockResolvedValue({
@@ -96,12 +103,14 @@ describe('pagar y cancelar', () => {
       method: 'POST',
       body: { reason: 'Me equivoqué' },
       cartToken: 'guest-cart-token-0001',
+      orderToken: null,
     });
     await cancelOrder(ID);
     expect(shopCall).toHaveBeenLastCalledWith(`/store/orders/${ID}/cancel`, {
       method: 'POST',
       body: {},
       cartToken: 'guest-cart-token-0001',
+      orderToken: null,
     });
     vi.mocked(shopCall).mockResolvedValue({ ok: false, problem: { status: 409, detail: 'Ya está pagado' } });
     expect(await cancelOrder(ID)).toMatchObject({ ok: false, message: 'Ya está pagado' });
@@ -133,5 +142,65 @@ describe('configuración de pagos', () => {
     expect(await paymentSetup()).toMatchObject({ enabled: false, publicKey: null });
     vi.mocked(publicGet).mockRejectedValueOnce(new TypeError('bug'));
     await expect(paymentSetup()).rejects.toBeInstanceOf(TypeError);
+  });
+});
+
+describe('seguimiento del invitado', () => {
+  it('con número y correo guarda el enlace firmado y lo usa', async () => {
+    vi.mocked(shopCall).mockResolvedValueOnce({ ok: true, value: { orderId: ID, accessToken: LINK } });
+    expect(await lookupOrder({ number: 'N.º 10002', email: ' Rosa@Cliente.PE ' })).toEqual({
+      ok: true,
+      data: { orderId: ID },
+    });
+    expect(shopCall).toHaveBeenCalledWith('/store/orders/lookup', {
+      method: 'POST',
+      auth: 'none',
+      cartToken: null,
+      body: { number: '10002', email: 'rosa@cliente.pe' },
+    });
+    expect(await orderAccess(ID)).toEqual({ cartToken: null, orderToken: LINK });
+  });
+
+  it('valida el formulario y explica por qué no lo encontró', async () => {
+    expect(await lookupOrder({ number: 'abc', email: 'rosa@cliente.pe' })).toMatchObject({ ok: false });
+    expect(await lookupOrder({ number: '10002', email: 'no' })).toMatchObject({ ok: false });
+    expect(shopCall).not.toHaveBeenCalled();
+    vi.mocked(shopCall).mockResolvedValueOnce({
+      ok: false,
+      problem: { status: 404, code: 'orders.lookup_not_found', detail: 'No encontramos un pedido' },
+    });
+    expect(await lookupOrder({ number: '10002', email: 'rosa@cliente.pe' })).toMatchObject({
+      ok: false,
+      message: 'No encontramos un pedido',
+    });
+    vi.mocked(shopCall).mockResolvedValueOnce({
+      ok: false,
+      problem: { status: 409, code: 'orders.lookup_account_order', detail: 'Inicia sesión' },
+    });
+    expect(await lookupOrder({ number: '10002', email: 'rosa@cliente.pe' })).toMatchObject({
+      ok: false,
+      loginRequired: true,
+    });
+    expect(jar.values.has('sf_orders')).toBe(false);
+  });
+
+  it('trae despachos y comprobantes solo de un pedido pagado y accesible', async () => {
+    expect(await loadOrderTracking(order())).toEqual({ shipments: [], documents: [] });
+    expect(await loadOrderTracking({ ...order(), status: 'confirmed' })).toEqual({
+      shipments: [],
+      documents: [],
+    });
+    jar.values.set('sf_orders', JSON.stringify([{ orderId: ID, accessToken: LINK }]));
+    vi.mocked(shopFetch)
+      .mockResolvedValueOnce([{ id: 's-1' }])
+      .mockResolvedValueOnce([{ id: 'd-1' }]);
+    expect(await loadOrderTracking({ ...order(), status: 'completed' })).toEqual({
+      shipments: [{ id: 's-1' }],
+      documents: [{ id: 'd-1' }],
+    });
+    expect(shopFetch).toHaveBeenCalledWith(`/store/orders/${ID}/shipments`, {
+      cartToken: null,
+      orderToken: LINK,
+    });
   });
 });

@@ -42,6 +42,11 @@ export async function SiteFooter() {
                 Atención al cliente
               </Link>
             </li>
+            <li>
+              <Link href="/seguimiento" className="hover:text-foreground hover:underline">
+                Seguimiento de pedido
+              </Link>
+            </li>
             {LEGAL_LINKS.map((link) => (
               <li key={link.code}>
                 <Link href={`/legal/${link.code}`} className="hover:text-foreground hover:underline">

@@ -57,6 +57,16 @@ export default async function HelpPage({ searchParams }: { readonly searchParams
           </div>
         )}
         <div className="rounded-md border p-4">
+          <h2 className="font-medium">¿Dónde está mi pedido?</h2>
+          <p className="mt-1 text-muted-foreground">
+            Revisa su estado y el envío en{' '}
+            <Link href="/seguimiento" className="underline">
+              Seguimiento de pedido
+            </Link>{' '}
+            con el número y tu correo.
+          </p>
+        </div>
+        <div className="rounded-md border p-4">
           <h2 className="font-medium">¿Quieres presentar un reclamo?</h2>
           <p className="mt-1 text-muted-foreground">
             Usa el{' '}

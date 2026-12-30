@@ -666,10 +666,36 @@ interface Order {
 const orders: Order[] = [];
 let nextOrderNumber = 10_001;
 
+/** Enlace firmado del pedido (en el backend real, un HMAC; aquí basta un hash de 40 hex). */
+const orderLink = (orderId: string) => createHash('sha1').update(`fake-order-link:${orderId}`).digest('hex');
+
 function orderOwnedBy(order: Order, request: IncomingMessage): boolean {
+  const link = request.headers['x-order-token'];
+  if (order.customerId === null && typeof link === 'string' && link === orderLink(order.view.id)) return true;
   const customer = customerOf(request);
   if (customer !== null) return order.customerId === customer.id;
   return order.cartToken !== null && order.cartToken === request.headers['x-cart-token'];
+}
+
+/** Un despacho en camino para los pedidos pagados (así se ve el seguimiento). */
+function shipmentsOf(order: Order): unknown[] {
+  if (order.view.status !== 'confirmed') return [];
+  return [
+    {
+      id: `ship-${order.view.number}`,
+      number: `DES-${order.view.number}`,
+      status: 'dispatched',
+      carrier: { code: 'olva', name: 'Olva Courier' },
+      trackingNumber: `OLV${order.view.number}`,
+      trackingUrl: 'https://tracking.example.com/olva',
+      dispatchedAt: now(),
+      deliveredAt: null,
+      receivedBy: null,
+      estimatedFrom: null,
+      estimatedTo: null,
+      items: [],
+    },
+  ];
 }
 
 async function checkout(request: IncomingMessage, response: ServerResponse): Promise<void> {
@@ -853,14 +879,39 @@ async function orderRoutes(
       ),
     );
   }
+  if (method === 'POST' && path === '/store/orders/lookup') {
+    const body = await readJson(request);
+    const number = Number(String(body.number ?? '').replace(/\D/g, ''));
+    const email = String(body.email ?? '')
+      .trim()
+      .toLowerCase();
+    const found = orders.find(
+      (candidate) => candidate.view.number === number && candidate.view.email === email,
+    );
+    if (found === undefined)
+      return problem(
+        response,
+        404,
+        'orders.lookup_not_found',
+        'No encontramos un pedido con ese número y correo',
+      );
+    if (found.customerId !== null)
+      return problem(
+        response,
+        409,
+        'orders.lookup_account_order',
+        'Este pedido está en tu cuenta: inicia sesión con ese correo para verlo',
+      );
+    return json(response, 200, { orderId: found.view.id, accessToken: orderLink(found.view.id) });
+  }
   const match = /^\/store\/orders\/([^/]+)(\/.*)?$/.exec(path);
   const order = orders.find((candidate) => candidate.view.id === match?.[1]);
   if (match === null || order === undefined || !orderOwnedBy(order, request))
     return problem(response, 404, 'orders.not_found', 'No encontramos ese pedido');
   const rest = match[2] ?? '';
   if (method === 'GET' && rest === '') return json(response, 200, order.view);
-  if (method === 'GET' && ['/documents', '/shipments', '/returns'].includes(rest))
-    return json(response, 200, []);
+  if (method === 'GET' && rest === '/shipments') return json(response, 200, shipmentsOf(order));
+  if (method === 'GET' && ['/documents', '/returns'].includes(rest)) return json(response, 200, []);
   if (method === 'GET' && rest === '/returns/options') {
     return json(response, 200, {
       orderId: order.view.id,

@@ -4,7 +4,13 @@ import Link from 'next/link';
 import { storeName, storeSettings } from '@/features/content/content';
 import { CancelOrderButton } from '@/features/orders/components/cancel-order-button';
 import { OrderSummary } from '@/features/orders/components/order-summary';
-import { FULFILLMENT_LABELS, loadOrder, ORDER_STATUS_LABELS } from '@/features/orders/orders';
+import { OrderDocuments, OrderShipments, OrderTimeline } from '@/features/orders/components/order-tracking';
+import {
+  FULFILLMENT_LABELS,
+  loadOrder,
+  loadOrderTracking,
+  ORDER_STATUS_LABELS,
+} from '@/features/orders/orders';
 import { PayPanel } from '@/features/payments/components/pay-panel';
 import { paymentSetup } from '@/features/payments/payments';
 import { formatDateTime, formatMoney } from '@/lib/format';
@@ -15,7 +21,12 @@ export const metadata: Metadata = { title: 'Tu pedido', robots: { index: false }
 export default async function OrderPage({ params }: { readonly params: Promise<{ id: string }> }) {
   const { id } = await params;
   const order = await loadOrder(id);
-  const [setup, settings, customer] = await Promise.all([paymentSetup(), storeSettings(), currentCustomer()]);
+  const [setup, settings, customer, tracking] = await Promise.all([
+    paymentSetup(),
+    storeSettings(),
+    currentCustomer(),
+    loadOrderTracking(order),
+  ]);
   const pending = order.status === 'pending_payment';
   const expired = pending && order.expiresAt !== null && new Date(order.expiresAt).getTime() <= Date.now();
 
@@ -49,7 +60,12 @@ export default async function OrderPage({ params }: { readonly params: Promise<{
       </header>
 
       <div className="grid gap-8 lg:grid-cols-[1fr_20rem]">
-        <OrderSummary order={order} />
+        <div className="min-w-0 space-y-8">
+          <OrderShipments shipments={tracking.shipments} />
+          <OrderDocuments documents={tracking.documents} />
+          <OrderSummary order={order} />
+          <OrderTimeline order={order} />
+        </div>
         <aside className="space-y-4 lg:sticky lg:top-20 lg:self-start">
           {pending && (
             <section className="space-y-3 rounded-lg border p-4" aria-labelledby="pago">
@@ -98,7 +114,11 @@ export default async function OrderPage({ params }: { readonly params: Promise<{
                 </Link>
               ) : (
                 <p className="text-muted-foreground">
-                  Guarda el número de pedido. ¿Quieres seguirlo desde una cuenta?{' '}
+                  Guarda el número de pedido: con él y tu correo lo sigues desde{' '}
+                  <Link href="/seguimiento" className="underline">
+                    Seguimiento de pedido
+                  </Link>
+                  , también en otro dispositivo. ¿Prefieres una cuenta?{' '}
                   <Link href="/registro" className="underline">
                     Créala con el mismo correo
                   </Link>{' '}

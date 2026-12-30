@@ -28,6 +28,12 @@ export default async function LoginPage({
           Crea tu cuenta
         </Link>
       </p>
+      <p className="text-center text-sm">
+        ¿Compraste sin cuenta?{' '}
+        <Link href="/seguimiento" className="underline">
+          Sigue tu pedido
+        </Link>
+      </p>
     </div>
   );
 }

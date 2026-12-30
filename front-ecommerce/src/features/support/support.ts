@@ -50,7 +50,7 @@ export async function orderForTicket(
   if (access === null) return null;
   try {
     const order = await shopFetch<OrderResponseDto>(`/store/orders/${orderId}`, {
-      cartToken: access.cartToken,
+      ...access,
     });
     return { id: order.id, number: order.number };
   } catch (error) {

@@ -83,6 +83,8 @@ export interface ShopInit extends Omit<RequestInit, 'body'> {
    * manda el JWT). `null` no manda ninguno.
    */
   readonly cartToken?: string | null;
+  /** Enlace firmado de un pedido de invitado (`X-Order-Token`). */
+  readonly orderToken?: string | null;
   readonly idempotencyKey?: string;
 }
 
@@ -90,7 +92,7 @@ export type ShopResult<T> =
   { readonly ok: true; readonly value: T } | { readonly ok: false; readonly problem: ProblemDetails };
 
 async function request(path: string, init: ShopInit): Promise<{ response: Response; signedIn: boolean }> {
-  const { body, auth = 'optional', cartToken, idempotencyKey, headers: extra, ...rest } = init;
+  const { body, auth = 'optional', cartToken, orderToken, idempotencyKey, headers: extra, ...rest } = init;
   const stored = readSession(await cookies());
   const bearer = auth === 'none' ? null : stored.accessToken;
   if (auth === 'required' && bearer === null) redirect('/ingresar');
@@ -100,6 +102,7 @@ async function request(path: string, init: ShopInit): Promise<{ response: Respon
   if (bearer !== null) outgoing.set('authorization', `Bearer ${bearer}`);
   const cart = cartToken !== undefined ? cartToken : bearer === null ? stored.cartToken : null;
   if (cart !== null) outgoing.set('x-cart-token', cart);
+  if (orderToken) outgoing.set('x-order-token', orderToken);
   if (idempotencyKey !== undefined) outgoing.set('idempotency-key', idempotencyKey);
   if (body !== undefined) outgoing.set('content-type', 'application/json');
   new Headers(extra).forEach((value, key) => outgoing.set(key, value));

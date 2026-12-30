@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { problemResponse, sessionResponse, tokenExpiringIn } from '@/test/fixtures';
 import { resetServerEnv } from './lib/server/env';
 import { resetRefreshCache } from './lib/server/refresh';
-import { isProtected, proxy } from './proxy';
+import { guestOrderLink, isProtected, proxy } from './proxy';
 
 function request(
   path: string,
@@ -107,5 +107,47 @@ describe('proxy', () => {
   it('la baja en un clic (POST /baja) va al route handler', async () => {
     const response = await proxy(request('/baja?token=abc', {}, { method: 'POST' }));
     expect(response.headers.get('x-middleware-rewrite')).toBe('http://localhost:3000/api/baja?token=abc');
+  });
+});
+
+describe('enlace del pedido de invitado', () => {
+  const ORDER = '01a2c05d-6831-72ba-8cbe-5ad12ace9c0e';
+  const LINK = 'ab'.repeat(20);
+
+  it('reconoce solo /pedido/<id>?acceso=', () => {
+    expect(guestOrderLink(`/pedido/${ORDER}`, new URLSearchParams(`acceso=${LINK}`))).toEqual({
+      orderId: ORDER,
+      accessToken: LINK,
+    });
+    expect(guestOrderLink(`/pedido/${ORDER}`, new URLSearchParams('acceso=<x>'))).toEqual({
+      orderId: ORDER,
+      accessToken: null,
+    });
+    expect(guestOrderLink(`/pedido/${ORDER}`, new URLSearchParams())).toBeUndefined();
+    expect(guestOrderLink('/pedido/otro', new URLSearchParams(`acceso=${LINK}`))).toBeUndefined();
+  });
+
+  it('guarda el enlace en sf_orders y lo quita de la URL', async () => {
+    const known = JSON.stringify([{ orderId: ORDER, cartToken: 'c'.repeat(43) }]);
+    const response = await proxy(
+      request(`/pedido/${ORDER}?acceso=${LINK}&utm=correo`, { sf_orders: encodeURIComponent(known) }),
+    );
+    expect(response.headers.get('location')).toBe(`http://localhost:3000/pedido/${ORDER}?utm=correo`);
+    expect(response.headers.get('referrer-policy')).toBe('no-referrer');
+    const stored = response.cookies.get('sf_orders');
+    expect(stored?.httpOnly).toBe(true);
+    expect(JSON.parse(stored!.value)).toEqual([
+      { orderId: ORDER, cartToken: 'c'.repeat(43), accessToken: LINK },
+    ]);
+  });
+
+  it('un enlace mal formado solo se quita; una precarga no hace nada', async () => {
+    const bad = await proxy(request(`/pedido/${ORDER}?acceso=nope`));
+    expect(bad.headers.get('location')).toBe(`http://localhost:3000/pedido/${ORDER}`);
+    expect(bad.cookies.get('sf_orders')).toBeUndefined();
+    const prefetch = await proxy(
+      request(`/pedido/${ORDER}?acceso=${LINK}`, {}, { headers: { 'next-router-prefetch': '1' } }),
+    );
+    expect(passes(prefetch)).toBe(true);
   });
 });

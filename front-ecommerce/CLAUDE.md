@@ -15,7 +15,11 @@ Aplicación **Next.js 16 (App Router) + React 19 + TypeScript + Tailwind CSS 4 +
 
 - **Lecturas** en Server Components: `publicGet` (caché de datos con etiquetas, sin sesión) para catálogo y contenido; `shopFetch`/`shopCall` (`lib/server/shop.ts`) con `auth: 'none' | 'optional' | 'required'`, token del carrito e `Idempotency-Key`.
 - **Escrituras** en Server Actions (`features/*/actions.ts`) que validan con Zod y devuelven `ActionResult` (`lib/action-result.ts`). Un archivo `'use server'` solo exporta funciones async: etiquetas y constantes en `labels.ts`/`schema.ts`.
-- **Sesión** en cookies propias `sf_access`, `sf_refresh`, `sf_csrf`; carrito de invitado en `sf_cart`; pedidos de invitado en `sf_orders`. **Solo `proxy.ts` renueva** (`lib/server/refresh.ts`) y protege `/cuenta/*`.
+- **Sesión** en cookies propias `sf_access`, `sf_refresh`, `sf_csrf`; carrito de invitado en `sf_cart`. **Solo `proxy.ts` renueva** (`lib/server/refresh.ts`) y protege `/cuenta/*`.
+- **Pedidos de invitado** en `sf_orders`: hasta 10, por 180 días. Cada uno es `{orderId, cartToken?, accessToken?}`:
+  - `cartToken`: el token del carrito, guardado al confirmar el checkout;
+  - `accessToken`: el enlace firmado del pedido, guardado al buscarlo en `/seguimiento` o al abrir `/pedido/<id>?acceso=…` de un correo. `proxy.ts` guarda ese enlace y redirige a la URL limpia.
+  - `orderAccess` manda los dos (`X-Cart-Token` y `X-Order-Token`); el enlace también va cuando hay sesión.
 - Route handlers: `api/session` (encabezado: cliente y carrito), `api/ubigeos/[...path]` (selector), `api/baja` (baja en un clic, RFC 8058, reenviada desde `POST /baja`), `media/[id]` (imágenes locales) y `feeds/*`.
 - **orval** genera solo los modelos (`src/generated/store/model`, desde `openapi/ecommerce.json`; actualizar con `pnpm --filter back-ecommerce openapi:export` y `pnpm --filter front-ecommerce api:generate`). No escribir tipos de API a mano salvo modelos mal generados (comentado en el código).
 - **Culqi**: `features/payments/culqi.ts` carga Culqi Checkout y 3DS con la llave pública del backend; la tarjeta nunca pasa por nuestro código.
@@ -24,14 +28,13 @@ Aplicación **Next.js 16 (App Router) + React 19 + TypeScript + Tailwind CSS 4 +
 ## Rutas
 
 - Catálogo: `/`, `/productos` (búsqueda, filtros, orden), `/categorias/[slug]`, `/productos/[slug]` (+ `/resenas`, `/preguntas`).
-- Compra: `/carrito`, `/checkout`, `/pedido/[id]` (pago, estado y seguimiento; invitado por `sf_orders`).
+- Compra: `/carrito`, `/checkout`, `/pedido/[id]` (pago, estado, envíos con guía, comprobantes e historial; invitado por `sf_orders`; sin acceso, `not-found` que lleva a `/seguimiento`), `/seguimiento` (pedido de invitado por número y correo).
 - Cuenta: `/ingresar`, `/registro`, `/recuperar-contrasena`, `/cuenta/restablecer-contrasena`, `/cuenta/verificar-correo`, y `/cuenta` con `pedidos` (detalle y `devolucion`), `direcciones`, `contrasena`, `preferencias`, `avisos`, `puntos`, `resenas`, `preguntas`, `consultas`, `privacidad` (descarga y eliminación ARCO).
 - Contenido y servicio: `/legal/[code]` (+ `/version/[n]`), `/paginas/[slug]`, `/libro-de-reclamaciones` (+ `/consulta`), `/ayuda` (+ `/ayuda/consultas/[token]` para invitados), `/encuesta?token=`, `/baja?token=`.
 - SEO: `sitemap.ts`, `robots.ts`, metadata por página y JSON-LD (producto, migas, FAQ).
 
 ## Pendiente (huecos del backend)
 
-- **Seguimiento de pedido de invitado por número + correo** (no hay endpoint; hoy el invitado ve sus pedidos por la cookie `sf_orders` y los enlaces de los correos).
 - Listado público de promociones y sus términos versionados.
 - Lista de deseos, gift cards y referidos.
 
@@ -45,5 +48,5 @@ Aplicación **Next.js 16 (App Router) + React 19 + TypeScript + Tailwind CSS 4 +
 ## Comandos
 
 - `pnpm --filter front-ecommerce dev` · `build` · `lint` (`eslint src e2e`) · `typecheck` · `test` · `test:cov` (Vitest; ≥ 80 % en `src/lib`, `src/proxy.ts` y `src/features/**/*.ts`).
-- `pnpm --filter front-ecommerce dev:fake` → tienda en `http://localhost:3011` contra el **backend falso** (`e2e/fake-backend.ts`, puerto 4020: catálogo, carrito, checkout, pago con Culqi falso —3DS si el correo contiene `3ds`—, cuenta de prueba `rosa@cliente.pe`, reclamos y consultas; estado en memoria).
+- `pnpm --filter front-ecommerce dev:fake` → tienda en `http://localhost:3011` contra el **backend falso** (`e2e/fake-backend.ts`, puerto 4020: catálogo, carrito, checkout, pago con Culqi falso —3DS si el correo contiene `3ds`—, cuenta de prueba `rosa@cliente.pe`, seguimiento por número y correo —el enlace firmado es el SHA-1 de `fake-order-link:<id>`— con un despacho en camino para los pedidos pagados, reclamos y consultas; estado en memoria).
 - `pnpm --filter front-ecommerce e2e` — Playwright (Chromium) contra el backend falso en `http://localhost:3010`.

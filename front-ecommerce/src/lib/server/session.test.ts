@@ -4,7 +4,7 @@ import { tokenExpiringIn } from '@/test/fixtures';
 import {
   accessTokenExpiry,
   clearSession,
-  guestOrderToken,
+  guestOrderCredentials,
   hasSession,
   needsRefresh,
   readGuestOrders,
@@ -76,8 +76,26 @@ describe('pedidos de invitado', () => {
     rememberGuestOrder(jar, { orderId: ORDER_B, cartToken: 'b'.repeat(43) }, false);
     rememberGuestOrder(jar, { orderId: ORDER_A, cartToken: TOKEN }, false);
     expect(readGuestOrders(jar).map((order) => order.orderId)).toEqual([ORDER_A, ORDER_B]);
-    expect(guestOrderToken(jar, ORDER_B)).toBe('b'.repeat(43));
-    expect(guestOrderToken(jar, '01a2b5ae-5c61-76af-bcb7-000000000000')).toBeNull();
+    expect(guestOrderCredentials(jar, ORDER_B)).toEqual({ cartToken: 'b'.repeat(43), orderToken: null });
+    expect(guestOrderCredentials(jar, '01a2b5ae-5c61-76af-bcb7-000000000000')).toBeNull();
+  });
+
+  it('suma el enlace firmado al pedido que ya conocía (y sirve solo)', () => {
+    const jar = cookieJar();
+    const link = 'a1'.repeat(20);
+    rememberGuestOrder(jar, { orderId: ORDER_A, cartToken: TOKEN }, false);
+    rememberGuestOrder(jar, { orderId: ORDER_A, accessToken: link }, false);
+    rememberGuestOrder(jar, { orderId: ORDER_B, accessToken: link }, false);
+    expect(guestOrderCredentials(jar, ORDER_A)).toEqual({ cartToken: TOKEN, orderToken: link });
+    expect(guestOrderCredentials(jar, ORDER_B)).toEqual({ cartToken: null, orderToken: link });
+    expect(jar.set).toHaveBeenLastCalledWith(
+      'sf_orders',
+      expect.any(String),
+      expect.objectContaining({ httpOnly: true, maxAge: 180 * 24 * 60 * 60 }),
+    );
+    expect(
+      readGuestOrders(cookieJar({ sf_orders: JSON.stringify([{ orderId: ORDER_A, accessToken: 'corto' }]) })),
+    ).toEqual([]);
   });
 
   it('ignora una cookie dañada o con datos inválidos', () => {
