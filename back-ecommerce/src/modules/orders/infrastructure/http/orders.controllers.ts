@@ -11,6 +11,7 @@ import {
   Query,
   Req,
   Res,
+  ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { CommandBus, QueryBus } from '@nestjs/cqrs';
@@ -51,7 +52,10 @@ import {
   OptionalCustomerAuth,
 } from '../../../customers/infrastructure/http/customer-auth';
 import { type VerifiedCustomer } from '../../../customers/infrastructure/security/customer-security';
+import { RATE_LIMITS, RateLimit } from '../../../../shared/infrastructure/rate-limit/rate-limit';
 import { PlaceOrderCommand } from '../../application/checkout';
+import { type GuestOrderAccessGrant, LookupGuestOrderQuery } from '../../application/guest-order-lookup';
+import { ORDER_TOKEN_HEADER, StoreOrderRequesters } from './order-requester';
 import {
   CancelOrderCommand,
   type ExpireOrdersResult,
@@ -60,7 +64,6 @@ import {
   ExpireOrdersCommand,
   GetOrderQuery,
   ListOrdersQuery,
-  type OrderRequester,
 } from '../../application/order-commands';
 import { GetOrderDocumentsQuery, type OrderDocument } from '../../application/order-documents';
 import { GetOrderShipmentsQuery } from '../../application/order-shipments';
@@ -70,6 +73,8 @@ import { type OrderProps } from '../../domain/order';
 import {
   BackofficeOrderResponseDto,
   CheckoutRequestDto,
+  GuestOrderAccessResponseDto,
+  LookupGuestOrderRequestDto,
   ListOrdersQueryDto,
   OrderDocumentDto,
   OrderShipmentDto,
@@ -79,12 +84,6 @@ import {
   StaffCancelOrderRequestDto,
   StoreCancelOrderRequestDto,
 } from './order-dtos';
-
-function requesterOf(customer: VerifiedCustomer | null, token: string | undefined): OrderRequester {
-  return customer !== null
-    ? { kind: 'customer', customerId: customer.customerId }
-    : { kind: 'guest', cartToken: token?.trim() || null };
-}
 
 /**
  * Checkout de la tienda (doc 04): crea el pedido `pending_payment` desde el carrito de quien pide
@@ -158,11 +157,36 @@ export class StoreCheckoutController {
 @Controller('store/orders')
 @OptionalCustomerAuth()
 @ApiHeader({ name: 'X-Cart-Token', required: false, description: 'Token del carrito de invitado' })
+@ApiHeader({ name: 'X-Order-Token', required: false, description: 'Enlace firmado del pedido de invitado' })
 export class StoreOrdersController {
   constructor(
     private readonly commands: CommandBus,
     private readonly queries: QueryBus,
+    private readonly requesters: StoreOrderRequesters,
   ) {}
+
+  @Post('lookup')
+  @RateLimit(RATE_LIMITS.orderLookup)
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({
+    summary: 'Seguimiento de un pedido de invitado con su número y el correo del pedido',
+    description:
+      'Entrega el enlace firmado del pedido (`accessToken`, para la cabecera `X-Order-Token`). Un número que no existe y un correo que no coincide responden igual (404). Si el pedido ya está en una cuenta, 409 `orders.lookup_account_order`: se ve iniciando sesión.',
+  })
+  @ApiOkResponse({ type: GuestOrderAccessResponseDto })
+  @ApiNotFoundResponse({ description: 'No existe o el correo no coincide (`orders.lookup_not_found`)' })
+  @ApiConflictResponse({ description: 'El pedido está en una cuenta (`orders.lookup_account_order`)' })
+  async lookup(@Body() body: LookupGuestOrderRequestDto): Promise<GuestOrderAccessResponseDto> {
+    const result = await this.queries.execute<
+      LookupGuestOrderQuery,
+      Result<GuestOrderAccessGrant, DomainError>
+    >(new LookupGuestOrderQuery(LookupGuestOrderRequestDto.number(body), body.email));
+    if (!result.ok && result.error.code === 'orders.lookup_unavailable') {
+      throw new ServiceUnavailableException(result.error.message);
+    }
+    return unwrapOrThrow(result);
+  }
 
   @Get()
   @CustomerAuth()
@@ -194,9 +218,10 @@ export class StoreOrdersController {
     @MaybeCustomer() customer: VerifiedCustomer | null,
     @Param() params: OrderParamsDto,
     @Headers(CART_TOKEN_HEADER) token?: string,
+    @Headers(ORDER_TOKEN_HEADER) orderToken?: string,
   ): Promise<OrderResponseDto> {
     const result = await this.queries.execute<GetOrderQuery, Result<OrderProps, DomainError>>(
-      new GetOrderQuery(params.orderId, requesterOf(customer, token)),
+      new GetOrderQuery(params.orderId, this.requesters.of(customer, params.orderId, token, orderToken)),
     );
     return OrderResponseDto.from(unwrapOrThrow(result));
   }
@@ -210,9 +235,13 @@ export class StoreOrdersController {
     @MaybeCustomer() customer: VerifiedCustomer | null,
     @Param() params: OrderParamsDto,
     @Headers(CART_TOKEN_HEADER) token?: string,
+    @Headers(ORDER_TOKEN_HEADER) orderToken?: string,
   ): Promise<OrderDocumentDto[]> {
     const result = await this.queries.execute<GetOrderDocumentsQuery, Result<OrderDocument[], DomainError>>(
-      new GetOrderDocumentsQuery(params.orderId, requesterOf(customer, token)),
+      new GetOrderDocumentsQuery(
+        params.orderId,
+        this.requesters.of(customer, params.orderId, token, orderToken),
+      ),
     );
     return unwrapOrThrow(result).map((document) => OrderDocumentDto.from(document));
   }
@@ -226,9 +255,13 @@ export class StoreOrdersController {
     @MaybeCustomer() customer: VerifiedCustomer | null,
     @Param() params: OrderParamsDto,
     @Headers(CART_TOKEN_HEADER) token?: string,
+    @Headers(ORDER_TOKEN_HEADER) orderToken?: string,
   ): Promise<OrderShipmentDto[]> {
     const result = await this.queries.execute<GetOrderShipmentsQuery, Result<OrderShipment[], DomainError>>(
-      new GetOrderShipmentsQuery(params.orderId, requesterOf(customer, token)),
+      new GetOrderShipmentsQuery(
+        params.orderId,
+        this.requesters.of(customer, params.orderId, token, orderToken),
+      ),
     );
     return unwrapOrThrow(result).map((shipment) => OrderShipmentDto.from(shipment));
   }
@@ -244,9 +277,15 @@ export class StoreOrdersController {
     @Param() params: OrderParamsDto,
     @Body() body: StoreCancelOrderRequestDto,
     @Headers(CART_TOKEN_HEADER) token?: string,
+    @Headers(ORDER_TOKEN_HEADER) orderToken?: string,
   ): Promise<OrderResponseDto> {
     const result = await this.commands.execute<CancelOrderCommand, Result<OrderProps, DomainError>>(
-      new CancelOrderCommand(params.orderId, requesterOf(customer, token), body.reason ?? null, null),
+      new CancelOrderCommand(
+        params.orderId,
+        this.requesters.of(customer, params.orderId, token, orderToken),
+        body.reason ?? null,
+        null,
+      ),
     );
     return OrderResponseDto.from(unwrapOrThrow(result));
   }

@@ -125,8 +125,32 @@ export interface GuestOrderAccess {
   cartIdForToken(token: string): Promise<string | null>;
 }
 
+/** Lo mínimo para buscar el pedido de un invitado por su número (doc 05 §8). */
+export interface GuestOrderMatch {
+  readonly id: string;
+  readonly email: string;
+  readonly customerId: string | null;
+}
+
+export interface GuestOrderLookup {
+  byNumber(number: number): Promise<GuestOrderMatch | null>;
+}
+
+/**
+ * Enlace firmado de un pedido de invitado (HMAC con una clave derivada de `CUSTOMER_TOKEN_SECRET`,
+ * sin guardar tokens): llega en los correos y lo entrega la búsqueda por número y correo, así el
+ * invitado ve su pedido desde cualquier dispositivo. Sin secreto, `enabled` es false.
+ */
+export interface OrderAccessLinks {
+  readonly enabled: boolean;
+  token(orderId: string): string | null;
+  verify(orderId: string, token: string): boolean;
+}
+
 export const CHECKOUT_CARTS = Symbol('CheckoutCarts');
 export const CHECKOUT_DIRECTORY = Symbol('CheckoutDirectory');
 export const ORDER_REPOSITORY = Symbol('OrderRepository');
 export const ORDER_QUERIES = Symbol('OrderQueries');
 export const GUEST_ORDER_ACCESS = Symbol('GuestOrderAccess');
+export const GUEST_ORDER_LOOKUP = Symbol('GuestOrderLookup');
+export const ORDER_ACCESS_LINKS = Symbol('OrderAccessLinks');

@@ -3051,6 +3051,36 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
         await http().get(`/api/v1/store/orders/${order.id}`).set('X-Cart-Token', 'otro').expect(404);
         await http().get('/api/v1/store/orders/no-es-uuid').expect(422);
 
+        // Seguimiento sin el navegador del checkout: número + correo → enlace firmado del pedido.
+        const LOOKUP = '/api/v1/store/orders/lookup';
+        for (const wrong of [
+          { number: String(order.number), email: 'otra@example.com' },
+          { number: '99999999', email: 'luis.perez@example.com' },
+        ]) {
+          expect((await http().post(LOOKUP).send(wrong).expect(404)).body.code).toBe(
+            'orders.lookup_not_found',
+          );
+        }
+        expect(
+          (await http().post(LOOKUP).send({ number: 'abc', email: 'x@example.com' }).expect(422)).body.code,
+        ).toBe('request.validation');
+        const found = await http()
+          .post(LOOKUP)
+          .send({ number: `N.º ${order.number}`, email: ' LUIS.PEREZ@example.com ' })
+          .expect(200);
+        expect(found.headers['cache-control']).toBe('no-store');
+        expect(found.body).toEqual({
+          orderId: order.id,
+          accessToken: expect.stringMatching(/^[0-9a-f]{40}$/),
+        });
+        const link = found.body.accessToken as string;
+        expect(
+          (await http().get(`/api/v1/store/orders/${order.id}`).set('X-Order-Token', link).expect(200)).body
+            .id,
+        ).toBe(order.id);
+        await http().get(`/api/v1/store/orders/${order.id}/shipments`).set('X-Order-Token', link).expect(200);
+        await http().get(`/api/v1/store/orders/${order.id}`).set('X-Order-Token', 'f'.repeat(40)).expect(404);
+
         const cancelled = await http()
           .post(`/api/v1/store/orders/${order.id}/cancel`)
           .set('X-Cart-Token', token)

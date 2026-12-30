@@ -5,6 +5,9 @@ import { AppConfig } from '../../config/app-config';
 import { CartModule } from '../cart/cart.module';
 import { CustomersModule } from '../customers/customers.module';
 import { PlaceOrderHandler } from './application/checkout';
+import { GuestOrderLookupHandler } from './application/guest-order-lookup';
+import { StoreOrderRequesters } from './infrastructure/http/order-requester';
+import { HmacOrderAccessLinks } from './infrastructure/order-access-links';
 import {
   CancelOrderHandler,
   CompleteOrdersHandler,
@@ -27,9 +30,12 @@ import {
   CHECKOUT_CARTS,
   CHECKOUT_DIRECTORY,
   GUEST_ORDER_ACCESS,
+  GUEST_ORDER_LOOKUP,
+  ORDER_ACCESS_LINKS,
   ORDER_COMPLETION_CANDIDATES,
   ORDER_QUERIES,
   ORDER_REPOSITORY,
+  type OrderAccessLinks,
 } from './application/ports';
 import {
   BackofficeOrdersController,
@@ -73,15 +79,21 @@ import {
   providers: [
     PrismaOrderRepository,
     { provide: ORDER_REPOSITORY, useExisting: PrismaOrderRepository },
-    { provide: ORDER_QUERIES, useClass: PrismaOrderQueries },
+    PrismaOrderQueries,
+    { provide: ORDER_QUERIES, useExisting: PrismaOrderQueries },
+    { provide: GUEST_ORDER_LOOKUP, useExisting: PrismaOrderQueries },
+    { provide: ORDER_ACCESS_LINKS, useClass: HmacOrderAccessLinks },
+    StoreOrderRequesters,
+    GuestOrderLookupHandler,
     { provide: CHECKOUT_DIRECTORY, useClass: PrismaCheckoutDirectory },
     { provide: CHECKOUT_CARTS, useClass: CartAccessCheckoutCarts },
     { provide: GUEST_ORDER_ACCESS, useClass: CartTokenGuestOrderAccess },
     {
       provide: ORDER_NOTIFICATION_SETTINGS,
-      inject: [AppConfig],
-      useFactory: (config: AppConfig): OrderNotificationSettings => ({
+      inject: [AppConfig, ORDER_ACCESS_LINKS],
+      useFactory: (config: AppConfig, links: OrderAccessLinks): OrderNotificationSettings => ({
         storefrontUrl: config.customerAuth.storefrontUrl,
+        guestOrderToken: (orderId) => links.token(orderId),
       }),
     },
     OrderNotifications,
@@ -102,10 +114,13 @@ import {
   ],
   // `payments` guarda el pedido en la misma transacción que el pago y avisa al cliente;
   // `integration` entrega `InvoiceIssued` a `OrderDocumentEvents` y los despachos a
-  // `OrderShipmentEvents`; `returns` lee los despachos entregados.
+  // `OrderShipmentEvents`; `returns` lee los despachos entregados; `payments` y `returns` aceptan el
+  // enlace firmado del pedido de invitado (`StoreOrderRequesters`).
   exports: [
     ORDER_REPOSITORY,
     GUEST_ORDER_ACCESS,
+    ORDER_ACCESS_LINKS,
+    StoreOrderRequesters,
     PrismaOrderRepository,
     OrderNotifications,
     OrderDocumentEvents,

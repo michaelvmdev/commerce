@@ -7,6 +7,7 @@ import {
   IsOptional,
   IsString,
   IsUUID,
+  Matches,
   MaxLength,
   Min,
   ValidateIf,
@@ -498,4 +499,25 @@ export class OrderShipmentDto {
       items: shipment.items.map((item) => ({ ...item })),
     };
   }
+}
+
+export class LookupGuestOrderRequestDto {
+  @ApiProperty({ example: '10023', description: 'Número del pedido, con o sin #' })
+  @IsString()
+  @Matches(/^\s*(?:N\.?º\s*)?#?\s*\d{1,12}\s*$/i, { message: 'Escribe el número del pedido' })
+  number!: string;
+
+  @ApiProperty({ example: 'ana@example.com', description: 'El correo con que se hizo el pedido' })
+  @IsString()
+  @MaxLength(254)
+  email!: string;
+
+  static number(body: LookupGuestOrderRequestDto): number {
+    return Number(/\d{1,12}/.exec(body.number)?.[0] ?? '0');
+  }
+}
+
+export class GuestOrderAccessResponseDto {
+  @ApiProperty({ format: 'uuid' }) orderId!: string;
+  @ApiProperty({ description: 'Enlace firmado del pedido: va en `X-Order-Token`' }) accessToken!: string;
 }

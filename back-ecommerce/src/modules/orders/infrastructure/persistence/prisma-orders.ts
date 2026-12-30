@@ -11,6 +11,8 @@ import {
   type CheckoutCustomer,
   type CheckoutDirectory,
   type OrderListFilter,
+  type GuestOrderLookup,
+  type GuestOrderMatch,
   type OrderQueries,
   type OrderRepository,
   type OrderSummary,
@@ -552,8 +554,16 @@ function toProps(row: OrderRow): OrderProps {
 
 /** Listados de la tienda («mis pedidos») y del backoffice. */
 @Injectable()
-export class PrismaOrderQueries implements OrderQueries {
+export class PrismaOrderQueries implements OrderQueries, GuestOrderLookup {
   constructor(private readonly prisma: PrismaService) {}
+
+  async byNumber(number: number): Promise<GuestOrderMatch | null> {
+    const row = await this.prisma.order.findUnique({
+      where: { number: BigInt(number) },
+      select: { id: true, email: true, customerId: true },
+    });
+    return row;
+  }
 
   async list(filter: OrderListFilter): Promise<{ items: OrderSummary[]; total: number }> {
     const where: Prisma.OrderWhereInput = {

@@ -121,6 +121,14 @@ Una zona = conjunto de Ubigeos (o prefijos: departamento `15`, provincia `1501`)
 - La tienda guarda cada despacho en el pedido y deriva el estado de preparación: `partially_shipped` mientras falte algo, `shipped` cuando salió todo y `delivered` cuando llegó todo. Cada cambio queda en el historial visible al cliente y salen los correos «Tu pedido está en camino» y «Tu pedido fue entregado» (uno por despacho).
 - Pendiente: en tránsito / en reparto / entrega fallida / devuelto al remitente (llegarán con la API del courier), costo real del courier, peso y bultos, etiqueta y guía de remisión.
 
+**Seguimiento sin cuenta (invitados):**
+- El cliente con cuenta ve sus pedidos en `/cuenta/pedidos`. El invitado los ve con un **enlace firmado del pedido**: un HMAC del id del pedido con una clave derivada del secreto de la tienda. No se guarda ni vence. Solo abre ese pedido: estado, envíos con su guía, comprobantes, pago, cancelación y devoluciones.
+- Lo recibe de dos formas:
+  - **en sus correos** (confirmación, cancelación, envío, entrega, comprobante, reembolso y devoluciones), que enlazan `/pedido/<id>?acceso=<enlace>`. La tienda lo guarda en una cookie y lo quita de la URL;
+  - **buscando en `/seguimiento`** con el número de pedido y el correo con que compró. El correo se compara sin mayúsculas ni espacios. Si no coinciden, la respuesta es la misma que para un pedido inexistente (no revela qué pedidos existen). La búsqueda tiene límite por IP (10 cada 10 min).
+- Un pedido que ya pasó a una cuenta (correo verificado, doc 08 §1.2) no se entrega por la búsqueda: se pide iniciar sesión. Su enlace firmado tampoco sirve: la cuenta es la única forma de verlo.
+- En el mismo navegador del checkout sigue sirviendo el token del carrito que lo creó.
+
 ### 6.6 Guía de remisión
 En Perú, el traslado de bienes puede requerir **guía de remisión electrónica** (remitente o transportista según quién transporte). Lo resuelve normalmente el courier o el proveedor PSE; confirmar con el contador y modelar el campo en `Shipment`.
 

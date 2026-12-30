@@ -26,9 +26,13 @@ import {
   IdempotentRequests,
 } from '../../../../shared/infrastructure/idempotency/idempotent-requests';
 import { CART_TOKEN_HEADER } from '../../../cart/infrastructure/http/cart.controllers';
+import {
+  ORDER_TOKEN_HEADER,
+  requesterFingerprint,
+  StoreOrderRequesters,
+} from '../../../orders/infrastructure/http/order-requester';
 import { MaybeCustomer, OptionalCustomerAuth } from '../../../customers/infrastructure/http/customer-auth';
 import { type VerifiedCustomer } from '../../../customers/infrastructure/security/customer-security';
-import { type OrderRequester } from '../../../orders/application/order-commands';
 import { type ReturnSummary } from '../../application/ports';
 import {
   CancelReturnCommand,
@@ -57,12 +61,6 @@ import {
   VersionDto,
 } from './return-dtos';
 
-function requesterOf(customer: VerifiedCustomer | null, token: string | undefined): OrderRequester {
-  return customer !== null
-    ? { kind: 'customer', customerId: customer.customerId }
-    : { kind: 'guest', cartToken: token?.trim() || null };
-}
-
 /**
  * Devoluciones del pedido en la tienda (doc 06 §3): el cliente con sesión, o el invitado con el
  * token del carrito que originó el pedido, ve qué puede devolver, la pide y puede desistir mientras
@@ -72,11 +70,13 @@ function requesterOf(customer: VerifiedCustomer | null, token: string | undefine
 @Controller('store/orders/:orderId/returns')
 @OptionalCustomerAuth()
 @ApiHeader({ name: 'X-Cart-Token', required: false, description: 'Token del carrito de invitado' })
+@ApiHeader({ name: 'X-Order-Token', required: false, description: 'Enlace firmado del pedido de invitado' })
 export class StoreReturnsController {
   constructor(
     private readonly commands: CommandBus,
     private readonly queries: QueryBus,
     private readonly idempotency: IdempotentRequests,
+    private readonly requesters: StoreOrderRequesters,
   ) {}
 
   @Get('options')
@@ -92,9 +92,13 @@ export class StoreReturnsController {
     @MaybeCustomer() customer: VerifiedCustomer | null,
     @Param() params: OrderReturnParamsDto,
     @Headers(CART_TOKEN_HEADER) token?: string,
+    @Headers(ORDER_TOKEN_HEADER) orderToken?: string,
   ): Promise<ReturnOptionsDto> {
     const result = await this.queries.execute<GetReturnOptionsQuery, Result<ReturnOptions, DomainError>>(
-      new GetReturnOptionsQuery(params.orderId, requesterOf(customer, token)),
+      new GetReturnOptionsQuery(
+        params.orderId,
+        this.requesters.of(customer, params.orderId, token, orderToken),
+      ),
     );
     return ReturnOptionsDto.from(unwrapOrThrow(result));
   }
@@ -108,11 +112,17 @@ export class StoreReturnsController {
     @MaybeCustomer() customer: VerifiedCustomer | null,
     @Param() params: OrderReturnParamsDto,
     @Headers(CART_TOKEN_HEADER) token?: string,
+    @Headers(ORDER_TOKEN_HEADER) orderToken?: string,
   ): Promise<ReturnResponseDto[]> {
     const result = await this.queries.execute<
       ListOrderReturnsQuery,
       Result<ReturnRequestProps[], DomainError>
-    >(new ListOrderReturnsQuery(params.orderId, requesterOf(customer, token)));
+    >(
+      new ListOrderReturnsQuery(
+        params.orderId,
+        this.requesters.of(customer, params.orderId, token, orderToken),
+      ),
+    );
     return unwrapOrThrow(result).map((request) => ReturnResponseDto.from(request));
   }
 
@@ -135,15 +145,11 @@ export class StoreReturnsController {
     @Body() body: RequestReturnDto,
     @Res({ passthrough: true }) response: Response,
     @Headers(CART_TOKEN_HEADER) token?: string,
+    @Headers(ORDER_TOKEN_HEADER) orderToken?: string,
     @Headers(IDEMPOTENCY_KEY_HEADER) idempotencyKey?: string,
   ): Promise<ReturnResponseDto> {
-    const requester = requesterOf(customer, token);
-    const who =
-      requester.kind === 'customer'
-        ? `customer:${requester.customerId}`
-        : `guest:${createHash('sha256')
-            .update(token?.trim() ?? '')
-            .digest('hex')}`;
+    const requester = this.requesters.of(customer, params.orderId, token, orderToken);
+    const who = requesterFingerprint(requester, (value) => createHash('sha256').update(value).digest('hex'));
     const outcome = await this.idempotency.run(
       'returns',
       idempotencyKey,
@@ -177,9 +183,14 @@ export class StoreReturnsController {
     @MaybeCustomer() customer: VerifiedCustomer | null,
     @Param() params: OrderReturnItemParamsDto,
     @Headers(CART_TOKEN_HEADER) token?: string,
+    @Headers(ORDER_TOKEN_HEADER) orderToken?: string,
   ): Promise<ReturnResponseDto> {
     const result = await this.commands.execute<CancelReturnCommand, Result<ReturnRequestProps, DomainError>>(
-      new CancelReturnCommand(params.orderId, params.returnId, requesterOf(customer, token)),
+      new CancelReturnCommand(
+        params.orderId,
+        params.returnId,
+        this.requesters.of(customer, params.orderId, token, orderToken),
+      ),
     );
     return ReturnResponseDto.from(unwrapOrThrow(result));
   }

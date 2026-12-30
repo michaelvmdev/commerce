@@ -26,6 +26,11 @@ export type OrderRequester =
   | { readonly kind: 'customer'; readonly customerId: string }
   /** Invitado: con el token del carrito que originó el pedido (`X-Cart-Token`). */
   | { readonly kind: 'guest'; readonly cartToken: string | null }
+  /**
+   * Con el enlace firmado del pedido (`X-Order-Token`), ya verificado en el borde para `orderId`.
+   * Sirve mientras el pedido sea de invitado o de la cuenta de quien lo abre (si ya se vinculó).
+   */
+  | { readonly kind: 'guest_link'; readonly orderId: string; readonly customerId: string | null }
   | { readonly kind: 'staff'; readonly staffId: string };
 
 const notFound = () => err(DomainError.notFound('orders.not_found', 'No encontramos ese pedido'));
@@ -44,6 +49,11 @@ export async function loadOrderFor(
       return ok(order);
     case 'customer':
       return order.belongsTo(requester.customerId) ? ok(order) : notFound();
+    case 'guest_link':
+      return requester.orderId === order.id &&
+        (order.customerId === null || order.customerId === requester.customerId)
+        ? ok(order)
+        : notFound();
     case 'guest': {
       if (requester.cartToken === null || order.cartId === null || order.customerId !== null)
         return notFound();
@@ -59,6 +69,8 @@ export function actorOf(requester: OrderRequester): Actor {
       return { type: 'customer', id: requester.customerId };
     case 'guest':
       return { type: 'customer', id: null };
+    case 'guest_link':
+      return { type: 'customer', id: requester.customerId };
     case 'staff':
       return { type: 'staff', id: requester.staffId };
   }

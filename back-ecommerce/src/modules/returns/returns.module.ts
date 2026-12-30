@@ -3,6 +3,7 @@ import { CqrsModule } from '@nestjs/cqrs';
 
 import { AppConfig } from '../../config/app-config';
 import { CustomersModule } from '../customers/customers.module';
+import { ORDER_ACCESS_LINKS, type OrderAccessLinks } from '../orders/application/ports';
 import { OrdersModule } from '../orders/orders.module';
 import { PaymentsModule } from '../payments/payments.module';
 import { RETURN_QUERIES, RETURN_REASONS, RETURN_REFUNDS, RETURN_REPOSITORY } from './application/ports';
@@ -51,9 +52,10 @@ import {
     { provide: RETURN_REFUNDS, useClass: PaymentsReturnRefunds },
     {
       provide: RETURN_NOTIFICATION_SETTINGS,
-      inject: [AppConfig],
-      useFactory: (config: AppConfig): ReturnNotificationSettings => ({
+      inject: [AppConfig, ORDER_ACCESS_LINKS],
+      useFactory: (config: AppConfig, links: OrderAccessLinks): ReturnNotificationSettings => ({
         storefrontUrl: config.customerAuth.storefrontUrl,
+        guestOrderToken: (orderId) => links.token(orderId),
       }),
     },
     ReturnNotifications,

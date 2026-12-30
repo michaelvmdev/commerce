@@ -574,6 +574,41 @@ describe('ver, listar, cancelar y vencer pedidos', () => {
         failure(await g.t.get.execute(new GetOrderQuery(g.order.id, { kind: 'guest', cartToken }))).code,
       ).toBe('orders.not_found');
     }
+
+    // Con el enlace firmado (verificado en el borde para ese pedido), también con sesión.
+    for (const customerId of [null, 'customer-9']) {
+      const link = { kind: 'guest_link' as const, orderId: g.order.id, customerId };
+      expect(value(await g.t.get.execute(new GetOrderQuery(g.order.id, link))).id).toBe(g.order.id);
+    }
+    // El enlace de un pedido no abre otro, ni un pedido que ya es de otra cuenta.
+    expect(
+      failure(
+        await t.get.execute(
+          new GetOrderQuery(order.id, { kind: 'guest_link', orderId: g.order.id, customerId: null }),
+        ),
+      ).code,
+    ).toBe('orders.not_found');
+    for (const customerId of [null, 'otro']) {
+      expect(
+        failure(
+          await t.get.execute(
+            new GetOrderQuery(order.id, { kind: 'guest_link', orderId: order.id, customerId }),
+          ),
+        ).code,
+      ).toBe('orders.not_found');
+    }
+    // Si ya pasó a la cuenta de quien abre el enlace, lo sigue viendo.
+    expect(
+      value(
+        await t.get.execute(
+          new GetOrderQuery(order.id, {
+            kind: 'guest_link',
+            orderId: order.id,
+            customerId: order.customerId,
+          }),
+        ),
+      ).id,
+    ).toBe(order.id);
   });
 
   it('lista con el texto recortado', async () => {
@@ -798,6 +833,10 @@ describe('variables del correo de confirmación', () => {
         options: [{ name: 'Color', value: 'Rojo' }],
       })),
     });
+    expect(
+      orderConfirmationVariables({ ...order, customerId: null }, 'https://tienda.pe', 'a'.repeat(40))
+        .orderUrl,
+    ).toBe(`https://tienda.pe/pedido/${order.id}?acceso=${'a'.repeat(40)}`);
     expect(guestVars).toMatchObject({
       orderUrl: null,
       discount: null,

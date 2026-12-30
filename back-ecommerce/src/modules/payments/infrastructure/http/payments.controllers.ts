@@ -44,6 +44,11 @@ import {
 } from '../../../../shared/infrastructure/idempotency/idempotent-requests';
 import { CART_TOKEN_HEADER } from '../../../cart/infrastructure/http/cart.controllers';
 import {
+  ORDER_TOKEN_HEADER,
+  requesterFingerprint,
+  StoreOrderRequesters,
+} from '../../../orders/infrastructure/http/order-requester';
+import {
   clientContext,
   MaybeCustomer,
   OptionalCustomerAuth,
@@ -114,12 +119,14 @@ export class StorePaymentsController {
 @Controller('store/orders')
 @OptionalCustomerAuth()
 @ApiHeader({ name: 'X-Cart-Token', required: false, description: 'Token del carrito de invitado' })
+@ApiHeader({ name: 'X-Order-Token', required: false, description: 'Enlace firmado del pedido de invitado' })
 @ApiHeader({ name: 'Idempotency-Key', required: true, description: 'Nueva por intento de pago' })
 export class StoreOrderPaymentsController {
   constructor(
     private readonly commands: CommandBus,
     private readonly idempotency: IdempotentRequests,
     @Inject(PAYMENT_GATEWAY) private readonly gateway: PaymentGateway,
+    private readonly requesters: StoreOrderRequesters,
   ) {}
 
   @Post(':orderId/payments')
@@ -142,21 +149,14 @@ export class StoreOrderPaymentsController {
     @Req() request: Request,
     @Res({ passthrough: true }) response: Response,
     @Headers(CART_TOKEN_HEADER) token?: string,
+    @Headers(ORDER_TOKEN_HEADER) orderToken?: string,
     @Headers(IDEMPOTENCY_KEY_HEADER) idempotencyKey?: string,
   ): Promise<PayOrderResponseDto> {
     if (!this.gateway.enabled) {
       throw new ServiceUnavailableException('La tienda aún no puede recibir pagos');
     }
-    const requester: OrderRequester =
-      customer !== null
-        ? { kind: 'customer', customerId: customer.customerId }
-        : { kind: 'guest', cartToken: token?.trim() || null };
-    const who =
-      requester.kind === 'customer'
-        ? `customer:${requester.customerId}`
-        : `guest:${createHash('sha256')
-            .update(token?.trim() ?? '')
-            .digest('hex')}`;
+    const requester: OrderRequester = this.requesters.of(customer, params.orderId, token, orderToken);
+    const who = requesterFingerprint(requester, (value) => createHash('sha256').update(value).digest('hex'));
     const scope = `payment:${params.orderId}`;
     const outcome = await this.idempotency.run(scope, idempotencyKey, { who, body }, 200, async () => {
       const result = await this.commands.execute<PayOrderCommand, Result<PayOutcome, DomainError>>(

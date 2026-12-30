@@ -17,6 +17,8 @@ import { documentFullNumber, type OrderDocument } from '../domain/order-document
 export interface OrderNotificationSettings {
   /** Base de los enlaces a la tienda (`STOREFRONT_URL`). */
   readonly storefrontUrl: string;
+  /** Enlace firmado del pedido de un invitado (`OrderAccessLinks`); sin él, su correo no enlaza. */
+  readonly guestOrderToken?: (orderId: string) => string | null;
 }
 
 export const ORDER_NOTIFICATION_SETTINGS = Symbol('OrderNotificationSettings');
@@ -40,6 +42,10 @@ export class OrderNotifications {
     @Inject(ORDER_NOTIFICATION_SETTINGS) private readonly settings: OrderNotificationSettings,
   ) {}
 
+  private guestToken(props: OrderProps): string | null {
+    return props.customerId === null ? (this.settings.guestOrderToken?.(props.id) ?? null) : null;
+  }
+
   async paid(order: Order): Promise<void> {
     const props = order.snapshot();
     await this.notifier.notify({
@@ -48,7 +54,7 @@ export class OrderNotifications {
       customerId: props.customerId,
       idempotencyKey: `order_confirmation:${props.id}`,
       source: { type: 'order.paid', id: props.id },
-      variables: orderConfirmationVariables(props, this.settings.storefrontUrl),
+      variables: orderConfirmationVariables(props, this.settings.storefrontUrl, this.guestToken(props)),
     });
   }
 
@@ -118,7 +124,7 @@ export class OrderNotifications {
         trackingNumber: shipment.trackingNumber,
         trackingUrl: shipment.trackingUrl,
         estimatedDelivery: estimatedDelivery(shipment.estimatedFrom, shipment.estimatedTo),
-        orderUrl: orderUrl(props, this.settings.storefrontUrl),
+        orderUrl: orderUrl(props, this.settings.storefrontUrl, this.guestToken(props)),
       },
     });
   }
@@ -146,7 +152,7 @@ export class OrderNotifications {
         issuedAt: formatLimaDate(document.issuedAt),
         pdfUrl: document.pdfUrl,
         xmlUrl: document.xmlUrl,
-        orderUrl: orderUrl(props, this.settings.storefrontUrl),
+        orderUrl: orderUrl(props, this.settings.storefrontUrl, this.guestToken(props)),
       },
     });
   }
@@ -166,7 +172,7 @@ export class OrderNotifications {
         partial,
         deliveredAt: formatLimaDateTime(shipment.deliveredAt ?? shipment.dispatchedAt),
         receivedBy: shipment.receivedBy,
-        orderUrl: orderUrl(props, this.settings.storefrontUrl),
+        orderUrl: orderUrl(props, this.settings.storefrontUrl, this.guestToken(props)),
       },
     });
   }
@@ -185,6 +191,7 @@ export const DOCUMENT_NAME: Readonly<Record<OrderDocument['docType'], string>> =
 export function orderConfirmationVariables(
   props: OrderProps,
   storefrontUrl: string,
+  guestToken: string | null = null,
 ): Record<string, unknown> {
   const { totals, shippingLine, shippingAddress: address, invoice } = props;
   const discountCents = totals.itemsDiscountCents + totals.orderDiscountCents;
@@ -217,7 +224,7 @@ export function orderConfirmationVariables(
       .filter((part): part is string => part !== null && part !== '')
       .join('\n'),
     invoice: `${INVOICE_LABEL[invoice.kind]} a nombre de ${invoice.name} (${DOCUMENT_LABEL[invoice.documentType]} ${invoice.documentNumber})`,
-    orderUrl: orderUrl(props, storefrontUrl),
+    orderUrl: orderUrl(props, storefrontUrl, guestToken),
   };
 }
 
@@ -232,11 +239,15 @@ function estimatedDelivery(from: string | null, to: string | null): string | nul
     : `entre el ${formatLimaDate(from)} y el ${formatLimaDate(to)}`;
 }
 
-/** Enlace al pedido en la cuenta del cliente; null para un invitado (no tiene cuenta). */
-function orderUrl(props: OrderProps, storefrontUrl: string): string | null {
-  if (props.customerId === null) return null;
-  return new URL(
-    `cuenta/pedidos/${props.id}`,
-    storefrontUrl.endsWith('/') ? storefrontUrl : `${storefrontUrl}/`,
-  ).toString();
+/**
+ * Enlace al pedido: en la cuenta del cliente o, para un invitado, la página del pedido con su
+ * enlace firmado (`?acceso=`, que la tienda guarda y quita de la URL). Sin enlace firmado, null.
+ */
+export function orderUrl(props: OrderProps, storefrontUrl: string, guestToken: string | null): string | null {
+  const base = storefrontUrl.endsWith('/') ? storefrontUrl : `${storefrontUrl}/`;
+  if (props.customerId !== null) return new URL(`cuenta/pedidos/${props.id}`, base).toString();
+  if (guestToken === null) return null;
+  const url = new URL(`pedido/${props.id}`, base);
+  url.searchParams.set('acceso', guestToken);
+  return url.toString();
 }

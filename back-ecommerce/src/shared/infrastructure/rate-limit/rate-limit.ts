@@ -25,6 +25,8 @@ export const RATE_LIMITS = {
   /** Libro de Reclamaciones: hoja pública sin cuenta. */
   complaintFile: { limit: 5, windowSeconds: 3_600 },
   complaintLookup: { limit: 10, windowSeconds: 600 },
+  /** Seguimiento de pedido de invitado por número y correo (búsqueda a ciegas de pedidos). */
+  orderLookup: { limit: 10, windowSeconds: 600 },
   /** Fuerza bruta de códigos de cupón. */
   couponApply: { limit: 10, windowSeconds: 600 },
   /** Prueba de tarjetas robadas (carding) contra Culqi. */

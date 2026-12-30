@@ -15,6 +15,8 @@ const itemTitle = (item: ReturnItemProps) =>
  */
 export interface ReturnNotificationSettings {
   readonly storefrontUrl: string;
+  /** Enlace firmado del pedido de un invitado (ver `OrderAccessLinks` en `orders`). */
+  readonly guestOrderToken?: (orderId: string) => string | null;
 }
 
 export const RETURN_NOTIFICATION_SETTINGS = Symbol('ReturnNotificationSettings');
@@ -97,12 +99,16 @@ export class ReturnNotifications {
     });
   }
 
-  /** Enlace al pedido en la cuenta del cliente; null para un invitado. */
+  /** Enlace al pedido: en la cuenta del cliente o, para un invitado, con su enlace firmado. */
   private orderUrl(s: ReturnRequestProps): string | null {
-    if (s.customerId === null) return null;
     const base = this.settings.storefrontUrl.endsWith('/')
       ? this.settings.storefrontUrl
       : `${this.settings.storefrontUrl}/`;
-    return new URL(`cuenta/pedidos/${s.orderId}`, base).toString();
+    if (s.customerId !== null) return new URL(`cuenta/pedidos/${s.orderId}`, base).toString();
+    const token = this.settings.guestOrderToken?.(s.orderId) ?? null;
+    if (token === null) return null;
+    const url = new URL(`pedido/${s.orderId}`, base);
+    url.searchParams.set('acceso', token);
+    return url.toString();
   }
 }
