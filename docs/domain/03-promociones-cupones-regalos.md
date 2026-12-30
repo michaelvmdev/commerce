@@ -340,6 +340,8 @@ Con (b), devolver cualquiera de las dos reembolsa lo efectivamente pagado por el
 
 Campos obligatorios en la BD para promociones publicitadas: `startsAt`, `endsAt`, `minimumUnitsAvailable` (o stock asignado), `publicTermsVersionId`.
 
+**En la tienda (implementado 2026-12-29).** `/promociones` anuncia las **automáticas** activas y en vigencia que son para cualquier cliente (no las de un segmento o una lista de clientes, que son ofertas dirigidas, ni las del sistema: cupones de puntos y de flujos de marketing). Cada anuncio muestra el beneficio, la **duración** en hora de Lima y, si la promoción tiene stock limitado, las **unidades mínimas disponibles**. La ficha `/promociones/<id>` existe para toda promoción que llegó a activarse —también las de cupón, pausadas o terminadas, porque el carrito y los pedidos la enlazan— con sus condiciones, límites, combinabilidad y el enlace a la **versión publicada** de sus T&C. Nunca se muestran el código interno, los códigos de cupón, el presupuesto ni los contadores de uso. Las de cupón no se anuncian en la tienda: se difunden con su código. Pendiente: listar en la ficha los productos, categorías o marcas a los que aplica (hoy lo detalla el T&C).
+
 ---
 
 ## 11. Medición

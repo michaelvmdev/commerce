@@ -4326,6 +4326,64 @@
         ]
       }
     },
+    "/api/v1/store/promotions": {
+      "get": {
+        "operationId": "StorePromotionsController_list",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Automáticas vigentes para cualquier cliente; las que terminan antes primero",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/StorePromotionDto"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "tienda · promociones"
+        ]
+      }
+    },
+    "/api/v1/store/promotions/{promotionId}": {
+      "get": {
+        "operationId": "StorePromotionsController_detail",
+        "parameters": [
+          {
+            "name": "promotionId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Ficha de una promoción que llegó a activarse (también por cupón, pausada o vencida)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorePromotionDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`promotions.not_found`: no existe, nunca se activó o es del sistema"
+          }
+        },
+        "tags": [
+          "tienda · promociones"
+        ]
+      }
+    },
     "/api/v1/backoffice/shipping/methods": {
       "get": {
         "operationId": "ShippingBackofficeController_methods",
@@ -16127,6 +16185,219 @@
         },
         "required": [
           "isActive"
+        ]
+      },
+      "PromotionTierDto": {
+        "type": "object",
+        "properties": {
+          "minSubtotalCents": {
+            "type": "number",
+            "example": 20000
+          },
+          "amountCents": {
+            "type": "number",
+            "nullable": true
+          },
+          "percent": {
+            "type": "number",
+            "nullable": true,
+            "example": 10
+          }
+        },
+        "required": [
+          "minSubtotalCents",
+          "amountCents",
+          "percent"
+        ]
+      },
+      "PromotionTermsDto": {
+        "type": "object",
+        "properties": {
+          "documentCode": {
+            "type": "string",
+            "example": "promo_cyber_polos"
+          },
+          "title": {
+            "type": "string",
+            "example": "Términos y condiciones del 3x2 en polos"
+          },
+          "versionNumber": {
+            "type": "number",
+            "example": 2
+          }
+        },
+        "required": [
+          "documentCode",
+          "title",
+          "versionNumber"
+        ]
+      },
+      "StorePromotionDto": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string",
+            "example": "3x2 en polos"
+          },
+          "description": {
+            "type": "string",
+            "nullable": true
+          },
+          "promotionClass": {
+            "type": "string",
+            "enum": [
+              "product",
+              "order",
+              "shipping"
+            ]
+          },
+          "trigger": {
+            "type": "string",
+            "enum": [
+              "automatic",
+              "coupon"
+            ]
+          },
+          "benefit": {
+            "type": "string",
+            "example": "3x2",
+            "description": "El beneficio en una frase"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "upcoming",
+              "paused",
+              "ended"
+            ]
+          },
+          "startsAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "endsAt": {
+            "type": "string",
+            "nullable": true,
+            "format": "date-time"
+          },
+          "minimumUnitsAvailable": {
+            "type": "number",
+            "nullable": true,
+            "description": "DL 1044: unidades mínimas disponibles"
+          },
+          "conditionLogic": {
+            "type": "string",
+            "enum": [
+              "all",
+              "any"
+            ]
+          },
+          "minimumSubtotalCents": {
+            "type": "number",
+            "nullable": true
+          },
+          "minimumQuantity": {
+            "type": "number",
+            "nullable": true
+          },
+          "tiers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PromotionTierDto"
+            }
+          },
+          "requiresAccount": {
+            "type": "boolean"
+          },
+          "firstOrderOnly": {
+            "type": "boolean"
+          },
+          "restrictedAudience": {
+            "type": "boolean",
+            "description": "Solo para ciertos clientes (lista cerrada o segmentos)"
+          },
+          "restrictedDestinations": {
+            "type": "boolean",
+            "description": "Solo para envíos a ciertas zonas"
+          },
+          "shippingMethodCodes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "usageLimitPerCustomer": {
+            "type": "number",
+            "nullable": true
+          },
+          "maxApplicationsPerOrder": {
+            "type": "number",
+            "nullable": true
+          },
+          "maxDiscountCents": {
+            "type": "number",
+            "nullable": true
+          },
+          "excludeDiscountedItems": {
+            "type": "boolean"
+          },
+          "appliesToSelectedProducts": {
+            "type": "boolean",
+            "description": "Solo ciertos productos (los detalla el T&C)"
+          },
+          "exclusive": {
+            "type": "boolean"
+          },
+          "combinesWithProduct": {
+            "type": "boolean"
+          },
+          "combinesWithOrder": {
+            "type": "boolean"
+          },
+          "terms": {
+            "nullable": true,
+            "type": "object",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/PromotionTermsDto"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "description",
+          "promotionClass",
+          "trigger",
+          "benefit",
+          "status",
+          "startsAt",
+          "endsAt",
+          "minimumUnitsAvailable",
+          "conditionLogic",
+          "minimumSubtotalCents",
+          "minimumQuantity",
+          "tiers",
+          "requiresAccount",
+          "firstOrderOnly",
+          "restrictedAudience",
+          "restrictedDestinations",
+          "shippingMethodCodes",
+          "usageLimitPerCustomer",
+          "maxApplicationsPerOrder",
+          "maxDiscountCents",
+          "excludeDiscountedItems",
+          "appliesToSelectedProducts",
+          "exclusive",
+          "combinesWithProduct",
+          "combinesWithOrder",
+          "terms"
         ]
       },
       "ShippingMethodRequestDto": {

@@ -9,6 +9,7 @@ import type {
   PromotionProps,
   PromotionTrigger,
 } from '../domain/promotion';
+import type { PromotionTermsRef } from '../domain/public-promotion';
 
 /** Persistencia del agregado `Promotion` (concurrencia optimista con `version`). */
 export interface PromotionRepository {
@@ -127,6 +128,20 @@ export interface PromotionQueries {
   missingSegments(segmentIds: readonly string[]): Promise<string[]>;
 }
 
+/** Una promoción con la versión publicada de sus T&C (null si no tiene). */
+export interface PublicPromotionRecord {
+  readonly promotion: PromotionProps;
+  readonly terms: PromotionTermsRef | null;
+}
+
+/** Lecturas de la tienda (`/promociones`): la aplicación decide qué se anuncia y qué se muestra. */
+export interface StorePromotionQueries {
+  /** Automáticas en estado `active` cuya vigencia incluye `now`. */
+  activeAutomaticWithTerms(now: Date): Promise<PublicPromotionRecord[]>;
+  publicRecord(promotionId: string): Promise<PublicPromotionRecord | null>;
+}
+
 export const PROMOTION_REPOSITORY = Symbol('PromotionRepository');
 export const COUPON_CODE_REPOSITORY = Symbol('CouponCodeRepository');
 export const PROMOTION_QUERIES = Symbol('PromotionQueries');
+export const STORE_PROMOTION_QUERIES = Symbol('StorePromotionQueries');

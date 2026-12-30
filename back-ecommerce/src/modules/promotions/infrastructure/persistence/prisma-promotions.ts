@@ -16,7 +16,9 @@ import {
   type PromotionQueries,
   type PromotionRepository,
   type PromotionSummary,
+  type PublicPromotionRecord,
   type ShopperIdentity,
+  type StorePromotionQueries,
 } from '../../application/ports';
 import { type CouponCodeRecord, type Shopper } from '../../domain/eligibility';
 import {
@@ -363,8 +365,31 @@ function pathPrefixes(path: string): string[] {
   return parts.map((_, index) => parts.slice(0, index + 1).join('/'));
 }
 
+const WITH_PUBLIC_TERMS = {
+  ...WITH_RULES,
+  termsVersion: { include: { legalDocument: { select: { code: true, title: true } } } },
+} as const satisfies Prisma.PromotionInclude;
+
+type PublicRow = Prisma.PromotionGetPayload<{ include: typeof WITH_PUBLIC_TERMS }>;
+
+/** Los T&C solo se enlazan si esa versión está publicada (un borrador no se muestra). */
+function toPublicRecord(row: PublicRow): PublicPromotionRecord {
+  const version = row.termsVersion;
+  return {
+    promotion: toProps(row),
+    terms:
+      version === null || version.publishedAt === null
+        ? null
+        : {
+            documentCode: version.legalDocument.code,
+            title: version.legalDocument.title,
+            versionNumber: version.versionNumber,
+          },
+  };
+}
+
 @Injectable()
-export class PrismaPromotionQueries implements PromotionQueries {
+export class PrismaPromotionQueries implements PromotionQueries, StorePromotionQueries {
   constructor(private readonly prisma: PrismaService) {}
 
   async activeAutomatic(now: Date): Promise<PromotionProps[]> {
@@ -379,6 +404,29 @@ export class PrismaPromotionQueries implements PromotionQueries {
       orderBy: { code: 'asc' },
     });
     return rows.map(toProps);
+  }
+
+  async activeAutomaticWithTerms(now: Date): Promise<PublicPromotionRecord[]> {
+    const rows = await this.prisma.promotion.findMany({
+      where: {
+        trigger: 'automatic',
+        status: 'active',
+        managedBy: null,
+        startsAt: { lte: now },
+        OR: [{ endsAt: null }, { endsAt: { gt: now } }],
+      },
+      include: WITH_PUBLIC_TERMS,
+      orderBy: { code: 'asc' },
+    });
+    return rows.map(toPublicRecord);
+  }
+
+  async publicRecord(promotionId: string): Promise<PublicPromotionRecord | null> {
+    const row = await this.prisma.promotion.findUnique({
+      where: { id: promotionId },
+      include: WITH_PUBLIC_TERMS,
+    });
+    return row === null ? null : toPublicRecord(row);
   }
 
   async couponCodes(

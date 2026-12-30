@@ -2216,6 +2216,64 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
         await http().get(`${BASE}/0193a1b2-c3d4-7e5f-8a6b-0000000000ff`).set(as(writer)).expect(404);
       });
 
+      it('la tienda anuncia las automáticas vigentes y muestra la ficha con sus T&C (DL 1044)', async () => {
+        const terms = await prisma().legalDocumentVersion.findUniqueOrThrow({
+          where: { id: termsVersionId },
+          include: { legalDocument: true },
+        });
+        const list = await http().get('/api/v1/store/promotions').expect(200);
+        expect(list.headers['cache-control']).toContain('s-maxage=60');
+        // Solo la automática: la de cupón no se anuncia (no hay código que mostrar).
+        expect(list.body.map((p: { name: string }) => p.name)).toEqual(['3x2 en tazas']);
+        const [bundle] = list.body;
+        expect(bundle).toMatchObject({
+          id: expect.stringMatching(UUID_PATTERN),
+          name: '3x2 en tazas',
+          benefit: '3x2',
+          status: 'active',
+          trigger: 'automatic',
+          appliesToSelectedProducts: true,
+          terms: {
+            documentCode: terms.legalDocument.code,
+            title: terms.legalDocument.title,
+            versionNumber: terms.versionNumber,
+          },
+        });
+        expect(bundle).not.toHaveProperty('code');
+        expect(bundle).not.toHaveProperty('budgetCents');
+
+        const detail = await http().get(`/api/v1/store/promotions/${bundle.id}`).expect(200);
+        expect(detail.body).toEqual(bundle);
+        // La de cupón tiene ficha (se enlaza desde el carrito) pero sin sus códigos.
+        const coupon = await prisma().promotion.findUniqueOrThrow({ where: { code: 'VERANO-10' } });
+        const couponDetail = await http().get(`/api/v1/store/promotions/${coupon.id}`).expect(200);
+        expect(couponDetail.body).toMatchObject({
+          name: '10 % en tu compra',
+          benefit: '10 % de descuento en tu pedido',
+          trigger: 'coupon',
+          terms: null,
+        });
+        expect(JSON.stringify(couponDetail.body)).not.toContain('VERANO10');
+
+        // Un borrador nunca se publicó: no tiene ficha.
+        const draft = await http()
+          .post(BASE)
+          .set(as(writer))
+          .send({
+            code: 'BORRADOR-TIENDA',
+            name: 'Borrador',
+            publicName: 'Borrador',
+            promotionClass: 'order',
+            trigger: 'automatic',
+            ...window(),
+            action: { type: 'percentage_off_order', percent: 5 },
+          })
+          .expect(201);
+        const hidden = await http().get(`/api/v1/store/promotions/${draft.body.id}`).expect(404);
+        expect(hidden.body.code).toBe('promotions.not_found');
+        await http().get('/api/v1/store/promotions/no-es-uuid').expect(422);
+      });
+
       it('el carrito aplica la automática y el cupón, prorratea y desglosa el IGV de lo que se paga', async () => {
         // (La taza azul quedó rebajada con precio tachado en otra prueba: no entra en promociones.)
         const created = await cart().add(MUG_RED, 3).expect(200);
