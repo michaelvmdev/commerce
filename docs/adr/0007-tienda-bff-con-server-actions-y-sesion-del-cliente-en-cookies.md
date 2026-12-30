@@ -1,6 +1,6 @@
 # 0007. Tienda `front-ecommerce`: BFF con Server Components y Server Actions, sesión del cliente y carrito de invitado en cookies propias
 
-- Estado: propuesto
+- Estado: aceptado
 - Fecha: 2026-12-29
 - Decisores: usuario (+ Claude como asistente)
 
