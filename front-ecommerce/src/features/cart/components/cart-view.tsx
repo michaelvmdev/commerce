@@ -3,7 +3,7 @@
 import { Bookmark, Minus, Plus, Tag, Trash2, X } from 'lucide-react';
 import Image from 'next/image';
 import Link from 'next/link';
-import { useState, useTransition } from 'react';
+import { type ReactNode, useState, useTransition } from 'react';
 import { toast } from 'sonner';
 import { Button } from '@commerce/ui/components/button';
 import { Input } from '@commerce/ui/components/input';
@@ -204,7 +204,17 @@ export function CartView({ initial }: { readonly initial: CartResponseDto }) {
           {cart.promotions.map((promotion) => (
             <Row
               key={promotion.promotionId}
-              label={promotion.couponCode ? `${promotion.name} (${promotion.couponCode})` : promotion.name}
+              label={
+                <>
+                  {promotion.couponCode ? `${promotion.name} (${promotion.couponCode})` : promotion.name}{' '}
+                  <Link
+                    href={`/promociones/${promotion.promotionId}`}
+                    className="text-xs text-muted-foreground underline"
+                  >
+                    Condiciones
+                  </Link>
+                </>
+              }
               value={`-${formatMoney(promotion.discountCents)}`}
               accent
             />
@@ -248,7 +258,7 @@ function Row({
   value,
   accent = false,
 }: {
-  readonly label: string;
+  readonly label: ReactNode;
   readonly value: string;
   readonly accent?: boolean;
 }) {

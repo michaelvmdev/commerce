@@ -60,5 +60,6 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     { url: url('/libro-de-reclamaciones'), changeFrequency: 'yearly', priority: 0.2 },
     { url: url('/ayuda'), changeFrequency: 'monthly', priority: 0.3 },
     { url: url('/seguimiento'), changeFrequency: 'yearly', priority: 0.3 },
+    { url: url('/promociones'), changeFrequency: 'daily', priority: 0.6 },
   ];
 }

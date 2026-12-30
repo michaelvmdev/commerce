@@ -138,7 +138,71 @@ const legal: Record<string, { title: string; versions: string[] }> = {
   returns_policy: { title: 'Cambios y devoluciones', versions: ['## Devoluciones\n\nTienes 30 días.'] },
   shipping_policy: { title: 'Envíos', versions: ['## Envíos\n\nA todo el Perú.'] },
   cookies: { title: 'Cookies', versions: ['## Cookies\n\nSolo las necesarias.'] },
+  promo_polos: {
+    title: 'Términos del 3x2 en polos',
+    versions: ['## 3x2 en polos\n\nVálido en polos de la categoría Polos, hasta agotar 120 unidades.'],
+  },
 };
+
+/** Promociones de `/store/promotions` (la de cupón solo tiene ficha, no se anuncia). */
+const PROMOTION_DEFAULTS = {
+  description: null,
+  status: 'active',
+  startsAt: '2026-12-01T05:00:00.000Z',
+  endsAt: '2027-12-31T05:00:00.000Z',
+  minimumUnitsAvailable: null,
+  conditionLogic: 'all',
+  minimumSubtotalCents: null,
+  minimumQuantity: null,
+  tiers: [],
+  requiresAccount: false,
+  firstOrderOnly: false,
+  restrictedAudience: false,
+  restrictedDestinations: false,
+  shippingMethodCodes: [],
+  usageLimitPerCustomer: null,
+  maxApplicationsPerOrder: null,
+  maxDiscountCents: null,
+  excludeDiscountedItems: true,
+  appliesToSelectedProducts: false,
+  exclusive: false,
+  combinesWithProduct: false,
+  combinesWithOrder: true,
+  terms: null,
+};
+const promotions = [
+  {
+    ...PROMOTION_DEFAULTS,
+    id: '01a2bf72-0000-7000-8000-00000000c001',
+    name: '3x2 en polos',
+    description: 'Lleva 3 polos y paga 2.',
+    promotionClass: 'product',
+    trigger: 'automatic',
+    benefit: '3x2',
+    minimumUnitsAvailable: 120,
+    appliesToSelectedProducts: true,
+    terms: { documentCode: 'promo_polos', title: 'Términos del 3x2 en polos', versionNumber: 1 },
+  },
+  {
+    ...PROMOTION_DEFAULTS,
+    id: '01a2bf72-0000-7000-8000-00000000c002',
+    name: 'Envío gratis desde S/ 199',
+    promotionClass: 'shipping',
+    trigger: 'automatic',
+    benefit: 'Envío gratis',
+    minimumSubtotalCents: 19_900,
+    excludeDiscountedItems: false,
+    restrictedDestinations: true,
+  },
+  {
+    ...PROMOTION_DEFAULTS,
+    id: '01a2bf72-0000-7000-8000-00000000c003',
+    name: '10 % con tu cupón',
+    promotionClass: 'order',
+    trigger: 'coupon',
+    benefit: '10 % de descuento en tu pedido',
+  },
+];
 
 function legalVersion(code: string, index: number) {
   const document = legal[code];
@@ -1205,6 +1269,19 @@ async function route(
     const menu = /^\/store\/menus\/([a-z]+)$/.exec(path);
     if (menu) return json(response, 200, menus[menu[1] ?? ''] ?? []);
     if (path === '/store/banners') return json(response, 200, []);
+    if (path === '/store/promotions')
+      return json(
+        response,
+        200,
+        promotions.filter((promotion) => promotion.trigger === 'automatic'),
+      );
+    const promotionMatch = /^\/store\/promotions\/([^/]+)$/.exec(path);
+    if (promotionMatch) {
+      const found = promotions.find((promotion) => promotion.id === promotionMatch[1]);
+      return found
+        ? json(response, 200, found)
+        : problem(response, 404, 'promotions.not_found', 'La promoción no existe');
+    }
     const pageMatch = /^\/store\/pages\/([^/]+)$/.exec(path);
     if (pageMatch)
       return pages[pageMatch[1] ?? '']

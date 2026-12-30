@@ -61,3 +61,29 @@ test('textos legales con versiones y páginas de contenido', async ({ page }) =>
   await page.goto('/paginas/no-existe');
   await expect(page.getByRole('heading', { name: 'No encontramos esta página' })).toBeVisible();
 });
+
+test('promociones: el listado anuncia duración y stock, y la ficha enlaza sus T&C', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('link', { name: 'Promociones', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Promociones', level: 1 })).toBeVisible();
+  // La de cupón no se anuncia.
+  await expect(page.getByRole('heading', { name: '3x2 en polos' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Envío gratis desde S/ 199' })).toBeVisible();
+  await expect(page.getByText('10 % con tu cupón')).toHaveCount(0);
+  await expect(page.getByText('Stock mínimo disponible: 120 unidades')).toBeVisible();
+  await expect(page.getByText(/Del 01\/12\/2026, 00:00 al 31\/12\/2027, 00:00/).first()).toBeVisible();
+
+  await page.getByRole('link', { name: '3x2 en polos' }).click();
+  // Primera visita a la ruta: `next dev` la compila.
+  await page.waitForURL(/\/promociones\/01a2bf72-0000-7000-8000-00000000c001$/);
+  await expect(page.getByRole('heading', { name: '3x2 en polos', level: 1 })).toBeVisible();
+  await expect(
+    page.getByText('Solo para los productos indicados en los términos y condiciones.'),
+  ).toBeVisible();
+  await page.getByRole('link', { name: /Leer los términos y condiciones/ }).click();
+  await page.waitForURL(/\/legal\/promo_polos$/);
+  await expect(page.getByText(/hasta agotar 120 unidades/)).toBeVisible();
+
+  const missing = await page.goto('/promociones/01a2bf72-0000-7000-8000-00000000ffff');
+  expect(missing?.status()).toBe(404);
+});
