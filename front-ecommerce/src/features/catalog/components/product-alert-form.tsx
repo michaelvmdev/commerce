@@ -12,13 +12,16 @@ import { subscribeProductAlert } from '../alerts';
 export function ProductAlertForm({
   kind,
   variantId,
+  collapsed = false,
 }: {
   readonly kind: 'back-in-stock' | 'price-drop';
   readonly variantId: string;
+  /** Empieza como enlace aunque sea «avísame cuando vuelva» (listas de deseos). */
+  readonly collapsed?: boolean;
 }) {
   const session = useSession();
   const [email, setEmail] = useState('');
-  const [open, setOpen] = useState(kind === 'back-in-stock');
+  const [open, setOpen] = useState(kind === 'back-in-stock' && !collapsed);
   const [done, setDone] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
   const signedIn = session?.signedIn === true;

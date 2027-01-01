@@ -1110,6 +1110,174 @@ async function supportRoutes(
 // --- Rutas -----------------------------------------------------------------------------------
 
 /** Ruta sin respuesta falsa: 404 y una línea en la consola para saber qué falta. */
+// ─── Listas de deseos ─────────────────────────────────────────────────────────
+
+interface FakeWishlist {
+  id: string;
+  name: string;
+  isDefault: boolean;
+  shareToken: string | null;
+  createdAt: string;
+  updatedAt: string;
+  items: { variantId: string; priceAtAddCents: number; addedAt: string }[];
+}
+
+const wishlists = new Map<string, FakeWishlist[]>();
+
+function wishlistItemOf(item: FakeWishlist['items'][number]) {
+  const found = variantById(item.variantId)!;
+  return {
+    variantId: item.variantId,
+    addedAt: item.addedAt,
+    priceAtAddCents: item.priceAtAddCents,
+    priceDropCents:
+      found.variant.priceCents < item.priceAtAddCents
+        ? item.priceAtAddCents - found.variant.priceCents
+        : null,
+    product: {
+      productId: found.product.id,
+      slug: found.product.slug,
+      published: true,
+      productTitle: found.product.title,
+      variantTitle: null,
+      options: [{ name: 'Talla', value: found.variant.size }],
+      imageUrl: null,
+      imageAlt: null,
+      priceCents: found.variant.priceCents,
+      compareAtPriceCents: null,
+      availability: { status: 'in_stock', remaining: null },
+      purchasable: true,
+    },
+  };
+}
+
+function wishlistSummaryOf(list: FakeWishlist) {
+  const { items, ...rest } = list;
+  return { ...rest, itemCount: items.length, previewImageUrls: [] };
+}
+
+const wishlistChange = (wishlistId: string, extra: { added?: boolean; shareToken?: string } = {}) => ({
+  wishlistId,
+  added: extra.added ?? null,
+  shareToken: extra.shareToken ?? null,
+});
+
+async function wishlistRoutes(
+  request: IncomingMessage,
+  response: ServerResponse,
+  path: string,
+  url: URL,
+  customerId: string,
+): Promise<void> {
+  const method = request.method ?? 'GET';
+  const lists = wishlists.get(customerId) ?? [];
+  wishlists.set(customerId, lists);
+  const notFound = () => problem(response, 404, 'wishlists.not_found', 'La lista no existe');
+  const create = (name: string): FakeWishlist => {
+    const list: FakeWishlist = {
+      id: randomUUID(),
+      name,
+      isDefault: lists.length === 0,
+      shareToken: null,
+      createdAt: now(),
+      updatedAt: now(),
+      items: [],
+    };
+    lists.push(list);
+    return list;
+  };
+
+  if (path === '/customers/me/wishlists' && method === 'GET')
+    return json(response, 200, lists.map(wishlistSummaryOf));
+  if (path === '/customers/me/wishlists' && method === 'POST') {
+    const name = String((await readJson(request)).name ?? '').trim();
+    if (lists.some((list) => list.name.toLowerCase() === name.toLowerCase()))
+      return problem(response, 409, 'wishlists.name_taken', 'Ya tienes una lista con ese nombre');
+    return json(response, 201, wishlistChange(create(name).id));
+  }
+  if (path === '/customers/me/wishlists/saved') {
+    const ids = (url.searchParams.get('variantIds') ?? '').split(',');
+    return json(response, 200, {
+      lists: lists.map(({ id, name, isDefault }) => ({ id, name, isDefault })),
+      saved: lists.flatMap((list) =>
+        list.items
+          .filter((item) => ids.includes(item.variantId))
+          .map((item) => ({ wishlistId: list.id, variantId: item.variantId })),
+      ),
+    });
+  }
+  if (path === '/customers/me/wishlists/items' && method === 'POST') {
+    const body = await readJson(request);
+    const found = variantById(String(body.variantId));
+    if (found === null)
+      return problem(response, 404, 'wishlists.variant_not_found', 'El producto no está disponible');
+    const list =
+      typeof body.wishlistId === 'string'
+        ? lists.find((candidate) => candidate.id === body.wishlistId)
+        : (lists.find((candidate) => candidate.isDefault) ?? create('Mi lista'));
+    if (list === undefined) return notFound();
+    const exists = list.items.some((item) => item.variantId === found.variant.id);
+    if (!exists)
+      list.items.unshift({
+        variantId: found.variant.id,
+        priceAtAddCents: found.variant.priceCents,
+        addedAt: now(),
+      });
+    return json(response, 200, wishlistChange(list.id, { added: !exists }));
+  }
+  const match = /^\/customers\/me\/wishlists\/([^/]+)(\/share|\/items\/([^/]+)(\/move)?)?$/.exec(path);
+  const list = lists.find((candidate) => candidate.id === match?.[1]);
+  if (match === null || list === undefined) return notFound();
+  const [, , suffix, variantId, move] = match;
+  if (suffix === undefined) {
+    if (method === 'GET')
+      return json(response, 200, { ...wishlistSummaryOf(list), items: list.items.map(wishlistItemOf) });
+    if (method === 'PATCH') {
+      list.name = String((await readJson(request)).name ?? list.name).trim();
+      return json(response, 200, wishlistChange(list.id));
+    }
+    if (method === 'DELETE') {
+      if (list.isDefault)
+        return problem(
+          response,
+          409,
+          'wishlists.default_not_removable',
+          'Tu lista principal no se puede borrar; puedes quitarle los productos',
+        );
+      lists.splice(lists.indexOf(list), 1);
+      return json(response, 204);
+    }
+  }
+  if (suffix === '/share') {
+    if (method === 'POST') {
+      list.shareToken ??= randomUUID().replaceAll('-', '').padEnd(32, 'x');
+      return json(response, 200, wishlistChange(list.id, { shareToken: list.shareToken }));
+    }
+    list.shareToken = null;
+    return json(response, 204);
+  }
+  const item = list.items.find((candidate) => candidate.variantId === variantId);
+  if (item === undefined)
+    return problem(response, 404, 'wishlists.item_not_found', 'El producto no está en la lista');
+  list.items.splice(list.items.indexOf(item), 1);
+  if (move !== undefined) {
+    const targetId = String((await readJson(request)).targetWishlistId);
+    const target = lists.find((candidate) => candidate.id === targetId);
+    if (target === undefined) return notFound();
+    if (!target.items.some((candidate) => candidate.variantId === item.variantId)) target.items.unshift(item);
+    return json(response, 200, wishlistChange(target.id));
+  }
+  return json(response, 204);
+}
+
+function sharedWishlistOf(token: string) {
+  for (const lists of wishlists.values()) {
+    const list = lists.find((candidate) => candidate.shareToken === token);
+    if (list !== undefined) return { name: list.name, items: list.items.map(wishlistItemOf) };
+  }
+  return null;
+}
+
 function missing(response: ServerResponse, method: string, path: string): void {
   console.error(`[fake] sin ruta: ${method} ${path}`);
   problem(response, 404, 'not_found', `Sin ruta falsa para ${method} ${path}`);
@@ -1119,6 +1287,7 @@ async function customerRoutes(
   request: IncomingMessage,
   response: ServerResponse,
   path: string,
+  url: URL,
 ): Promise<void> {
   const method = request.method ?? 'GET';
   if (method === 'POST' && path === '/customers/auth/login') {
@@ -1169,6 +1338,8 @@ async function customerRoutes(
   }
   const customer = customerOf(request);
   if (customer === null) return problem(response, 401, 'auth.unauthorized', 'Inicia sesión');
+  if (path.startsWith('/customers/me/wishlists'))
+    return wishlistRoutes(request, response, path, url, customer.id);
   if (path === '/customers/me' && method === 'GET') return json(response, 200, profileOf(customer));
   if (path === '/customers/me' && method === 'PATCH') {
     const body = await readJson(request);
@@ -1333,6 +1504,13 @@ async function route(
         });
       return json(response, 200, productDetail(found));
     }
+    const sharedMatch = /^\/store\/wishlists\/shared\/([^/]+)$/.exec(path);
+    if (sharedMatch) {
+      const shared = sharedWishlistOf(sharedMatch[1] ?? '');
+      return shared
+        ? json(response, 200, shared)
+        : problem(response, 404, 'wishlists.shared_not_found', 'La lista no existe o ya no se comparte');
+    }
     if (path === '/store/ubigeos/departments') return json(response, 200, ubigeos.departments);
     const provinces = /^\/store\/ubigeos\/departments\/(\d{2})\/provinces$/.exec(path);
     if (provinces) return json(response, 200, ubigeos.provinces[provinces[1] ?? ''] ?? []);
@@ -1393,7 +1571,7 @@ async function route(
       respondedAt: null,
     });
   }
-  if (path.startsWith('/customers/')) return customerRoutes(request, response, path);
+  if (path.startsWith('/customers/')) return customerRoutes(request, response, path, url);
   return missing(response, method, path);
 }
 

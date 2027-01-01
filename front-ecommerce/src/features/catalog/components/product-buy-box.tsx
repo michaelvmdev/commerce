@@ -9,6 +9,7 @@ import { Button } from '@commerce/ui/components/button';
 import { cn } from '@commerce/ui/lib/utils';
 import { addToCart } from '@/features/cart/add-to-cart';
 import { notifyCartChanged } from '@/features/layout/use-session';
+import { WishlistButton } from '@/features/wishlist/components/wishlist-button';
 import { availabilityLabel } from '../presentation';
 import { type ProductView } from '../types';
 import { type Selection, choose, findVariant, mediaFor, valueState } from '../variants';
@@ -137,7 +138,10 @@ export function ProductBuyBox({
             <Button size="lg" className="flex-1" onClick={add} disabled={pending}>
               {pending ? 'Agregando…' : 'Agregar al carrito'}
             </Button>
+            <WishlistButton key={variant.id} variantId={variant.id} />
           </div>
+        ) : variant !== null ? (
+          <WishlistButton key={variant.id} variantId={variant.id} />
         ) : null}
 
         {variant !== null && !variant.purchasable && (

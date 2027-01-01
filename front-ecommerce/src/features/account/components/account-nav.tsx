@@ -7,6 +7,7 @@ import { cn } from '@commerce/ui/lib/utils';
 export const ACCOUNT_LINKS = [
   { href: '/cuenta', label: 'Mis datos' },
   { href: '/cuenta/pedidos', label: 'Mis pedidos' },
+  { href: '/cuenta/listas', label: 'Listas de deseos' },
   { href: '/cuenta/direcciones', label: 'Direcciones' },
   { href: '/cuenta/puntos', label: 'Mis puntos' },
   { href: '/cuenta/resenas', label: 'Reseñas' },

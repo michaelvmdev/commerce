@@ -6022,6 +6022,506 @@
         ]
       }
     },
+    "/api/v1/customers/me/wishlists": {
+      "get": {
+        "operationId": "CustomerWishlistsController_list",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "La predeterminada primero",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/WishlistSummaryDto"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Falta el token del cliente o no es válido"
+          },
+          "503": {
+            "description": "Cuentas de clientes no configuradas"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "tags": [
+          "clientes · listas de deseos"
+        ]
+      },
+      "post": {
+        "operationId": "CustomerWishlistsController_create",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WishlistNameRequestDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Hasta 10 listas, sin nombres repetidos",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WishlistChangeResponseDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Falta el token del cliente o no es válido"
+          },
+          "503": {
+            "description": "Cuentas de clientes no configuradas"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "tags": [
+          "clientes · listas de deseos"
+        ]
+      }
+    },
+    "/api/v1/customers/me/wishlists/saved": {
+      "get": {
+        "operationId": "CustomerWishlistsController_saved",
+        "parameters": [
+          {
+            "name": "variantIds",
+            "required": true,
+            "in": "query",
+            "description": "Variantes del producto separadas por coma (hasta 100)",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "example": "uuid1,uuid2"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "En qué listas están las variantes de un producto",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedWishlistVariantsDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Falta el token del cliente o no es válido"
+          },
+          "503": {
+            "description": "Cuentas de clientes no configuradas"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "tags": [
+          "clientes · listas de deseos"
+        ]
+      }
+    },
+    "/api/v1/customers/me/wishlists/items": {
+      "post": {
+        "operationId": "CustomerWishlistsController_addItem",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddWishlistItemRequestDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Guarda una variante (repetirla no la duplica); sin lista, va a la predeterminada",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WishlistChangeResponseDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Falta el token del cliente o no es válido"
+          },
+          "503": {
+            "description": "Cuentas de clientes no configuradas"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "tags": [
+          "clientes · listas de deseos"
+        ]
+      }
+    },
+    "/api/v1/customers/me/wishlists/{wishlistId}": {
+      "get": {
+        "operationId": "CustomerWishlistsController_detail",
+        "parameters": [
+          {
+            "name": "wishlistId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WishlistDetailDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Falta el token del cliente o no es válido"
+          },
+          "503": {
+            "description": "Cuentas de clientes no configuradas"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "tags": [
+          "clientes · listas de deseos"
+        ]
+      },
+      "patch": {
+        "operationId": "CustomerWishlistsController_rename",
+        "parameters": [
+          {
+            "name": "wishlistId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WishlistNameRequestDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WishlistChangeResponseDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Falta el token del cliente o no es válido"
+          },
+          "503": {
+            "description": "Cuentas de clientes no configuradas"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "tags": [
+          "clientes · listas de deseos"
+        ]
+      },
+      "delete": {
+        "operationId": "CustomerWishlistsController_remove",
+        "parameters": [
+          {
+            "name": "wishlistId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Borra la lista con lo que tenga; la predeterminada no se borra"
+          },
+          "401": {
+            "description": "Falta el token del cliente o no es válido"
+          },
+          "503": {
+            "description": "Cuentas de clientes no configuradas"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "tags": [
+          "clientes · listas de deseos"
+        ]
+      }
+    },
+    "/api/v1/customers/me/wishlists/{wishlistId}/share": {
+      "post": {
+        "operationId": "CustomerWishlistsController_share",
+        "parameters": [
+          {
+            "name": "wishlistId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Activa el enlace (si ya estaba, el mismo)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WishlistChangeResponseDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Falta el token del cliente o no es válido"
+          },
+          "503": {
+            "description": "Cuentas de clientes no configuradas"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "tags": [
+          "clientes · listas de deseos"
+        ]
+      },
+      "delete": {
+        "operationId": "CustomerWishlistsController_unshare",
+        "parameters": [
+          {
+            "name": "wishlistId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deja de compartir: el enlace anterior ya no funciona"
+          },
+          "401": {
+            "description": "Falta el token del cliente o no es válido"
+          },
+          "503": {
+            "description": "Cuentas de clientes no configuradas"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "tags": [
+          "clientes · listas de deseos"
+        ]
+      }
+    },
+    "/api/v1/customers/me/wishlists/{wishlistId}/items/{variantId}": {
+      "delete": {
+        "operationId": "CustomerWishlistsController_removeItem",
+        "parameters": [
+          {
+            "name": "wishlistId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "name": "variantId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          },
+          "401": {
+            "description": "Falta el token del cliente o no es válido"
+          },
+          "503": {
+            "description": "Cuentas de clientes no configuradas"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "tags": [
+          "clientes · listas de deseos"
+        ]
+      }
+    },
+    "/api/v1/customers/me/wishlists/{wishlistId}/items/{variantId}/move": {
+      "post": {
+        "operationId": "CustomerWishlistsController_moveItem",
+        "parameters": [
+          {
+            "name": "wishlistId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "name": "variantId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MoveWishlistItemRequestDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Pasa el producto a otra lista con su precio guardado",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WishlistChangeResponseDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Falta el token del cliente o no es válido"
+          },
+          "503": {
+            "description": "Cuentas de clientes no configuradas"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "tags": [
+          "clientes · listas de deseos"
+        ]
+      }
+    },
+    "/api/v1/store/wishlists/shared/{shareToken}": {
+      "get": {
+        "operationId": "SharedWishlistsController_shared",
+        "parameters": [
+          {
+            "name": "shareToken",
+            "required": true,
+            "in": "path",
+            "description": "Enlace de la lista compartida",
+            "schema": {
+              "example": "kX2v9Qp…",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SharedWishlistDto"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "tienda · listas de deseos"
+        ]
+      }
+    },
     "/api/v1/store/payments/config": {
       "get": {
         "operationId": "StorePaymentsController_config",
@@ -18536,6 +19036,407 @@
         "required": [
           "cart",
           "merge"
+        ]
+      },
+      "WishlistSummaryDto": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string",
+            "example": "Mi lista"
+          },
+          "isDefault": {
+            "type": "boolean",
+            "description": "La principal: no se borra"
+          },
+          "shareToken": {
+            "type": "string",
+            "nullable": true,
+            "description": "Enlace para compartir; null = privada"
+          },
+          "itemCount": {
+            "type": "number"
+          },
+          "previewImageUrls": {
+            "description": "Hasta 4 imágenes de lo último guardado",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "updatedAt": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "isDefault",
+          "shareToken",
+          "itemCount",
+          "previewImageUrls",
+          "createdAt",
+          "updatedAt"
+        ]
+      },
+      "WishlistNameRequestDto": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "example": "Regalos de Navidad",
+            "maxLength": 80
+          }
+        },
+        "required": [
+          "name"
+        ]
+      },
+      "WishlistChangeResponseDto": {
+        "type": "object",
+        "properties": {
+          "wishlistId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "La lista afectada (al mover, la de destino)"
+          },
+          "added": {
+            "type": "boolean",
+            "nullable": true,
+            "description": "Al agregar: si era nuevo en la lista"
+          },
+          "shareToken": {
+            "type": "string",
+            "nullable": true,
+            "description": "Al compartir: el enlace"
+          }
+        },
+        "required": [
+          "wishlistId",
+          "added",
+          "shareToken"
+        ]
+      },
+      "WishlistRefDto": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "isDefault": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "isDefault"
+        ]
+      },
+      "SavedVariantDto": {
+        "type": "object",
+        "properties": {
+          "wishlistId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "variantId": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "required": [
+          "wishlistId",
+          "variantId"
+        ]
+      },
+      "SavedWishlistVariantsDto": {
+        "type": "object",
+        "properties": {
+          "lists": {
+            "description": "Las listas del cliente, la predeterminada primero",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WishlistRefDto"
+            }
+          },
+          "saved": {
+            "description": "En qué listas está cada variante pedida",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SavedVariantDto"
+            }
+          }
+        },
+        "required": [
+          "lists",
+          "saved"
+        ]
+      },
+      "AddWishlistItemRequestDto": {
+        "type": "object",
+        "properties": {
+          "variantId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "wishlistId": {
+            "type": "object",
+            "format": "uuid",
+            "nullable": true,
+            "description": "Lista a la que va; sin ella, la predeterminada (se crea «Mi lista» si no hay)"
+          }
+        },
+        "required": [
+          "variantId"
+        ]
+      },
+      "WishlistOptionDto": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "example": "Color"
+          },
+          "value": {
+            "type": "string",
+            "example": "Rojo"
+          }
+        },
+        "required": [
+          "name",
+          "value"
+        ]
+      },
+      "WishlistAvailabilityDto": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "in_stock",
+              "low_stock",
+              "out_of_stock",
+              "backorder",
+              "preorder"
+            ]
+          },
+          "remaining": {
+            "type": "number",
+            "nullable": true,
+            "description": "Solo con `low_stock`"
+          }
+        },
+        "required": [
+          "status",
+          "remaining"
+        ]
+      },
+      "WishlistProductDto": {
+        "type": "object",
+        "properties": {
+          "productId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "slug": {
+            "type": "string",
+            "example": "polo-basico"
+          },
+          "published": {
+            "type": "boolean",
+            "description": "Ficha publicada; si no, no se enlaza"
+          },
+          "productTitle": {
+            "type": "string",
+            "example": "Polo básico"
+          },
+          "variantTitle": {
+            "type": "string",
+            "nullable": true,
+            "example": "Rojo / M"
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WishlistOptionDto"
+            }
+          },
+          "imageUrl": {
+            "type": "string",
+            "nullable": true
+          },
+          "imageAlt": {
+            "type": "string",
+            "nullable": true
+          },
+          "priceCents": {
+            "type": "number",
+            "nullable": true,
+            "description": "Precio vigente con IGV, en céntimos"
+          },
+          "compareAtPriceCents": {
+            "type": "number",
+            "nullable": true,
+            "description": "Precio tachado"
+          },
+          "availability": {
+            "$ref": "#/components/schemas/WishlistAvailabilityDto"
+          },
+          "purchasable": {
+            "type": "boolean",
+            "description": "Se puede agregar al carrito"
+          }
+        },
+        "required": [
+          "productId",
+          "slug",
+          "published",
+          "productTitle",
+          "variantTitle",
+          "options",
+          "imageUrl",
+          "imageAlt",
+          "priceCents",
+          "compareAtPriceCents",
+          "availability",
+          "purchasable"
+        ]
+      },
+      "WishlistItemDto": {
+        "type": "object",
+        "properties": {
+          "variantId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "addedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "priceAtAddCents": {
+            "type": "number",
+            "nullable": true,
+            "description": "Precio con IGV cuando se guardó"
+          },
+          "priceDropCents": {
+            "type": "number",
+            "nullable": true,
+            "description": "Cuánto bajó desde que se guardó"
+          },
+          "product": {
+            "$ref": "#/components/schemas/WishlistProductDto"
+          }
+        },
+        "required": [
+          "variantId",
+          "addedAt",
+          "priceAtAddCents",
+          "priceDropCents",
+          "product"
+        ]
+      },
+      "WishlistDetailDto": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string",
+            "example": "Mi lista"
+          },
+          "isDefault": {
+            "type": "boolean",
+            "description": "La principal: no se borra"
+          },
+          "shareToken": {
+            "type": "string",
+            "nullable": true,
+            "description": "Enlace para compartir; null = privada"
+          },
+          "itemCount": {
+            "type": "number"
+          },
+          "previewImageUrls": {
+            "description": "Hasta 4 imágenes de lo último guardado",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "updatedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "items": {
+            "description": "Lo último guardado primero",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WishlistItemDto"
+            }
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "isDefault",
+          "shareToken",
+          "itemCount",
+          "previewImageUrls",
+          "createdAt",
+          "updatedAt",
+          "items"
+        ]
+      },
+      "MoveWishlistItemRequestDto": {
+        "type": "object",
+        "properties": {
+          "targetWishlistId": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "required": [
+          "targetWishlistId"
+        ]
+      },
+      "SharedWishlistDto": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "example": "Regalos de Navidad"
+          },
+          "items": {
+            "description": "Solo productos publicados",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WishlistItemDto"
+            }
+          }
+        },
+        "required": [
+          "name",
+          "items"
         ]
       },
       "PaymentSettingsResponseDto": {
