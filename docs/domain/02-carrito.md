@@ -76,6 +76,12 @@ Un carrito se considera **abandonado** tras N horas sin actividad con al menos u
 
 - **Guardar para después**: mueve la línea a una lista separada dentro del carrito.
 - **Lista de deseos (wishlist)**: entidad independiente, puede tener varias listas, compartibles por enlace. Dispara alertas de "bajó de precio" y "volvió a stock".
+  - **Implementado (2027-01-01)**, en el módulo `cart`. Solo con cuenta.
+  - Límites: hasta 10 listas con nombres únicos y 100 productos por lista.
+  - Una lista **predeterminada** («Mi lista», la primera), que no se borra.
+  - Cada variante guarda el **precio al guardarla**, para mostrar cuánto bajó.
+  - Se comparte con un enlace aleatorio que se puede revocar. La vista compartida no muestra datos de quien armó la lista y solo muestra productos publicados.
+  - **Decisión:** los avisos de precio y stock **no se activan solos** al guardar un producto. Desde cada producto de la lista, el cliente pide el aviso del módulo `marketing`. Así no recibe correos que no pidió: tienen su dirección y se mandan una vez.
 - **Volver a comprar (reorder)**: crea un carrito a partir de un pedido anterior con precios actuales.
 - **Carrito compartido / enlace de carrito**: para campañas ("compra este look") — un enlace que precarga SKUs.
 - **Mini-carrito**: resumen ligero (cantidad de ítems y subtotal), servido desde caché.

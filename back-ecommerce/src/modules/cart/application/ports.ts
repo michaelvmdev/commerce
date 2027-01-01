@@ -5,6 +5,7 @@ import {
 import { type QuoteRequest } from '../../shipping/application/shipping-quoter';
 import { type ShippingQuote } from '../../shipping/domain/shipping-quote';
 import { type VariantOffer } from '../domain/cart-pricing';
+import { type WishlistProduct } from '../domain/wishlist';
 
 /** Oferta vigente de cada variante (catálogo proyectado + disponibilidad del ERP). */
 export interface CartCatalog {
@@ -38,3 +39,17 @@ export const CART_SHIPPING = Symbol('CartShipping');
 export const CART_CATALOG = Symbol('CartCatalog');
 export const TAX_RATES = Symbol('TaxRates');
 export const CART_TOKENS = Symbol('CartTokens');
+
+/** Lo que la tienda muestra hoy de cada variante guardada en una lista de deseos. */
+export interface WishlistCatalog {
+  /** Solo trae las variantes que existen; las demás faltan en el mapa. */
+  describe(variantIds: readonly string[], now: Date): Promise<Map<string, WishlistProduct>>;
+}
+
+/** Enlace para compartir una lista: aleatorio, no se deduce del id. */
+export interface WishlistShareTokens {
+  issue(): string;
+}
+
+export const WISHLIST_CATALOG = Symbol('WishlistCatalog');
+export const WISHLIST_SHARE_TOKENS = Symbol('WishlistShareTokens');

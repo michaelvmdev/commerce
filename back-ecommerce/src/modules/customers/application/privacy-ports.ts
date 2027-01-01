@@ -42,6 +42,8 @@ export interface PersonalDataExport {
   readonly loyaltyPoints: readonly Record<string, unknown>[];
   /** Preferencias, avisos de producto, flujos y campañas de marketing recibidas. */
   readonly marketing: Readonly<Record<string, unknown>>;
+  /** Listas de deseos con lo guardado y si se compartían por enlace. */
+  readonly wishlists: readonly Record<string, unknown>[];
   /** Tickets de atención al cliente con los mensajes que ve el titular (sin notas internas). */
   readonly supportTickets: readonly Record<string, unknown>[];
   readonly dataRequests: readonly Record<string, unknown>[];

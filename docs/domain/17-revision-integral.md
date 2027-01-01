@@ -12,7 +12,7 @@ Revisión de toda la documentación (`CLAUDE.md` de las 5 carpetas y docs 01–1
 | `identity` | CLAUDE.md | ✅ |
 | `customers` (perfil, consentimientos, ARCO, segmentos) | 08 | ✅ |
 | `catalog` (presentación, búsqueda, SEO) | 01 | ✅ — ciclo de alta entre sistemas implementado (§3.5) |
-| `cart` (+ wishlist, abandono) | 02 | ✅ — carrito implementado (invitado/cliente, fusión, guardar para después, recálculo con IGV); cupones y envío cotizado en el carrito; faltan wishlist y abandono |
+| `cart` (+ wishlist, abandono) | 02 | ✅ — carrito implementado (invitado/cliente, fusión, guardar para después, recálculo con IGV); cupones y envío cotizado en el carrito; listas de deseos (varias, precio al guardar, compartibles por enlace); el abandono es un flujo de `marketing` |
 | `promotions` | 03 | ✅ — núcleo implementado (motor de producto/pedido/envío, cupones, envío gratis, backoffice); canje reservado al crear el pedido y confirmado al pagar; **aprobación de descuentos altos** con el motor `approvals` del ERP (§3.7); faltan regalos y lotes de códigos |
 | `shipping` (cotización) | 05 | ✅ — implementado (zonas por Ubigeo, métodos, tarifas plana/peso/monto, fecha estimada en días hábiles, backoffice); faltan puntos de recojo, peso volumétrico y courier (§3.12) |
 | `orders` | 04, 05 | ✅ — checkout implementado (Idempotency-Key, pedido `pending_payment` con snapshots e IGV por línea, boleta/factura, reserva de canjes, cancelación y vencimiento); cobro y devoluciones con `payments`; reserva de stock en el ERP antes de cobrar (§3.4) y `OrderCancelled` al outbox; correos de confirmación y cancelación con `notifications` |

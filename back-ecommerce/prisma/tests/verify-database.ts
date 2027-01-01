@@ -121,6 +121,11 @@ const TICKET = `INSERT INTO support_tickets (id, channel, category, subject, req
 const CLOSE_TICKET = `UPDATE support_tickets SET status = 'closed', solved_at = '2027-01-05T15:00:00Z',
     closed_at = '2027-01-12T15:00:00Z' WHERE id = '00000000-0000-7000-8000-0000000000f1';`;
 
+/** Ana guarda su lista predeterminada. */
+const WISHLIST = `${CUSTOMER}
+  INSERT INTO wishlists (id, customer_id, name, is_default)
+  VALUES ('00000000-0000-7000-8000-0000000000e1', '00000000-0000-7000-8000-000000000001', 'Mi lista', true);`;
+
 const cases: Case[] = [
   {
     name: 'Semillas cargadas e idempotentes',
@@ -1143,6 +1148,40 @@ const cases: Case[] = [
           OR NOT EXISTS (SELECT 1 FROM pg_indexes WHERE indexname = 'products_search_document_idx')
         THEN RAISE EXCEPTION 'búsqueda del catálogo'; END IF;
       END $$;`);
+    },
+  },
+  {
+    name: 'listas de deseos: dos predeterminadas del mismo cliente → rechazado',
+    expect: /wishlists_customer_default_key/,
+    run: async (db) => {
+      await db.exec(`${WISHLIST}
+        INSERT INTO wishlists (id, customer_id, name, is_default)
+        VALUES ('00000000-0000-7000-8000-0000000000e2', '00000000-0000-7000-8000-000000000001', 'Otra', true);`);
+    },
+  },
+  {
+    name: 'listas de deseos: nombre repetido sin importar mayúsculas → rechazado',
+    expect: /wishlists_customer_name_key/,
+    run: async (db) => {
+      await db.exec(`${WISHLIST}
+        INSERT INTO wishlists (id, customer_id, name)
+        VALUES ('00000000-0000-7000-8000-0000000000e2', '00000000-0000-7000-8000-000000000001', 'MI LISTA');`);
+    },
+  },
+  {
+    name: 'listas de deseos: pública sin enlace → rechazado',
+    expect: /ck_wishlists_share/,
+    run: async (db) => {
+      await db.exec(`${WISHLIST} UPDATE wishlists SET is_public = true;`);
+    },
+  },
+  {
+    name: 'listas de deseos: compartida con enlace y borrada con sus productos → ok',
+    expect: 'ok',
+    run: async (db) => {
+      await db.exec(`${WISHLIST}
+        UPDATE wishlists SET is_public = true, share_token = repeat('s', 32);
+        DELETE FROM wishlists;`);
     },
   },
 ];

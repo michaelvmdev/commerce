@@ -288,6 +288,15 @@ export class PrismaPersonalDataVault implements PersonalDataVault {
               companies: true,
               metrics: true,
               segmentMemberships: { include: { segment: { select: { name: true } } } },
+              wishlists: {
+                orderBy: { createdAt: 'asc' },
+                include: {
+                  items: {
+                    orderBy: { addedAt: 'desc' },
+                    include: { variant: { select: { sku: true, product: { select: { title: true } } } } },
+                  },
+                },
+              },
             },
           });
     const [
@@ -543,6 +552,19 @@ export class PrismaPersonalDataVault implements PersonalDataVault {
         expiresAt: t.expiresAt,
         createdAt: t.createdAt,
       })),
+      wishlists:
+        customer?.wishlists.map((w) => ({
+          name: w.name,
+          isDefault: w.isDefault,
+          shared: w.isPublic,
+          createdAt: w.createdAt,
+          items: w.items.map((i) => ({
+            product: i.variant.product.title,
+            sku: i.variant.sku,
+            priceAtAddCents: i.priceAtAddCents === null ? null : Number(i.priceAtAddCents),
+            addedAt: i.addedAt,
+          })),
+        })) ?? [],
       supportTickets: tickets.map((t) => ({
         code: `TCK-${String(t.number).padStart(6, '0')}`,
         channel: t.channel,

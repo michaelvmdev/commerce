@@ -7045,6 +7045,145 @@ describe('E-commerce API (e2e con PostgreSQL real)', () => {
     });
   });
 
+  describe('listas de deseos: varias por cliente, precio guardado y enlace para compartir', () => {
+    const prisma = () => app.get(PrismaService);
+    const BASE = '/api/v1/customers/me/wishlists';
+    const as = (token: string) => ({ Authorization: `Bearer ${token}` });
+
+    it('guarda, mueve, comparte y borra, con el precio de cuando se guardó', async () => {
+      const signup = await http()
+        .post('/api/v1/customers/auth/register')
+        .send({
+          email: 'lista.deseos@correo.pe',
+          password: 'brisa marina en chorrillos',
+          firstName: 'Lucía',
+          lastName: 'Ramos',
+          acceptTerms: true,
+          acceptPrivacy: true,
+        })
+        .expect(201);
+      const token = signup.body.accessToken as string;
+      const variant = await prisma().variant.findFirstOrThrow({
+        where: {
+          erpStatus: 'active',
+          isSellable: true,
+          product: { publicationStatus: 'published', erpStatus: 'active', isSellable: true },
+          prices: { some: {} },
+        },
+        include: { product: true },
+      });
+      const draft = await prisma().variant.findFirst({ where: { product: { publicationStatus: 'draft' } } });
+
+      await http().get(BASE).expect(401);
+      expect((await http().get(BASE).set(as(token)).expect(200)).body).toEqual([]);
+
+      // Sin lista: se crea «Mi lista»; repetir no duplica.
+      const added = await http()
+        .post(`${BASE}/items`)
+        .set(as(token))
+        .send({ variantId: variant.id })
+        .expect(200);
+      expect(added.body).toEqual({
+        wishlistId: expect.stringMatching(UUID_PATTERN),
+        added: true,
+        shareToken: null,
+      });
+      const mainId = added.body.wishlistId as string;
+      const again = await http()
+        .post(`${BASE}/items`)
+        .set(as(token))
+        .send({ variantId: variant.id })
+        .expect(200);
+      expect(again.body.added).toBe(false);
+      if (draft !== null) {
+        const hidden = await http()
+          .post(`${BASE}/items`)
+          .set(as(token))
+          .send({ variantId: draft.id })
+          .expect(404);
+        expect(hidden.body.code).toBe('wishlists.variant_not_found');
+      }
+
+      const detail = await http().get(`${BASE}/${mainId}`).set(as(token)).expect(200);
+      expect(detail.headers['cache-control']).toBe('no-store');
+      expect(detail.body).toMatchObject({
+        name: 'Mi lista',
+        isDefault: true,
+        itemCount: 1,
+        shareToken: null,
+      });
+      expect(detail.body.items[0]).toMatchObject({
+        variantId: variant.id,
+        priceDropCents: null,
+        product: { slug: variant.product.slug, published: true },
+      });
+      const savedPrice = detail.body.items[0].priceAtAddCents as number;
+      expect(savedPrice).toBeGreaterThan(0);
+
+      // Baja de precio: el precio guardado no cambia y se informa cuánto bajó.
+      await prisma().wishlistItem.update({
+        where: { wishlistId_variantId: { wishlistId: mainId, variantId: variant.id } },
+        data: { priceAtAddCents: BigInt(savedPrice + 1000) },
+      });
+      const dropped = await http().get(`${BASE}/${mainId}`).set(as(token)).expect(200);
+      expect(dropped.body.items[0].priceDropCents).toBe(1000);
+
+      const saved = await http()
+        .get(`${BASE}/saved`)
+        .query({ variantIds: `${variant.id},${draft?.id ?? variant.id}` })
+        .set(as(token))
+        .expect(200);
+      expect(saved.body).toEqual({
+        lists: [{ id: mainId, name: 'Mi lista', isDefault: true }],
+        saved: [{ wishlistId: mainId, variantId: variant.id }],
+      });
+
+      // Otra lista, nombre repetido, mover y compartir.
+      const gifts = await http().post(BASE).set(as(token)).send({ name: 'Regalos' }).expect(201);
+      const giftsId = gifts.body.wishlistId as string;
+      const taken = await http().post(BASE).set(as(token)).send({ name: ' regalos ' }).expect(409);
+      expect(taken.body.code).toBe('wishlists.name_taken');
+      await http().patch(`${BASE}/${giftsId}`).set(as(token)).send({ name: 'Navidad' }).expect(200);
+      await http()
+        .post(`${BASE}/${mainId}/items/${variant.id}/move`)
+        .set(as(token))
+        .send({ targetWishlistId: giftsId })
+        .expect(200);
+      const lists = await http().get(BASE).set(as(token)).expect(200);
+      expect(lists.body.map((l: { name: string; itemCount: number }) => [l.name, l.itemCount])).toEqual([
+        ['Mi lista', 0],
+        ['Navidad', 1],
+      ]);
+
+      const shared = await http().post(`${BASE}/${giftsId}/share`).set(as(token)).expect(200);
+      const shareToken = shared.body.shareToken as string;
+      expect(shareToken).toMatch(/^[A-Za-z0-9_-]{32}$/);
+      const publicView = await http().get(`/api/v1/store/wishlists/shared/${shareToken}`).expect(200);
+      expect(publicView.body.name).toBe('Navidad');
+      expect(publicView.body.items.map((i: { variantId: string }) => i.variantId)).toEqual([variant.id]);
+      expect(JSON.stringify(publicView.body)).not.toContain('lista.deseos@correo.pe');
+
+      await http().delete(`${BASE}/${giftsId}/share`).set(as(token)).expect(204);
+      const gone = await http().get(`/api/v1/store/wishlists/shared/${shareToken}`).expect(404);
+      expect(gone.body.code).toBe('wishlists.shared_not_found');
+
+      // La predeterminada no se borra; la otra sí, con lo que tenga.
+      const keep = await http().delete(`${BASE}/${mainId}`).set(as(token)).expect(409);
+      expect(keep.body.code).toBe('wishlists.default_not_removable');
+      await http().delete(`${BASE}/${giftsId}`).set(as(token)).expect(204);
+      await http().delete(`${BASE}/${mainId}/items/${variant.id}`).set(as(token)).expect(404);
+      expect(await prisma().wishlistItem.count({ where: { wishlistId: giftsId } })).toBe(0);
+
+      // La descarga ARCO las incluye.
+      await http().post(`${BASE}/items`).set(as(token)).send({ variantId: variant.id }).expect(200);
+      const exported = await http().get('/api/v1/customers/me/data-export').set(as(token)).expect(200);
+      const data = JSON.parse(exported.text) as { wishlists: { name: string; items: { sku: string }[] }[] };
+      expect(data.wishlists).toEqual([
+        expect.objectContaining({ name: 'Mi lista', items: [expect.objectContaining({ sku: variant.sku })] }),
+      ]);
+    });
+  });
+
   describe('feeds de productos para Google y Meta', () => {
     const prisma = () => app.get(PrismaService);
 
